@@ -2,7 +2,8 @@
   import { captureStores } from '$lib/stores/context';
   const { graph, op, refs, repo, ui } = captureStores();
   // Left sidebar (03): LOCAL, REMOTE, TAGS, STASHES. Data: `refs_list`, `remote_list`, `stash_list`.
-  // Backend order is kept (current branch first, tags by decreasing version): the front does not re-sort. Names are
+  // Branches (local and remote) are sorted by name in the front, the current branch first; tags (decreasing version) and
+  // stashes keep the backend order. Names are
   // grouped in folders by `/` prefix (`feature/login` under `feature`), and the filter box narrows all four lists.
   import { checkoutTarget } from '$lib/actions/checkout';
   import { contextMenu } from '$lib/actions/context-menu';
@@ -15,14 +16,14 @@
 
   import { t, tp } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
-  import { buildRows, filterItems, filterTerms, folderKey, sectionKey, treePositions, type FolderRow, type TreePosition } from './ref-tree';
+  import { buildRows, filterItems, filterTerms, folderKey, sectionKey, sortByName, treePositions, type FolderRow, type TreePosition } from './ref-tree';
 
   type SectionKey = 'local' | 'remote' | 'tags' | 'stashes';
 
   const snapshot = $derived(refs.snapshot);
-  // The order is backend (first current, tags by decreasing version, 06): the front does not re-trie anything.
-  const locals = $derived(snapshot?.local ?? []);
-  const remoteBranches = $derived(snapshot?.remote ?? []);
+  // Branches are sorted by name (local: current first); tags keep the backend order (decreasing version, 06).
+  const locals = $derived(sortByName(snapshot?.local ?? [], (b) => b.name, (b) => b.isHead));
+  const remoteBranches = $derived(sortByName(snapshot?.remote ?? [], (b) => b.name));
   const tags = $derived(snapshot?.tags ?? []);
   const stashes = $derived(refs.stashes);
 
