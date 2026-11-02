@@ -11,7 +11,7 @@ import { beginActivity } from '../activity';
 
 export const SETTINGS_DEBOUNCE_MS = 300;
 
-export type ResolvedTheme = 'light' | 'dark';
+export type ResolvedTheme = Exclude<ThemeSetting, 'system'>;
 
 interface PendingWrite {
   value: unknown;

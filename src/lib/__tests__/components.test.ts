@@ -176,6 +176,10 @@ describe("settings (IU-03)", () => {
     expect(app.themeVersion).toBeGreaterThan(0);
     await whenIdle();
     expect(fake.callsOf('settings_set')).toContainEqual({ command: 'settings_set', args: { key: 'theme', value: 'dark' } });
+    await userEvent.selectOptions(select, 'octobre-rose');
+    expect(document.documentElement.dataset.theme).toBe('octobre-rose');
+    await whenIdle();
+    expect(fake.callsOf('settings_set')).toContainEqual({ command: 'settings_set', args: { key: 'theme', value: 'octobre-rose' } });
   });
 
   it('pull.mode, graph.dimUnreachable', async () => {
