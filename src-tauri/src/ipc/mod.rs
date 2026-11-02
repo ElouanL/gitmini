@@ -157,7 +157,7 @@ registry! {
     stash => [stash_list, stash_show, stash_save, stash_apply, stash_pop, stash_drop, stash_branch],
     pick => [cherry_pick, revert_commit, sequencer_continue, sequencer_skip, sequencer_abort],
     remote => [remote_list, remote_fetch, remote_pull, remote_push, remote_add, remote_remove],
-    github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, github_orgs, github_create_repo],
+    github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, gitlab_open_mr, github_orgs, github_create_repo],
     undo => [undo_peek, undo_last],
     op => [op_cancel],
     ; desktop updater => [app_update_status, app_update_check, app_update_download, app_update_install]

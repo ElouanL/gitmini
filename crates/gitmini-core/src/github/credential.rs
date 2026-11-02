@@ -204,6 +204,12 @@ pub fn remote_info(name: &str, fetch_url: &str, push_url: &str, base: &str) -> R
     let host = GithubHost::from_base(base);
     let parsed = parse_remote_url(fetch_url);
     let is_github = matches!((&host, &parsed), (Some(h), Some(u)) if h.matches(u));
+    let is_gitlab = !is_github && parsed.as_ref().is_some_and(is_gitlab_url);
+    let gitlab_slug = if is_gitlab {
+        parsed.as_ref().and_then(|u| u.slug())
+    } else {
+        None
+    };
     RemoteInfo {
         name: name.to_string(),
         fetch_url: fetch_url.to_string(),
@@ -214,6 +220,17 @@ pub fn remote_info(name: &str, fetch_url: &str, push_url: &str, base: &str) -> R
         } else {
             None
         },
+        is_gitlab,
+        gitlab_slug,
+    }
+}
+
+/// True if the remote URL points to `gitlab.com` (http(s) default port, or ssh).
+pub fn is_gitlab_url(url: &RemoteUrl) -> bool {
+    match url.scheme {
+        UrlScheme::Http | UrlScheme::Https => url.host == "gitlab.com" && url.port.is_none(),
+        UrlScheme::Ssh => url.host == "gitlab.com",
+        UrlScheme::Other => false,
     }
 }
 
@@ -226,7 +243,7 @@ pub fn encode_branch_path(name: &str) -> String {
         .join("/")
 }
 
-fn encode_segment(seg: &str) -> String {
+pub fn encode_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
     for b in seg.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {

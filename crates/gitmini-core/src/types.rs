@@ -631,6 +631,10 @@ pub struct RemoteInfo {
     pub push_url: String,
     pub is_github: bool,
     pub github_slug: Option<String>,
+    #[serde(default)]
+    pub is_gitlab: bool,
+    #[serde(default)]
+    pub gitlab_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

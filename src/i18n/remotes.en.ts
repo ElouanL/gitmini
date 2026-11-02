@@ -16,6 +16,7 @@ export default {
   'remotes.toast.pullOverwritten': "These files would be overwritten: {paths}. Commit or stash these files.",
   'remotes.toast.remoteRemoved': "Remote {name} deleted",
   'remotes.toast.prOpened': 'Comparison page opened in the browser',
+  'remotes.toast.mrOpened': 'Merge request page opened in the browser',
   'remotes.toast.cloned': "{name} cloned",
   'remotes.toast.initialized': "Repository {name} created",
 
@@ -120,6 +121,7 @@ export default {
 
   // Menu: Open PR
   'remotes.menu.openPr': "Open a PR on GitHub",
+  'remotes.menu.openMr': "Open a MR on GitLab",
 
   // Last fetch (toolbar-ahead-behind tooltip)
   'remotes.lastFetch': 'Last fetch: {when}',

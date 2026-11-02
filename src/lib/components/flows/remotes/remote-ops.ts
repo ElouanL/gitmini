@@ -50,3 +50,18 @@ export async function openPullRequest(branch: string, owner: Session = activeSes
     return false;
   }
 }
+
+/** `gitlab_open_mr`: the backend opens `…/-/merge_requests/new?merge_request[source_branch]=<branche>` by the path of `open_external`. */
+export async function openMergeRequest(branch: string, owner: Session = activeSession.current): Promise<boolean> {
+  const { reportError, session } = captureStores(owner);
+  const repoId = session.repoId;
+  if (repoId === null) return false;
+  try {
+    await commands.gitlabOpenMr({ repoId, branch });
+    toast.info(t('remotes.toast.mrOpened'));
+    return true;
+  } catch (e) {
+    reportError(e, { command: 'gitlab_open_mr' });
+    return false;
+  }
+}

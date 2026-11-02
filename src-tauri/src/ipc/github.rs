@@ -64,6 +64,18 @@ pub async fn github_open_pr(
 }
 
 #[tauri::command]
+pub async fn gitlab_open_mr(
+    state: Core<'_>,
+    args: Args<GithubOpenPrArgs>,
+) -> Result<GithubOpenPrResult, AppError> {
+    call(
+        "gitlab_open_mr",
+        gitmini_core::github::gitlab_open_mr(&state, args.0),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn github_orgs(state: Core<'_>) -> Result<Vec<String>, AppError> {
     call("github_orgs", gitmini_core::github::github_orgs(&state)).await
 }

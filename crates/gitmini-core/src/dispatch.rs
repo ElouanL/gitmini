@@ -1,15 +1,15 @@
 //! Generic IPC command splitter: `invoke(state, "stage_paths", json)`.
 //!
 //! Serves at the HTTP (`gitmini-bridge`) and contract tests. `src-tauri` displays the same
-//! 79 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
+//! 80 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The 79 orders in the contract.
-pub const COMMANDS: [&str; 79] = [
+/// The 80 orders in the contract.
+pub const COMMANDS: [&str; 80] = [
     "app_info",
     "repo_open",
     "repo_close",
@@ -83,6 +83,7 @@ pub const COMMANDS: [&str; 79] = [
     "github_logout",
     "github_repos",
     "github_open_pr",
+    "gitlab_open_mr",
     "github_orgs",
     "github_create_repo",
     "repo_clone",
@@ -191,6 +192,7 @@ pub async fn invoke(state: &AppState, command: &str, args: Value) -> AppResult<V
         "github_logout" => ser(crate::github::github_logout(state).await?),
         "github_repos" => ser(crate::github::github_repos(state, de(args)?).await?),
         "github_open_pr" => ser(crate::github::github_open_pr(state, de(args)?).await?),
+        "gitlab_open_mr" => ser(crate::github::gitlab_open_mr(state, de(args)?).await?),
         "github_orgs" => ser(crate::github::github_orgs(state).await?),
         "github_create_repo" => ser(crate::github::github_create_repo(state, de(args)?).await?),
         "repo_clone" => ser(crate::write::clone::repo_clone(state, de(args)?).await?),
@@ -213,6 +215,6 @@ mod tests {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), 79);
+        assert_eq!(v.len(), 80);
     }
 }
