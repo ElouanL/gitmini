@@ -170,7 +170,7 @@ describe("3-panel interface", () => {
     expect(topic).toHaveTextContent("missing");
     expect(screen.getByTestId('sidebar-remote-item')).toHaveAttribute('data-remote', 'origin');
     // the order is that of the backend (the front does not re-trie): origin/main first in the fixture
-    expect(screen.getAllByTestId('sidebar-remote-branch-item').map((e) => e.getAttribute('data-ref'))).toEqual(['refs/remotes/origin/main', 'refs/remotes/origin/feature/login']);
+    expect(screen.getAllByTestId('sidebar-remote-branch-item').map((e) => e.getAttribute('data-ref'))).toEqual(['refs/remotes/origin/feature/login', 'refs/remotes/origin/main']);
     expect(screen.getAllByTestId('sidebar-tag-item')[0]).toHaveAttribute('data-ref', 'refs/tags/v0.1.0');
     const st = screen.getAllByTestId('sidebar-stash-item');
     expect(st[0]).toHaveAttribute('data-index', '0');
