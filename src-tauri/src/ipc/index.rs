@@ -3,7 +3,9 @@
 //! All return the new working tree state.
 use gitmini_core::AppError;
 use gitmini_core::types::StatusSnapshot;
-use gitmini_core::write::index::{HunkArgs, PathsArgs, ResolveArgs, StageAllArgs};
+use gitmini_core::write::index::{
+    HunkArgs, PathsArgs, ResolveArgs, ResolveChunkArgs, StageAllArgs,
+};
 
 use super::{Args, Core, call};
 
@@ -63,6 +65,18 @@ pub async fn resolve_paths(
     call(
         "resolve_paths",
         gitmini_core::write::index::resolve_paths(&state, args.0),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn resolve_chunk(
+    state: Core<'_>,
+    args: Args<ResolveChunkArgs>,
+) -> Result<StatusSnapshot, AppError> {
+    call(
+        "resolve_chunk",
+        gitmini_core::write::index::resolve_chunk(&state, args.0),
     )
     .await
 }

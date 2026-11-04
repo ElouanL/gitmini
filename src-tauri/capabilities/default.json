@@ -40,6 +40,7 @@
     "allow-discard-list",
     "allow-discard-restore",
     "allow-resolve-paths",
+    "allow-resolve-chunk",
     "allow-stage-hunk",
     "allow-unstage-hunk",
     "allow-discard-hunk",

@@ -152,6 +152,8 @@ export const commands = {
   unstagePaths: (a: { repoId: RepoId; paths: PathsOrAll }) => call<StatusSnapshot>('unstage_paths', a),
   discardPaths: (a: { repoId: RepoId; paths: PathsOrAll }) => call<StatusSnapshot>('discard_paths', a),
   resolvePaths: (a: { repoId: RepoId; paths: string[]; side: ConflictSide }) => call<StatusSnapshot>('resolve_paths', a),
+  /** Replaces conflict block `chunk` (from 0, in file order) of `path` with `side`'s lines; the file is staged once no block is left. */
+  resolveChunk: (a: { repoId: RepoId; path: string; side: ConflictSide; chunk: number }) => call<StatusSnapshot>('resolve_chunk', a),
   /** Writes entries of `discardList` back into the worktree (`ids`: all or nothing); what they overwrite is saved first. */
   discardRestore: (a: { repoId: RepoId; ids: string[] }) => call<DiscardRestoreResult>('discard_restore', a),
   stageHunk: (a: HunkArgs) => call<StatusSnapshot>('stage_hunk', a),
@@ -253,7 +255,7 @@ export const COMMAND_NAMES = {
   fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list', branchCompare: 'branch_compare',
   rebaseTodoPreview: 'rebase_todo_preview', stashList: 'stash_list', stashShow: 'stash_show',
   remoteList: 'remote_list', undoPeek: 'undo_peek', discardList: 'discard_list',
-  stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths', discardRestore: 'discard_restore', resolvePaths: 'resolve_paths',
+  stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths', discardRestore: 'discard_restore', resolvePaths: 'resolve_paths', resolveChunk: 'resolve_chunk',
   stageHunk: 'stage_hunk', unstageHunk: 'unstage_hunk', discardHunk: 'discard_hunk',
   commitCreate: 'commit_create', configSetIdentity: 'config_set_identity',
   branchCreate: 'branch_create', branchCheckout: 'branch_checkout', branchRename: 'branch_rename',

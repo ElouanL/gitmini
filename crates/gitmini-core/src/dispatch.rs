@@ -1,15 +1,15 @@
 //! Generic IPC command splitter: `invoke(state, "stage_paths", json)`.
 //!
 //! Serves at the HTTP (`gitmini-bridge`) and contract tests. `src-tauri` displays the same
-//! 79 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
+//! 80 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The 79 orders in the contract.
-pub const COMMANDS: [&str; 79] = [
+/// The 80 orders in the contract.
+pub const COMMANDS: [&str; 80] = [
     "app_info",
     "repo_open",
     "repo_close",
@@ -40,6 +40,7 @@ pub const COMMANDS: [&str; 79] = [
     "discard_list",
     "discard_restore",
     "resolve_paths",
+    "resolve_chunk",
     "stage_hunk",
     "unstage_hunk",
     "discard_hunk",
@@ -142,6 +143,7 @@ pub async fn invoke(state: &AppState, command: &str, args: Value) -> AppResult<V
         "discard_list" => ser(crate::trash::discard_list(state, de(args)?).await?),
         "discard_restore" => ser(crate::write::restore::discard_restore(state, de(args)?).await?),
         "resolve_paths" => ser(crate::write::index::resolve_paths(state, de(args)?).await?),
+        "resolve_chunk" => ser(crate::write::index::resolve_chunk(state, de(args)?).await?),
         "stage_hunk" => ser(crate::write::index::stage_hunk(state, de(args)?).await?),
         "unstage_hunk" => ser(crate::write::index::unstage_hunk(state, de(args)?).await?),
         "discard_hunk" => ser(crate::write::index::discard_hunk(state, de(args)?).await?),
@@ -213,6 +215,6 @@ mod tests {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), 79);
+        assert_eq!(v.len(), 80);
     }
 }

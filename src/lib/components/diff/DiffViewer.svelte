@@ -26,9 +26,9 @@
 
   import { t, tp } from '$i18n/index';
   import { announceDiscard } from '../flows/trash/announce';
-  import { openInEditor, resolveWithSide } from '../wt/actions';
+  import { openInEditor, resolveConflictChunk, resolveWithSide } from '../wt/actions';
   import RowIcon from '../wt/RowIcon.svelte';
-  import { conflictSideLabel, conflictTabs, resolvableSides, resolveSideText, resolveSideTitle, sideOutcome } from './conflict';
+  import { conflictChunks, conflictSideLabel, conflictTabs, type ConflictChunk, resolvableSides, resolveSideText, resolveSideTitle, sideOutcome } from './conflict';
   import { firstConflictLine, formatBytes, layoutDiff, modeChange } from './diff-layout';
   import { eventAffectsDiff, hunkActionsAllowed, sameDiff } from './diff-state';
   import DiffLines from './DiffLines.svelte';
@@ -72,6 +72,8 @@
   const sides = $derived(source.kind === 'conflict' && entry !== null && !entry.submodule && !entry.nonUtf8 ? resolvableSides(conflictKind) : []);
 
   const layout = $derived(diff && !diff.binary && !diff.tooLarge && !diff.submodule ? layoutDiff(diff, { markers: source.kind === 'conflict' && view === 'markers' }) : null);
+  // Per-block "Keep ours / theirs": in the markers view only, and where the whole-file buttons are offered too.
+  const chunks = $derived(sides.length > 0 && source.kind === 'conflict' && view === 'markers' ? conflictChunks(diff) : []);
   const canHunk = $derived(hunkActionsAllowed(diff, sourceKind, entry?.nonUtf8 === true));
 
   async function load(opts: { silent?: boolean } = {}): Promise<void> {
@@ -328,6 +330,13 @@
     void resolveWithSide([path], side, session);
   }
 
+  // One conflict block: the backend rewrites just that block, then the diff is read again (silently) so that the blocks left
+  // are numbered afresh. Not when the file has left the conflicts: its diff is gone.
+  async function takeChunk(side: ConflictSide, chunk: ConflictChunk): Promise<void> {
+    await resolveConflictChunk(path, side, chunk.index, session);
+    if (status.files.some((f) => f.path === path && f.conflict)) await load({ silent: true });
+  }
+
   // The name the history is read under (the old name of a staged rename, as in the file menus); `null`: not committed yet.
   const historyPath = $derived(diffHistoryPath(source.kind, path, entry));
 
@@ -471,6 +480,9 @@
       {canHunk}
       locked={op.busy}
       {focusedHunk}
+      {chunks}
+      chunkLabels={{ ours: conflictSideLabel('ours', op.state), theirs: conflictSideLabel('theirs', op.state) }}
+      onresolvechunk={(side, chunk) => void takeChunk(side, chunk)}
       onfocushunk={(i) => (focusedHunk = i)}
       onhunk={(kind, i) => void hunk(kind, i)}
       selection={lineSel}

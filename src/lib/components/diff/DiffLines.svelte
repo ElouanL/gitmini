@@ -14,6 +14,8 @@
   import { HEADER_HEIGHT, LINE_HEIGHT, type DiffLayout, type LineRow } from './diff-layout';
   import { segments } from './intraline';
   import { isChange, type LineSelection, type PickMods } from './line-select';
+  import type { ConflictSide } from '$lib/ipc/commands';
+  import type { ConflictChunk } from './conflict';
 
   interface Props {
     layout: DiffLayout;
@@ -24,6 +26,11 @@
     /** A handwriting is in flight: the buttons are disabled. */
     locked: boolean;
     focusedHunk: number | null;
+    /** Conflict blocks of the markers view: the `<<<<<<<` line of each offers "Keep ours / theirs". */
+    chunks?: ConflictChunk[];
+    /** Names of the two sides, for the tooltips of those buttons. */
+    chunkLabels?: { ours: string; theirs: string };
+    onresolvechunk?: (side: ConflictSide, chunk: ConflictChunk) => void;
     onfocushunk: (index: number) => void;
     onhunk: (kind: 'stage' | 'unstage' | 'discard', index: number) => void;
     /** Selected lines (one hunk), `null` for none. */
@@ -36,7 +43,7 @@
     resetKey: unknown;
   }
 
-  let { layout, sourceKind, canHunk, locked, focusedHunk, onfocushunk, onhunk, selection, onpick, onlines, onclear, resetKey }: Props = $props();
+  let { layout, sourceKind, canHunk, locked, focusedHunk, chunks = [], chunkLabels = { ours: '', theirs: '' }, onresolvechunk, onfocushunk, onhunk, selection, onpick, onlines, onclear, resetKey }: Props = $props();
 
   let scroller = $state<HTMLDivElement>();
   let scrollTop = $state(0);
@@ -58,6 +65,9 @@
       scrollTop = 0;
     }
   });
+
+  // The block each `<<<<<<<` line opens, by "hunk:line".
+  const chunkAt = $derived(new Map(chunks.map((c) => [`${c.start.hunkIndex}:${c.start.lineIndex}`, c])));
 
   const SIGN = { ctx: ' ', add: '+', del: '−', noeol: '' } as const;
 
@@ -177,6 +187,27 @@
           >
             <span class="gutter" data-gutter data-testid="diff-line-gutter" title={canHunk && isChange(row.kind) ? t('diff.lines.pick') : undefined}><span class="no">{row.oldNo ?? ''}</span><span class="no">{row.newNo ?? ''}</span><span class="sign">{SIGN[row.kind]}</span></span>
             <span class="text" data-testid="diff-line-text">{#if row.marker}<span data-testid="diff-conflict-marker">{row.text}</span>{:else if marks}{#each segments(row.text, marks) as seg, s (s)}{#if seg.changed}<span class="chg" data-testid="diff-intraline">{seg.text}</span>{:else}{seg.text}{/if}{/each}{:else}{row.text}{/if}{#if row.truncatedFrom !== null}<span class="cut muted">{t('diff.truncatedLine', { n: row.truncatedFrom })}</span>{/if}</span>
+            {#if row.marker && onresolvechunk}
+              {@const chunk = chunkAt.get(`${row.hunkIndex}:${row.lineIndex}`)}
+              {#if chunk}
+                <span class="cbtns" role="group" aria-label={t('wt.resolve.chunk.group')}>
+                  {#each ['ours', 'theirs'] as const as side (side)}
+                    <button
+                      type="button"
+                      class="hbtn"
+                      data-testid="diff-conflict-chunk-take-{side}-btn"
+                      data-chunk={chunk.index}
+                      title={t(`wt.resolve.chunk.title.${side}`, { label: chunkLabels[side] })}
+                      disabled={locked}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        onresolvechunk(side, chunk);
+                      }}
+                    >{t(`wt.resolve.chunk.${side}`)}</button>
+                  {/each}
+                </span>
+              {/if}
+            {/if}
           </div>
         {/if}
       {/each}
@@ -314,6 +345,19 @@
   .line[data-kind='noeol'] {
     color: var(--fg-muted);
     font-style: italic;
+  }
+  .cbtns {
+    position: sticky;
+    right: 8px;
+    margin-left: auto;
+    align-self: center;
+    display: inline-flex;
+    gap: 4px;
+    flex: none;
+    white-space: normal;
+  }
+  .cbtns .hbtn {
+    height: 18px;
   }
   .line.marker {
     border-left: 3px solid var(--warn);
