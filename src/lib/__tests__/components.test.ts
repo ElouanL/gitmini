@@ -399,7 +399,7 @@ describe('sidebar : interactions', () => {
     expect(fake.callsOf('branch_checkout')).toHaveLength(0);
   });
 
-  it("sidebar keeps backend order: branches (current first), remotes, tags (decrease version), without re-tri", async () => {
+  it("sidebar sorts branches by name (current first) and keeps the backend order of tags (decreasing version)", async () => {
     const refsData = makeRefs();
     const reordered = {
       ...refsData,
@@ -408,7 +408,7 @@ describe('sidebar : interactions', () => {
     };
     await openShell({ refs_list: () => reordered });
     expect(screen.getAllByTestId('sidebar-branch-item').map((e) => e.dataset.ref)).toEqual([
-      'refs/heads/fix/typo', 'refs/heads/main', 'refs/heads/topic', 'refs/heads/feature/login',
+      'refs/heads/main', 'refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/topic',
     ]);
     expect(screen.getAllByTestId('sidebar-tag-item').map((e) => e.dataset.ref)).toEqual(['refs/tags/v10.0', 'refs/tags/v2.0', 'refs/tags/v1.0']);
     expect(tid('sidebar-tags-section')).toBeInTheDocument();
@@ -500,7 +500,7 @@ describe('sidebar : prefix folders', () => {
     const origin = within(remote!).getByTestId('sidebar-remote-item');
     expect(origin).toHaveAttribute('role', 'treeitem');
     expect([place(origin), origin.getAttribute('aria-expanded')]).toEqual(['1:1/1', 'true']);
-    expect(within(within(remote!).getByRole('group')).getAllByRole('treeitem').map(place)).toEqual(['2:1/2', '2:2/2', '3:1/1']);
+    expect(within(within(remote!).getByRole('group')).getAllByRole('treeitem').map(place)).toEqual(['2:1/2', '3:1/1', '2:2/2']);
     expect(within(tags!).getAllByRole('treeitem')).toHaveLength(2);
 
     // Folding a folder changes what is listed, and the rest is numbered again.
