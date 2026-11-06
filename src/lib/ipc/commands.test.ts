@@ -15,10 +15,10 @@ function rustCommandList(): string[] {
 }
 
 describe('commands.ts', () => {
-  it("exactly displays the 80 backend commands", () => {
+  it("exactly displays the 81 backend commands", () => {
     const names = Object.values(COMMAND_NAMES).sort();
-    expect(names).toHaveLength(80);
-    expect(new Set(names).size).toBe(80);
+    expect(names).toHaveLength(81);
+    expect(new Set(names).size).toBe(81);
     expect(names).toEqual([...rustCommandList()].sort());
   });
 

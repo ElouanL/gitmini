@@ -1,15 +1,15 @@
 //! Generic IPC command splitter: `invoke(state, "stage_paths", json)`.
 //!
 //! Serves at the HTTP (`gitmini-bridge`) and contract tests. `src-tauri` displays the same
-//! 80 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
+//! 81 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The 80 orders in the contract.
-pub const COMMANDS: [&str; 80] = [
+/// The 81 orders in the contract.
+pub const COMMANDS: [&str; 81] = [
     "app_info",
     "repo_open",
     "repo_close",
@@ -217,6 +217,6 @@ mod tests {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), 80);
+        assert_eq!(v.len(), 81);
     }
 }
