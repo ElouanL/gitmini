@@ -75,6 +75,10 @@
       <option value="system">{t('settings.theme.system')}</option>
       <option value="light">{t('settings.theme.light')}</option>
       <option value="dark">{t('settings.theme.dark')}</option>
+      <option value="octobre-rose">{t('settings.theme.octobre-rose')}</option>
+      <option value="retro">{t('settings.theme.retro')}</option>
+      <option value="ocean">{t('settings.theme.ocean')}</option>
+      <option value="foret">{t('settings.theme.foret')}</option>
     </select>
   </div>
 

@@ -1,7 +1,7 @@
 // Settings: `settings_get` returns a key flat table → value (keys pointed: "sweat.mode").
 // `types.ts` is generated and does not carry this type (`Settings = Record<string, unknown>` contract side).
 
-export type ThemeSetting = 'system' | 'light' | 'dark';
+export type ThemeSetting = 'system' | 'light' | 'dark' | 'octobre-rose' | 'retro' | 'ocean' | 'foret';
 export type PullModeSetting = 'ff-only' | 'rebase';
 export type ProxyModeSetting = 'system' | 'none' | 'manual';
 /** Minutes between two background fetches of the open repository; `0` = never. Same list as the backend (`FETCH_AUTO_MINUTES`). */

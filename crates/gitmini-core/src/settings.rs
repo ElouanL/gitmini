@@ -226,7 +226,7 @@ fn parse_proxy_url(s: &str) -> AppResult<url::Url> {
 pub fn validate(key: &str, value: &Value) -> AppResult<Value> {
     match key {
         "updates.auto" => expect_bool(key, value),
-        "theme" => expect_enum(key, value, &["system", "light", "dark"]),
+        "theme" => expect_enum(key, value, &["system", "light", "dark", "octobre-rose", "retro", "ocean", "foret"]),
         "pull.mode" => expect_enum(key, value, &["ff-only", "rebase"]),
         "editor.command" => match value {
             Value::Null => Ok(Value::Null),
@@ -677,6 +677,9 @@ mod tests {
     #[test]
     fn validate_types() {
         assert!(validate("theme", &json!("dark")).is_ok());
+        for named in ["octobre-rose", "retro", "ocean", "foret"] {
+            assert!(validate("theme", &json!(named)).is_ok(), "{named}");
+        }
         assert!(validate("theme", &json!("blue")).is_err());
         assert!(validate("theme", &json!(1)).is_err());
         assert!(validate("pull.mode", &json!("rebase")).is_ok());
