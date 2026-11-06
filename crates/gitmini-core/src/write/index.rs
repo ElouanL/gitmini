@@ -82,6 +82,16 @@ pub struct ResolveArgs {
     pub side: ConflictSide,
 }
 
+/// `resolve_chunk`: one conflict block of `path`, numbered from 0 in the order of its `<<<<<<<` markers in the worktree file.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveChunkArgs {
+    pub repo_id: crate::types::RepoId,
+    pub path: String,
+    pub side: ConflictSide,
+    pub chunk: u32,
+}
+
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HunkArgs {
@@ -153,6 +163,17 @@ pub async fn resolve_paths(state: &AppState, args: ResolveArgs) -> AppResult<Sta
             .declares(&[ChangeKindEv::Index, ChangeKindEv::Worktree]),
     )?;
     let res = resolve_paths_locked(&repo, args.paths, args.side).await;
+    g.finish();
+    res
+}
+
+pub async fn resolve_chunk(state: &AppState, args: ResolveChunkArgs) -> AppResult<StatusSnapshot> {
+    let repo = state.repo(args.repo_id)?;
+    let g = repo.begin_write(
+        WriteSpec::new("resolve", "Conflict resolution")
+            .declares(&[ChangeKindEv::Index, ChangeKindEv::Worktree]),
+    )?;
+    let res = resolve_chunk_locked(&repo, args.path, args.side, args.chunk).await;
     g.finish();
     res
 }
@@ -798,6 +819,130 @@ async fn resolve_paths_locked(
             repo,
             &["rm", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
             opts(&delete),
+        )
+        .await
+        .map_err(path_not_found)?;
+    }
+    crate::read::status::status_snapshot(repo).await
+}
+
+/// Marker kind of a line of the worktree file (`<` `|` `=` `>` followed by a space or the end of the line), as the diff
+/// viewer's `isConflictMarker` reads it.
+fn marker_of(line: &[u8]) -> Option<u8> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let c = *line.first()?;
+    if !matches!(c, b'<' | b'|' | b'=' | b'>') || line.len() < 7 {
+        return None;
+    }
+    if !line[..7].iter().all(|b| *b == c) || line.get(7).is_some_and(|b| *b != b' ') {
+        return None;
+    }
+    Some(c)
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum ChunkPart {
+    Outside,
+    Ours,
+    Base,
+    Theirs,
+}
+
+/// Replaces conflict block number `chunk` of `text` by the lines of `side`, markers (and the `|||||||` base section) dropped.
+/// Returns the new text and whether other blocks remain, or `None` when there is no such (complete) block. The other
+/// blocks are left untouched, line endings included.
+fn replace_chunk(text: &[u8], side: ConflictSide, chunk: u32) -> Option<(Vec<u8>, bool)> {
+    let lines: Vec<&[u8]> = text.split_inclusive(|b| *b == b'\n').collect();
+    // (first, last) line indexes of every complete block.
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    let (mut part, mut start) = (ChunkPart::Outside, 0);
+    for (i, l) in lines.iter().enumerate() {
+        match (part, marker_of(l)) {
+            (ChunkPart::Outside, Some(b'<')) => (part, start) = (ChunkPart::Ours, i),
+            (ChunkPart::Ours, Some(b'|')) => part = ChunkPart::Base,
+            (ChunkPart::Ours | ChunkPart::Base, Some(b'=')) => part = ChunkPart::Theirs,
+            (ChunkPart::Theirs, Some(b'>')) => {
+                blocks.push((start, i));
+                part = ChunkPart::Outside;
+            }
+            _ => {}
+        }
+    }
+    let &(from, to) = blocks.get(chunk as usize)?;
+    let mut out = Vec::with_capacity(text.len());
+    let mut part = ChunkPart::Outside;
+    for (i, l) in lines.iter().enumerate() {
+        if i < from || i > to {
+            out.extend_from_slice(l);
+            continue;
+        }
+        if i == from {
+            part = ChunkPart::Ours;
+            continue;
+        }
+        match (part, marker_of(l)) {
+            (ChunkPart::Ours, Some(b'|')) => part = ChunkPart::Base,
+            (ChunkPart::Ours | ChunkPart::Base, Some(b'=')) => part = ChunkPart::Theirs,
+            _ if i == to => {}
+            (ChunkPart::Ours, _) if side == ConflictSide::Ours => out.extend_from_slice(l),
+            (ChunkPart::Theirs, _) if side == ConflictSide::Theirs => out.extend_from_slice(l),
+            _ => {}
+        }
+    }
+    Some((out, blocks.len() > 1))
+}
+
+/// Resolves one conflict block of a conflicted file with one side: only that block is rewritten in the worktree file, the
+/// other blocks keep their markers. The file is staged (like `resolve_paths`) once no block is left; until then it stays in
+/// conflict. The content before the write is saved first.
+async fn resolve_chunk_locked(
+    repo: &Arc<RepoHandle>,
+    path: String,
+    side: ConflictSide,
+    chunk: u32,
+) -> AppResult<StatusSnapshot> {
+    let paths = vec![path];
+    let view = load_index_view(repo).await?;
+    check_paths(&view, &repo.workdir, &paths, false)?;
+    if !view.is_conflicted(&paths[0]) {
+        return Err(invalid_paths("not-conflicted", paths));
+    }
+    let full = repo.workdir.join(&paths[0]);
+    let bytes = tokio::task::spawn_blocking({
+        let full = full.clone();
+        move || std::fs::read(full)
+    })
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+    .map_err(|_| {
+        AppError::not_found("path", format!("File not found: {}", paths[0]))
+            .with_detail("name", paths[0].clone())
+    })?;
+    if std::str::from_utf8(&bytes).is_err() {
+        return Err(invalid_paths("non-utf8", paths));
+    }
+    let Some((new, more)) = replace_chunk(&bytes, side, chunk) else {
+        return Err(AppError::invalid_argument_reason(
+            "chunk",
+            "no-such-chunk",
+            "This conflict block is no longer in the file.",
+        ));
+    };
+
+    backup_files(repo, &paths, DiscardSource::Resolve).await?;
+    tokio::task::spawn_blocking(move || std::fs::write(full, new))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))??;
+    if !more {
+        run(
+            repo,
+            &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            RunOpts {
+                stdin: Some(nul_paths(&paths)),
+                command: Some("resolve_chunk"),
+                ..Default::default()
+            },
         )
         .await
         .map_err(path_not_found)?;

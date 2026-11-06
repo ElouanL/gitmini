@@ -120,6 +120,33 @@ export async function resolveWithSide(paths: string[], side: ConflictSide, owner
   }
 }
 
+/**
+ * "Keep ours / theirs" on one conflict block: `resolve_chunk { path, side, chunk }` rewrites only that block (`chunk` counts the
+ * `<<<<<<<` blocks of the file from 0). The file stays in conflict while other blocks remain; once the last one is resolved it is
+ * staged and its conflict diff, which has no object any more, gives way to the graph. The caller reloads the diff.
+ */
+export async function resolveConflictChunk(path: string, side: ConflictSide, chunk: number, owner: Session = activeSession.current): Promise<boolean> {
+  const { runWrite, session, status, ui, wt } = captureStores(owner);
+  const repoId = session.repoId;
+  if (repoId === null) return false;
+  const done = wt.markPending([path]);
+  try {
+    const res = await runWrite(
+      t('wt.op.resolve'),
+      async () => {
+        const snap = await commands.resolveChunk({ repoId, path, side, chunk });
+        status.apply(snap);
+        return snap;
+      },
+      { command: 'resolve_chunk', onError: (e) => refreshOnNotFound(e, owner) },
+    );
+    if (res.ok && !res.value.files.some((f) => f.path === path && f.conflict) && isOpenDiff(path, 'conflict', owner)) ui.closeCenter();
+    return res.ok;
+  } finally {
+    done();
+  }
+}
+
 export interface DiscardScope {
   /** Paths, or `"all"` for "Cancel All". */
   paths: string[] | 'all';

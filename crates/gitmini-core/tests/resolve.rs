@@ -5,7 +5,9 @@ mod index_support;
 
 use gitmini_core::events::ChangeKindEv;
 use gitmini_core::types::ConflictKind;
-use gitmini_core::write::index::{ConflictSide, ResolveArgs, resolve_paths};
+use gitmini_core::write::index::{
+    ConflictSide, ResolveArgs, ResolveChunkArgs, resolve_chunk, resolve_paths,
+};
 use index_support::{Fx, Opened, code, detail_str, detail_strs, file};
 
 const BOTH: &str = "both.txt";
@@ -413,4 +415,82 @@ async fn rsv_07_a_cherry_pick_conflict_is_resolved_too() {
         "{}",
         String::from_utf8_lossy(&cont.stderr)
     );
+}
+
+#[tokio::test]
+async fn rsv_07_resolve_chunk_rewrites_one_block_and_stages_the_file_after_the_last() {
+    let fx = merge_in_conflict();
+    // The merge left one block in `both.txt`; give it two (a base section in the first) so the blocks can be told apart.
+    fx.write(
+        BOTH,
+        "<<<<<<< HEAD\nours 1\r\n||||||| base\nbase 1\n=======\ntheirs 1\n>>>>>>> topic\nmid\n<<<<<<< HEAD\nours 2\n=======\ntheirs 2a\ntheirs 2b\n>>>>>>> topic\nend\n",
+    );
+    let o = fx.open().await;
+    let chunk = |side, chunk| ResolveChunkArgs {
+        repo_id: o.id,
+        path: BOTH.to_string(),
+        side,
+        chunk,
+    };
+
+    // Block 0 → ours: block 1 keeps its markers, the file stays in conflict and is not staged.
+    let snap = resolve_chunk(&o.state, chunk(ConflictSide::Ours, 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.read(BOTH),
+        "ours 1\r\nmid\n<<<<<<< HEAD\nours 2\n=======\ntheirs 2a\ntheirs 2b\n>>>>>>> topic\nend\n"
+    );
+    assert_eq!(
+        file(&snap, BOTH).and_then(|f| f.conflict),
+        Some(ConflictKind::BothModified)
+    );
+    assert!(unmerged(&fx).contains(&BOTH.to_string()));
+
+    // The second block is now block 0 → theirs: no marker left, the file is staged as written.
+    let snap = resolve_chunk(&o.state, chunk(ConflictSide::Theirs, 0))
+        .await
+        .unwrap();
+    assert_eq!(fx.read(BOTH), "ours 1\r\nmid\ntheirs 2a\ntheirs 2b\nend\n");
+    assert_eq!(staged(&fx, BOTH), fx.read(BOTH));
+    assert!(!unmerged(&fx).contains(&BOTH.to_string()));
+    assert_eq!(file(&snap, BOTH).and_then(|f| f.conflict), None);
+    // What the file held before each write is kept.
+    assert!(
+        gitmini_core::trash::discard_list(
+            &o.state,
+            gitmini_core::trash::DiscardListArgs { repo_id: o.id }
+        )
+        .await
+        .map(|l| l.len() >= 2)
+        .unwrap_or(false)
+    );
+
+    // No block left: refused, and nothing changes.
+    let e = resolve_chunk(&o.state, chunk(ConflictSide::Ours, 0))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "INVALID_ARGUMENT");
+}
+
+#[tokio::test]
+async fn rsv_07_resolve_chunk_refuses_an_unknown_block_and_a_file_not_in_conflict() {
+    let fx = merge_in_conflict();
+    let o = fx.open().await;
+    let args = |path: &str, chunk| ResolveChunkArgs {
+        repo_id: o.id,
+        path: path.to_string(),
+        side: ConflictSide::Ours,
+        chunk,
+    };
+    let before = fx.read(BOTH);
+    let e = resolve_chunk(&o.state, args(BOTH, 1)).await.unwrap_err();
+    assert_eq!(code(&e), "INVALID_ARGUMENT");
+    assert_eq!(detail_str(&e, "reason").as_deref(), Some("no-such-chunk"));
+    assert_eq!(fx.read(BOTH), before);
+
+    let e = resolve_chunk(&o.state, args("clean-main.txt", 0))
+        .await
+        .unwrap_err();
+    assert_eq!(detail_str(&e, "reason").as_deref(), Some("not-conflicted"));
 }

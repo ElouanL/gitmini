@@ -28,6 +28,7 @@ discard_paths
 discard_list
 discard_restore
 resolve_paths
+resolve_chunk
 stage_hunk
 unstage_hunk
 discard_hunk
