@@ -221,6 +221,7 @@ export default {
   'menu.item.pull': 'Pull',
   'menu.item.fetch': 'Fetch',
   'menu.item.open-pr': "Open a PR on GitHub",
+  'menu.item.open-mr': "Open a MR on GitLab",
   'menu.item.rename': 'Rename...',
   'menu.item.delete': 'Remove',
   'menu.item.copy-sha': 'Copy SHA',

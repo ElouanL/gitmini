@@ -460,6 +460,24 @@ describe("Open PR (10 § Open PR)", () => {
     expect(resolveMenu({ menu: 'remote-branch', branch: rb }).some((i) => i.id === 'open-pr')).toBe(false);
   });
 
+  it("open-mr input: visible only for a GitLab remote, calls gitlab_open_mr", async () => {
+    const gitlab = { name: 'origin', fetchUrl: 'https://gitlab.com/o/r.git', pushUrl: 'https://gitlab.com/o/r.git', isGithub: false, githubSlug: null, isGitlab: true, gitlabSlug: 'o/r' };
+    const fake = await setup({ remote_list: () => [gitlab], gitlab_open_mr: () => ({ url: 'https://gitlab.com/o/r/-/merge_requests/new?merge_request[source_branch]=main' }) });
+    const main = refs.snapshot!.local.find((b) => b.name === 'main')!;
+    const item = resolveMenu({ menu: 'branch', branch: main }).find((i) => i.id === 'open-mr');
+    expect(item).toBeDefined();
+    expect(resolveMenu({ menu: 'branch', branch: main }).some((i) => i.id === 'open-pr')).toBe(false);
+    expect(resolveMenu({ menu: 'remote-branch', branch: refs.snapshot!.remote[0]! }).some((i) => i.id === 'open-mr')).toBe(true);
+    await item!.run();
+    expect(fake.callsOf('gitlab_open_mr')[0]!.args).toEqual({ repoId: 1, branch: 'main' });
+  });
+
+  it("open-mr input: hidden for a GitHub-only remote", async () => {
+    await setup();
+    const main = refs.snapshot!.local.find((b) => b.name === 'main')!;
+    expect(resolveMenu({ menu: 'branch', branch: main }).some((i) => i.id === 'open-mr')).toBe(false);
+  });
+
   it("unpublished branch: NOT_FOUND remote-branch → toast with backend message", async () => {
     const fake = await setup();
     const main = refs.snapshot!.local.find((b) => b.name === 'main')!;

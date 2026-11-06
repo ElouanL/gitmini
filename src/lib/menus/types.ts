@@ -8,7 +8,7 @@ export const MENU_IDS: readonly MenuId[] = ['commit', 'branch', 'remote-branch',
 /** Closed list of `<action>` `context-menu-item-<action>` . */
 export const MENU_ITEM_IDS = [
   'checkout', 'checkout-detached', 'create-branch', 'cherry-pick', 'revert', 'rebase-onto', 'interactive-rebase',
-  'interactive-rebase-onto', 'merge', 'push', 'pull', 'fetch', 'open-pr', 'rename', 'delete', 'copy-sha',
+  'interactive-rebase-onto', 'merge', 'push', 'pull', 'fetch', 'open-pr', 'open-mr', 'rename', 'delete', 'copy-sha',
   'copy-message', 'copy-name', 'copy-url', 'copy-path', 'stash-apply', 'stash-pop', 'stash-drop', 'stash-branch',
   'stash-show', 'stash-save', 'stash-paths', 'open-external', 'stage-tracked', 'stage-all', 'discard-all', 'squash', 'reset', 'resolve-ours', 'resolve-theirs',
   'create-tag', 'file-history', 'file-blame', 'delete-remote', 'reword',

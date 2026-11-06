@@ -8,7 +8,7 @@ import { registerDialog } from '$lib/dialogs/registry';
 import { registerMenuItems } from '$lib/menus/registry';
 import { t } from '$i18n/index';
 import { registerRemoteErrorHandlers } from './errors';
-import { githubRemoteFor } from './remote-logic';
+import { githubRemoteFor, gitlabRemoteFor } from './remote-logic';
 
 registerDialog('push-dialog', () => import('./PushDialog.svelte'));
 registerDialog('push-rejected-dialog', () => import('./PushRejectedDialog.svelte'));
@@ -62,9 +62,23 @@ registerMenuItems('branch', [
     visible: (ctx) => githubRemoteFor(ctx.target.branch, ctx.refs.remotes) !== null,
     run: async (ctx) => void (await (await remoteOps()).openPullRequest(ctx.target.branch.name, ctx.session)),
   },
+  {
+    id: 'open-mr',
+    order: 71,
+    label: () => t('remotes.menu.openMr'),
+    visible: (ctx) => gitlabRemoteFor(ctx.target.branch, ctx.refs.remotes) !== null,
+    run: async (ctx) => void (await (await remoteOps()).openMergeRequest(ctx.target.branch.name, ctx.session)),
+  },
 ]);
 
 registerMenuItems('remote-branch', [
+  {
+    id: 'open-mr',
+    order: 71,
+    label: () => t('remotes.menu.openMr'),
+    visible: (ctx) => ctx.refs.remotes.some((r) => r.name === ctx.target.branch.remote && r.isGitlab === true),
+    run: async (ctx) => void (await (await remoteOps()).openMergeRequest(ctx.target.branch.name, ctx.session)),
+  },
   {
     id: 'open-pr',
     order: 70,

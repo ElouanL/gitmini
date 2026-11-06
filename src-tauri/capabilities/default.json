@@ -83,6 +83,7 @@
     "allow-github-logout",
     "allow-github-repos",
     "allow-github-open-pr",
+    "allow-gitlab-open-mr",
     "allow-github-orgs",
     "allow-github-create-repo",
     "allow-repo-clone",

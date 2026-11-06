@@ -10,6 +10,7 @@ pub mod api;
 pub mod credential;
 pub mod device_flow;
 pub mod keyring;
+pub mod mr;
 pub mod pr;
 
 use std::collections::HashMap;
@@ -426,6 +427,14 @@ pub async fn github_open_pr(
     args: GithubOpenPrArgs,
 ) -> AppResult<GithubOpenPrResult> {
     pr::open_pr(state, args).await
+}
+
+/// `gitlab_open_mr`: opens the GitLab merge request creation page of a published branch.
+pub async fn gitlab_open_mr(
+    state: &AppState,
+    args: GithubOpenPrArgs,
+) -> AppResult<GithubOpenPrResult> {
+    mr::open_mr(state, args).await
 }
 
 /// `Authorization: Bearer <token>`: the only place where the secret value is read for the API.

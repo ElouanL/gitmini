@@ -231,6 +231,7 @@ export const commands = {
   githubLogout: () => call<null>('github_logout'),
   githubRepos: (a: { page: number; perPage: number }) => call<GithubReposResult>('github_repos', a),
   githubOpenPr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('github_open_pr', a),
+  gitlabOpenMr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('gitlab_open_mr', a),
   githubOrgs: () => call<string[]>('github_orgs'),
   githubCreateRepo: (a: { owner?: string | null; name: string; private: boolean; description?: string | null }) =>
     call<GithubRepo>('github_create_repo', a),
@@ -268,6 +269,7 @@ export const COMMAND_NAMES = {
   remoteRemove: 'remote_remove',
   githubStatus: 'github_status', githubLoginStart: 'github_login_start', githubLoginPoll: 'github_login_poll',
   githubLogout: 'github_logout', githubRepos: 'github_repos', githubOpenPr: 'github_open_pr',
+  gitlabOpenMr: 'gitlab_open_mr',
   githubOrgs: 'github_orgs', githubCreateRepo: 'github_create_repo', repoClone: 'repo_clone', repoInit: 'repo_init',
   undoLast: 'undo_last', opCancel: 'op_cancel',
 } as const satisfies Record<CommandKey, string>;
