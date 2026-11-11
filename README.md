@@ -81,7 +81,23 @@
 
 ## Install
 
-Download an installer from this repository's [**Releases**](https://github.com/ElouanL/gitmini/releases/latest) page. Git 2.30 or newer must be installed and available in `PATH`.
+Git 2.30 or newer must be installed and available in `PATH`.
+
+**macOS** (Apple Silicon or Intel):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ElouanL/gitmini/main/scripts/install.sh | sh
+```
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/ElouanL/gitmini/main/scripts/install.ps1 | iex
+```
+
+Both scripts download the latest release, check it against the release's `SHA256SUMS` and install it for the current user, without administrator rights. They warn when git is missing or older than 2.30.
+
+Or download an installer from this repository's [**Releases**](https://github.com/ElouanL/gitmini/releases/latest) page:
 
 | Platform | Installer |
 | --- | --- |
@@ -92,6 +108,8 @@ Linux builds are paused for now: v0.3.0 is the last release with an AppImage and
 
 Automatic updates use a separate cryptographic signature. They are supported by the macOS and Windows builds.
 
+To try pre-releases, switch **Settings → Updates → Update channel** to **Beta**. Updates never downgrade: to go back to Stable, wait for the next stable release or reinstall.
+
 <details>
 <summary><b>First launch: security prompts</b></summary>
 
@@ -101,7 +119,9 @@ The initial macOS builds use an ad hoc signature and are not notarized. After th
 
 The Windows installer installs for the current user only and needs no administrator rights, but it initially has no Authenticode signature: SmartScreen may show "Windows protected your PC" (**More info → Run anyway**).
 
-Check the release's `SHA256SUMS` before installing. See the [code signing policy](docs/code-signing-policy.md).
+These prompts concern installers downloaded with a browser, which are marked as coming from the internet. The install scripts download with `curl` or PowerShell, which do not set that mark, so they usually raise no prompt; they verify the archive against `SHA256SUMS` themselves.
+
+Check the release's `SHA256SUMS` before installing. Note that `SHA256SUMS` is published next to the installers, so it detects a corrupted or incomplete download but does not protect against a compromised release; the signature of automatic updates does. See the [code signing policy](docs/code-signing-policy.md).
 
 </details>
 
