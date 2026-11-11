@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  artifactNames, configuration, publicKey, replaceSignature, resignAll, verifySignature, validateManifest,
+  artifactNames, compareVersions, configuration, shouldWriteBeta, publicKey, replaceSignature, resignAll, verifySignature, validateManifest,
 } from './updater-release.mjs';
 
 function signer() {
@@ -204,4 +204,22 @@ test('re-signing replaces every throwaway build signature with the release key, 
     assert.equal(manifest.platforms['windows-x86_64'].signature, manifest.platforms['windows-x86_64-nsis'].signature);
     check();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the beta channel manifest only moves forward', () => {
+  const manifest = (version) => ({ version });
+  // a lower version is not written, whichever channel it comes from
+  assert.equal(shouldWriteBeta(manifest('0.3.1'), manifest('0.4.0-beta.1')), false);
+  assert.equal(shouldWriteBeta(manifest('0.4.0-beta.1'), manifest('0.4.0-beta.2')), false);
+  // a newer beta is written, and so is the first one
+  assert.equal(shouldWriteBeta(manifest('0.4.0-beta.2'), manifest('0.4.0-beta.1')), true);
+  assert.equal(shouldWriteBeta(manifest('0.4.0-beta.1'), undefined), true);
+  // a newer stable is written, and it beats its own betas
+  assert.equal(shouldWriteBeta(manifest('0.4.0'), manifest('0.4.0-beta.2')), true);
+  // an equal version is not written
+  assert.equal(shouldWriteBeta(manifest('v0.4.0-beta.1'), manifest('0.4.0-beta.1')), false);
+  assert.equal(compareVersions('1.0.0-alpha', '1.0.0-alpha.1'), -1);
+  assert.equal(compareVersions('1.0.0-beta.2', '1.0.0-beta.11'), -1);
+  assert.equal(compareVersions('1.0.0-1', '1.0.0-a'), -1);
+  assert.throws(() => compareVersions('1.0', '1.0.0'), /Invalid version/);
 });

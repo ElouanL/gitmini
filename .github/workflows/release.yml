@@ -27,6 +27,8 @@ env:
   CARGO_TERM_COLOR: always
   VITE_GITMINI_GITHUB_LOGIN: "0"
   GITMINI_UPDATER_ENDPOINT: ${{ vars.GITMINI_UPDATER_ENDPOINT || format('https://github.com/{0}/releases/latest/download/latest.json', github.repository) }}
+  # Beta channel manifest: a rolling prerelease kept up to date by channels.yml (docs/releases.md).
+  GITMINI_UPDATER_BETA_ENDPOINT: ${{ vars.GITMINI_UPDATER_BETA_ENDPOINT || format('https://github.com/{0}/releases/download/channel-beta/beta.json', github.repository) }}
   GITMINI_UPDATER_PUBKEY: ${{ vars.GITMINI_UPDATER_PUBKEY }}
 
 jobs:
@@ -148,7 +150,7 @@ jobs:
             Automatic updates are signed with the gitmini updater key. Verify downloads with `SHA256SUMS`.
             See `docs/releases.md` for installation and verification instructions.
           releaseDraft: true
-          prerelease: false
+          prerelease: ${{ contains(env.TAG, '-') }}
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} --config "${{ env.GITMINI_RELEASE_CONFIG }}"
