@@ -63,6 +63,51 @@ pub struct PreparedUpdate {
     pub update: Option<Update>,
     pub package: Option<NamedTempFile>,
     pub rejected_version: Option<String>,
+    /// Channel the update above was found on; empty until the first check.
+    pub channel: String,
+}
+
+impl PreparedUpdate {
+    /// Drops everything prepared on another channel, so the next check starts clean.
+    /// Returns whether something was dropped.
+    pub fn sync_channel(&mut self, channel: &str) -> bool {
+        if self.channel == channel {
+            return false;
+        }
+        let dropped =
+            self.update.is_some() || self.package.is_some() || self.rejected_version.is_some();
+        *self = Self {
+            channel: channel.to_owned(),
+            ..Self::default()
+        };
+        dropped
+    }
+}
+
+/// Same rule for every updater endpoint: `https://` followed by a non-empty host.
+pub fn is_https_endpoint(url: &str) -> bool {
+    url.starts_with("https://") && url.len() > "https://".len()
+}
+
+/// Endpoint of the beta channel: only for `"beta"`, and only when the build-time URL is a valid https URL.
+/// `None` keeps the configured (stable) endpoint.
+pub fn beta_endpoint(channel: &str, configured: Option<&str>) -> Option<tauri::Url> {
+    let url = configured?.trim();
+    if channel != "beta" || !is_https_endpoint(url) {
+        return None;
+    }
+    let url: tauri::Url = url.parse().ok()?;
+    (url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty())).then_some(url)
+}
+
+/// Current `updates.channel` (`"stable"` or `"beta"`), `"stable"` when unknown.
+pub fn channel<R: Runtime>(app: &AppHandle<R>) -> String {
+    let beta = app
+        .try_state::<std::sync::Arc<gitmini_core::AppState>>()
+        .is_some_and(|state| {
+            state.settings.lock().unwrap().get("updates.channel") == Some(&Value::from("beta"))
+        });
+    if beta { "beta" } else { "stable" }.into()
 }
 
 pub struct UpdateState {
@@ -115,11 +160,8 @@ impl UpdateState {
             || empty_endpoints
             || decode_key(&pubkey).is_err()
             || endpoints.is_some_and(|urls| {
-                urls.iter().any(|url| {
-                    url.as_str().is_none_or(|url| {
-                        !url.starts_with("https://") || url.len() <= "https://".len()
-                    })
-                })
+                urls.iter()
+                    .any(|url| url.as_str().is_none_or(|url| !is_https_endpoint(url)))
             })
             || config.is_some_and(|c| {
                 [
@@ -206,6 +248,11 @@ pub fn cleanup<R: Runtime>(app: &AppHandle<R>) {
 
 pub fn builder<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::UpdaterBuilder {
     let builder = app.updater_builder().timeout(Duration::from_secs(30));
+    // Beta reads its own manifest. Downgrades stay forbidden: going back to Stable waits for the next stable release.
+    let builder = match beta_endpoint(&channel(app), option_env!("GITMINI_UPDATER_BETA_ENDPOINT")) {
+        Some(url) => builder.endpoints(vec![url]).expect("https endpoint"),
+        None => builder,
+    };
     // same proxy as git and the GitHub API (`network.proxy.*`)
     let proxy = app
         .try_state::<std::sync::Arc<gitmini_core::AppState>>()

@@ -222,3 +222,27 @@ async fn invalid_manifest_is_rejected_without_downloading() {
     );
     task.join().unwrap();
 }
+
+#[test]
+fn channel_selects_the_endpoint() {
+    let beta = "https://example.com/beta.json";
+    assert_eq!(beta_endpoint("beta", Some(beta)).unwrap().as_str(), beta);
+    // stable, or beta without a build-time URL, keeps the configured endpoint
+    assert!(beta_endpoint("stable", Some(beta)).is_none());
+    assert!(beta_endpoint("beta", None).is_none());
+    for bad in ["http://example.com/beta.json", "https://", "", "ftp://x/y"] {
+        assert!(beta_endpoint("beta", Some(bad)).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn channel_switch_drops_the_prepared_update() {
+    let mut prepared = PreparedUpdate {
+        rejected_version: Some("1.0.0".into()),
+        ..PreparedUpdate::default()
+    };
+    assert!(!prepared.sync_channel(""));
+    assert!(prepared.sync_channel("beta"));
+    assert!(prepared.rejected_version.is_none());
+    assert!(!prepared.sync_channel("beta"));
+}

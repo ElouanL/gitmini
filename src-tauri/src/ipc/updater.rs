@@ -7,6 +7,24 @@ fn busy() -> UpdateError {
     UpdateError::new("BUSY", "An update is already underway.")
 }
 
+/// A channel switch drops what was found or downloaded on the previous channel.
+fn sync_channel<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &UpdateState,
+    prepared: &mut updater::PreparedUpdate,
+) {
+    if prepared.sync_channel(&updater::channel(app)) {
+        state.change(|s| {
+            s.phase = "idle".into();
+            s.version = None;
+            s.notes = None;
+            s.error = None;
+            s.downloaded = 0;
+            s.total = None;
+        });
+    }
+}
+
 #[tauri::command]
 pub async fn app_update_status(state: State<'_, UpdateState>) -> Result<UpdateStatus, UpdateError> {
     Ok(state.snapshot())
@@ -19,6 +37,7 @@ pub async fn app_update_check<R: Runtime>(
 ) -> Result<UpdateStatus, UpdateError> {
     state.require_enabled()?;
     let mut prepared = state.operation.try_lock().map_err(|_| busy())?;
+    sync_channel(&app, &state, &mut prepared);
     if prepared.package.is_some() {
         return Ok(state.change(|s| {
             s.phase = "ready".into();
@@ -70,12 +89,14 @@ pub async fn app_update_check<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn app_update_download(
+pub async fn app_update_download<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, UpdateState>,
     on_progress: Channel<UpdateStatus>,
 ) -> Result<UpdateStatus, UpdateError> {
     state.require_enabled()?;
     let mut prepared = state.operation.try_lock().map_err(|_| busy())?;
+    sync_channel(&app, &state, &mut prepared);
     if prepared.package.is_some() {
         return Ok(state.snapshot());
     }
@@ -134,6 +155,7 @@ pub async fn app_update_install<R: Runtime>(
 ) -> Result<(), UpdateError> {
     state.require_enabled()?;
     let mut prepared = state.operation.try_lock().map_err(|_| busy())?;
+    sync_channel(&app, &state, &mut prepared);
     let update = prepared
         .update
         .clone()
