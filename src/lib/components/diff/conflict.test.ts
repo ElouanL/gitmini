@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ConflictKind } from '$lib/ipc/types';
-import { conflictLabels, conflictSideLabel, conflictTabs, resolvableSides, resolveSideText, resolveSideTitle, sideOutcome } from './conflict';
+import type { ConflictKind, Hunk } from '$lib/ipc/types';
+import { conflictChunks, conflictLabels, conflictSideLabel, conflictTabs, resolvableSides, resolveSideText, resolveSideTitle, sideOutcome } from './conflict';
 
 describe('onglets de conflit', () => {
   it("Both-* : markers, bears and theirs", () => {
@@ -72,5 +72,43 @@ describe('"Take ours / theirs"', () => {
     expect(resolveSideText('theirs', { kind: 'cherry-pick' })).toBe('Take theirs: Applied commit');
     expect(resolveSideTitle('both-modified', 'theirs', { kind: 'rebase' })).toBe('Resolve with the version from Your commit and mark the file as resolved');
     expect(resolveSideTitle('deleted-by-us', 'ours', { kind: 'merge', incoming: 'feature' })).toBe('Resolve by deleting the file: HEAD deleted it');
+  });
+});
+
+describe('blocs de conflit (resolve_chunk)', () => {
+  const diffOf = (...hunks: string[][]): { hunks: Hunk[] } => ({
+    hunks: hunks.map((texts) => ({ header: '', oldStart: 1, oldLines: 0, newStart: 1, newLines: 0, lines: texts.map((text, i) => ({ kind: 'add' as const, text, oldNo: null, newNo: i + 1 })) })),
+  });
+
+  it('two blocks give two chunks with the lines of each side and the markers', () => {
+    const chunks = conflictChunks(
+      diffOf(['before', '<<<<<<< HEAD', 'ours 1', '=======', 'theirs 1', '>>>>>>> topic', 'mid', '<<<<<<< HEAD', 'ours 2', '||||||| base', 'base 2', '=======', 'theirs 2', '>>>>>>> topic']),
+    );
+    const at = (lineIndex: number) => ({ hunkIndex: 0, lineIndex });
+    expect(chunks).toEqual([
+      { index: 0, start: at(1), ours: [at(2)], theirs: [at(4)], markers: [at(1), at(3), at(5)] },
+      { index: 1, start: at(7), ours: [at(8)], theirs: [at(12)], markers: [at(7), at(9), at(11), at(13)] },
+    ]);
+  });
+
+  it('reads across hunks, ignores CR and a context kind, and skips noeol lines', () => {
+    const d = diffOf(['<<<<<<< HEAD\r', 'ours'], ['=======', 'theirs', '>>>>>>> t'], ['x']);
+    d.hunks[0]!.lines.splice(1, 0, { kind: 'noeol', text: '\\ No newline', oldNo: null, newNo: null });
+    const [c] = conflictChunks(d);
+    expect(c).toEqual({
+      index: 0,
+      start: { hunkIndex: 0, lineIndex: 0 },
+      ours: [{ hunkIndex: 0, lineIndex: 2 }],
+      theirs: [{ hunkIndex: 1, lineIndex: 1 }],
+      markers: [{ hunkIndex: 0, lineIndex: 0 }, { hunkIndex: 1, lineIndex: 0 }, { hunkIndex: 1, lineIndex: 2 }],
+    });
+  });
+
+  it('no marker, a lone marker or an unterminated block give no chunk', () => {
+    expect(conflictChunks(null)).toEqual([]);
+    expect(conflictChunks(diffOf(['a', 'b']))).toEqual([]);
+    expect(conflictChunks(diffOf(['a', '=======', 'b']))).toEqual([]);
+    expect(conflictChunks(diffOf(['<<<<<<< HEAD', 'a', '=======', 'b']))).toEqual([]);
+    expect(conflictChunks(diffOf(['<<<<<<<x', 'a', '=======', 'b', '>>>>>>>']))).toEqual([]);
   });
 });

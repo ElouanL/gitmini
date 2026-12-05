@@ -483,6 +483,8 @@ export type RemoteInfo = {
 	pushUrl: string,
 	isGithub: boolean,
 	githubSlug: string | null,
+	isGitlab?: boolean,
+	gitlabSlug?: string | null,
 };
 
 /**  Charge utile de `repo:changed`. */

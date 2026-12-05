@@ -50,8 +50,21 @@ export interface LeafRow<T> {
 export type RefRow<T> = FolderRow | LeafRow<T>;
 
 /**
- * Groups names by their `/`-separated prefixes. The order of `items` is kept (the backend sorts, the front does not
- * re-sort): a folder sits where its first member sits and gathers all its members. A prefix with a single member is
+ * Copy of `items` sorted by name (case-insensitive `localeCompare`); the items that satisfy `first` (the current branch)
+ * come before the others. Used for branches only: tags and stashes keep their backend order.
+ */
+export function sortByName<T>(items: readonly T[], nameOf: (item: T) => string, first?: (item: T) => boolean): T[] {
+  return [...items].sort((a, b) => {
+    const fa = first?.(a) ?? false;
+    const fb = first?.(b) ?? false;
+    if (fa !== fb) return fa ? -1 : 1;
+    return nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' });
+  });
+}
+
+/**
+ * Groups names by their `/`-separated prefixes. The order of `items` is kept (`groupByPrefix` does not sort; branches are
+ * sorted beforehand with `sortByName`, tags keep the backend order): a folder sits where its first member sits and gathers all its members. A prefix with a single member is
  * still a folder, so a list does not reshuffle when a second branch appears. A name with an empty segment
  * (`a//b`, `/a`, `a/`) is not a valid ref name and stays a plain leaf.
  */

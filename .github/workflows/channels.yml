@@ -1,0 +1,53 @@
+name: channels
+
+# Keeps the beta update manifest (`beta.json` on the rolling `channel-beta` prerelease) on the newest published
+# release, beta or stable. Stable users keep reading `releases/latest/download/latest.json`.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: channels
+  cancel-in-progress: false
+
+jobs:
+  beta-manifest:
+    # The rolling release itself is not a version.
+    if: github.event.release.tag_name != 'channel-beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      # The default branch always has the `channel` subcommand, which older release tags may lack.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Download the published manifest and the current beta manifest
+        run: |
+          mkdir dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern latest.json
+          # Missing on the first run: the comparison then writes the manifest.
+          # Only a missing release or asset is expected: any other failure stops the job, so beta.json never goes back.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "channel-beta") | .assets[].name')
+          if grep -qx beta.json <<< "$releases"; then
+            gh release download channel-beta --repo "$GITHUB_REPOSITORY" --dir dl --pattern beta.json
+          fi
+      - name: Compare versions
+        id: compare
+        run: node scripts/updater-release.mjs channel dl/latest.json dl/beta.json
+      - name: Publish beta.json
+        if: steps.compare.outputs.write == 'true'
+        run: |
+          if ! gh release view channel-beta --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create channel-beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --title "Beta update channel" \
+              --notes "Rolling release that holds beta.json, the manifest read by the Beta update channel. Do not install from here."
+          fi
+          cp dl/latest.json dl/beta.json
+          gh release upload channel-beta --repo "$GITHUB_REPOSITORY" --clobber dl/beta.json

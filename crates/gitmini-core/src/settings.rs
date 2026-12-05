@@ -40,6 +40,7 @@ pub fn defaults() -> Settings {
     let mut m = Settings::new();
     m.insert("theme".into(), json!("system"));
     m.insert("updates.auto".into(), json!(true));
+    m.insert("updates.channel".into(), json!("stable"));
     m.insert("pull.mode".into(), json!("ff-only"));
     m.insert("editor.command".into(), Value::Null);
     m.insert("graph.dimUnreachable".into(), json!(true));
@@ -226,7 +227,20 @@ fn parse_proxy_url(s: &str) -> AppResult<url::Url> {
 pub fn validate(key: &str, value: &Value) -> AppResult<Value> {
     match key {
         "updates.auto" => expect_bool(key, value),
-        "theme" => expect_enum(key, value, &["system", "light", "dark"]),
+        "updates.channel" => expect_enum(key, value, &["stable", "beta"]),
+        "theme" => expect_enum(
+            key,
+            value,
+            &[
+                "system",
+                "light",
+                "dark",
+                "octobre-rose",
+                "retro",
+                "ocean",
+                "foret",
+            ],
+        ),
         "pull.mode" => expect_enum(key, value, &["ff-only", "rebase"]),
         "editor.command" => match value {
             Value::Null => Ok(Value::Null),
@@ -647,6 +661,17 @@ mod tests {
     }
 
     #[test]
+    fn update_channel_is_stable_or_beta() {
+        assert_eq!(defaults()["updates.channel"], json!("stable"));
+        for ok in ["stable", "beta"] {
+            assert_eq!(validate("updates.channel", &json!(ok)).unwrap(), json!(ok));
+        }
+        for bad in [json!("nightly"), json!("Beta"), json!(true), Value::Null] {
+            assert!(validate("updates.channel", &bad).is_err());
+        }
+    }
+
+    #[test]
     fn editor_template_rules() {
         assert_eq!(
             parse_editor_template("code -g {path}:{line}").unwrap(),
@@ -677,6 +702,9 @@ mod tests {
     #[test]
     fn validate_types() {
         assert!(validate("theme", &json!("dark")).is_ok());
+        for named in ["octobre-rose", "retro", "ocean", "foret"] {
+            assert!(validate("theme", &json!(named)).is_ok(), "{named}");
+        }
         assert!(validate("theme", &json!("blue")).is_err());
         assert!(validate("theme", &json!(1)).is_err());
         assert!(validate("pull.mode", &json!("rebase")).is_ok());

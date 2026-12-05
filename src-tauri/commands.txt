@@ -28,6 +28,7 @@ discard_paths
 discard_list
 discard_restore
 resolve_paths
+resolve_chunk
 stage_hunk
 unstage_hunk
 discard_hunk
@@ -71,6 +72,9 @@ github_login_poll
 github_logout
 github_repos
 github_open_pr
+gitlab_open_mr
+github_pr_defaults
+github_create_pr
 github_orgs
 github_create_repo
 repo_clone

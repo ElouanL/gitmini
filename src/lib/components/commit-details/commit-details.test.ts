@@ -161,6 +161,32 @@ describe('commit-details-panel (GRAPH-02)', () => {
     expect(ui.centerView).toEqual({ id: 'diff', props: { path: 'b.txt', source: { kind: 'commit', oid: hex(7), parent: null } } });
   });
 
+  it("keyboard: the list is the zone focus target; arrows/Home/End move the focused file, Enter opens its diff", async () => {
+    graph.selectCommit(hex(7));
+    const { getByTestId, getAllByTestId } = render(CommitDetailsPanel);
+    await new Promise((r) => setTimeout(r, 120));
+    await settle();
+    const list = getByTestId('commit-details-file-list');
+    expect(list.getAttribute('tabindex')).toBe('0');
+    expect(list.hasAttribute('data-zone-focus')).toBe(true);
+    const items = getAllByTestId('commit-details-file-item');
+    list.focus();
+    await tick();
+    expect(list.getAttribute('aria-activedescendant')).toBe(items[0]!.id);
+    expect(await fireEvent.keyDown(list, { key: 'ArrowDown' })).toBe(false);
+    expect(list.getAttribute('aria-activedescendant')).toBe(items[1]!.id);
+    expect(items[1]!.classList.contains('focused')).toBe(true);
+    await fireEvent.keyDown(list, { key: 'ArrowUp' });
+    expect(list.getAttribute('aria-activedescendant')).toBe(items[0]!.id);
+    await fireEvent.keyDown(list, { key: 'End' });
+    expect(list.getAttribute('aria-activedescendant')).toBe(items[1]!.id);
+    await fireEvent.keyDown(list, { key: 'Home' });
+    expect(list.getAttribute('aria-activedescendant')).toBe(items[0]!.id);
+    await fireEvent.keyDown(list, { key: 'ArrowDown' });
+    await fireEvent.keyDown(list, { key: 'Enter' });
+    expect(ui.centerView).toEqual({ id: 'diff', props: { path: 'b.txt', source: { kind: 'commit', oid: hex(7), parent: null } } });
+  });
+
   it("one merge : commit-details-parent-select chooses the parent (base of the diff, 1-based)", async () => {
     fake.on('commit_details', (a) => details(String(a.oid), { parents: [hex(1), hex(2)], files: a.against ? [file('only-vs-parent2.txt')] : [file('vs-parent1.txt')] }));
     graph.selectCommit(hex(7));

@@ -54,6 +54,7 @@ async fn defaults_without_a_file() {
         "editor.command": null,
         "graph.dimUnreachable": true,
         "updates.auto": true,
+        "updates.channel": "stable",
         "network.proxy.mode": "system",
         "network.proxy.url": null,
         "fetch.auto": 2,

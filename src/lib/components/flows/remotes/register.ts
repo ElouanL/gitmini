@@ -8,7 +8,7 @@ import { registerDialog } from '$lib/dialogs/registry';
 import { registerMenuItems } from '$lib/menus/registry';
 import { t } from '$i18n/index';
 import { registerRemoteErrorHandlers } from './errors';
-import { githubRemoteFor } from './remote-logic';
+import { githubRemoteFor, gitlabRemoteFor } from './remote-logic';
 
 registerDialog('push-dialog', () => import('./PushDialog.svelte'));
 registerDialog('push-rejected-dialog', () => import('./PushRejectedDialog.svelte'));
@@ -51,8 +51,10 @@ registerMenuItems('branch', [
     id: 'pull',
     order: 61,
     label: () => t('menu.branch.pull'),
-    visible: (ctx) => ctx.target.branch.isHead && ctx.target.branch.upstream !== null,
-    run: async (ctx) => void (await (await sync()).pullCurrent(ctx)),
+    // Any local branch with an upstream, checked out or not: the others are fast-forwarded in place.
+    visible: (ctx) => ctx.target.branch.upstream !== null,
+    enabled: (ctx) => ctx.target.branch.isHead || ctx.op.blockReason('write') === null,
+    run: async (ctx) => void (await (await sync()).pullBranch(ctx, ctx.target.branch.name)),
   },
   {
     id: 'open-pr',
@@ -62,9 +64,23 @@ registerMenuItems('branch', [
     visible: (ctx) => githubRemoteFor(ctx.target.branch, ctx.refs.remotes) !== null,
     run: async (ctx) => void (await (await remoteOps()).openPullRequest(ctx.target.branch.name, ctx.session)),
   },
+  {
+    id: 'open-mr',
+    order: 71,
+    label: () => t('remotes.menu.openMr'),
+    visible: (ctx) => gitlabRemoteFor(ctx.target.branch, ctx.refs.remotes) !== null,
+    run: async (ctx) => void (await (await remoteOps()).openMergeRequest(ctx.target.branch.name, ctx.session)),
+  },
 ]);
 
 registerMenuItems('remote-branch', [
+  {
+    id: 'open-mr',
+    order: 71,
+    label: () => t('remotes.menu.openMr'),
+    visible: (ctx) => ctx.refs.remotes.some((r) => r.name === ctx.target.branch.remote && !!r.gitlabSlug),
+    run: async (ctx) => void (await (await remoteOps()).openMergeRequest(ctx.target.branch.name, ctx.session)),
+  },
   {
     id: 'open-pr',
     order: 70,

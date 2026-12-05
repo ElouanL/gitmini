@@ -1,6 +1,7 @@
 // The two files the `conflict` scenario leaves in conflict (`src/parser.ts` changed on both sides, `src/lexer.ts` deleted by us),
 // with enough text for the conflict diff of the viewer: the worktree file as git leaves it (markers included) and each side's
 // version compared with it, as `diff_file` answers for `{ kind: 'conflict', view }`.
+import type { ConflictSide } from '../ipc/commands';
 import type { ConflictView, FileDiff } from '../ipc/types';
 import { fileDiffOf } from './diff-sim';
 
@@ -31,6 +32,8 @@ export function parse(input: string): Node[] {
   const tokens = lex(input, { strict: true });
   return tokens.map(toNode);
 }
+
+export const MAX_DEPTH = 32;
 `,
     theirs: `import { lex } from './lexer';
 
@@ -38,6 +41,8 @@ export function parse(input: string): Node[] {
   const tokens = lex(input, { recover: true });
   return tokens.map(toNode);
 }
+
+export const MAX_DEPTH = 64;
 `,
     work: `import { lex } from './lexer';
 
@@ -49,6 +54,12 @@ export function parse(input: string): Node[] {
 >>>>>>> 0000000 (Fix parser)
   return tokens.map(toNode);
 }
+
+<<<<<<< HEAD
+export const MAX_DEPTH = 32;
+=======
+export const MAX_DEPTH = 64;
+>>>>>>> 0000000 (Fix parser)
 `,
   },
   // Deleted by us: git leaves their version in the worktree, with no markers.
@@ -57,10 +68,45 @@ export function parse(input: string): Node[] {
 
 const lines = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, '').split('\n'));
 
-/** The conflict diff of `path` in `view`, or `null` when the file is not one of the simulated conflicts. */
-export function conflictDiff(path: string, view: ConflictView, context?: number): FileDiff | null {
-  const f = FILES[path];
-  if (!f) return null;
-  const old = view === 'markers' ? [] : lines(view === 'ours' ? f.ours : f.theirs);
-  return fileDiffOf(path, old, lines(f.work), context);
+/**
+ * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other blocks keep theirs.
+ * `null` when there is no such block.
+ */
+function replaceChunk(work: string[], side: ConflictSide, chunk: number): string[] | null {
+  let seen = -1;
+  let part: 'out' | 'ours' | 'theirs' = 'out';
+  const out: string[] = [];
+  for (const l of work) {
+    if (part === 'out') {
+      if (/^<{7}(?: |$)/.test(l) && ++seen === chunk) part = 'ours';
+      else out.push(l);
+    } else if (part === 'ours' && /^={7}$/.test(l)) part = 'theirs';
+    else if (part === 'theirs' && /^>{7}(?: |$)/.test(l)) part = 'out';
+    else if (part === side) out.push(l);
+  }
+  return seen >= chunk ? out : null;
+}
+
+/** The simulated conflict files: what `diff_file` shows for them and how `resolve_chunk` edits the worktree content. */
+export function createConflictSim() {
+  const work = new Map<string, string[]>();
+  const workOf = (path: string): string[] | null => work.get(path) ?? (FILES[path] ? lines(FILES[path].work) : null);
+  return {
+    /** The conflict diff of `path` in `view`, or `null` when the file is not one of the simulated conflicts. */
+    diff(path: string, view: ConflictView, context?: number): FileDiff | null {
+      const f = FILES[path];
+      const w = workOf(path);
+      if (!f || !w) return null;
+      const old = view === 'markers' ? [] : lines(view === 'ours' ? f.ours : f.theirs);
+      return fileDiffOf(path, old, w, context);
+    },
+    /** Resolves one block; returns how many blocks are left, or `null` when `path` has no such block. */
+    resolveChunk(path: string, side: ConflictSide, chunk: number): number | null {
+      const w = workOf(path);
+      const next = w && replaceChunk(w, side, chunk);
+      if (!next) return null;
+      work.set(path, next);
+      return next.filter((l) => /^<{7}(?: |$)/.test(l)).length;
+    },
+  };
 }
