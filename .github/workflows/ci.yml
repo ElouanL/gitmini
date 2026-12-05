@@ -138,7 +138,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, git: "2.30.9" }
           - { os: ubuntu-24.04, git: stable }
-          - { os: macos-14, git: system }
+          - { os: macos-15, git: system }
           # The Windows run takes 19-20 min (two tests alone take 10 and 6 min).
           - { os: windows-2022, git: system, timeout: 35 }
     defaults:
