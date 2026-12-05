@@ -47,6 +47,10 @@ pub struct RemotePullArgs {
     pub op_id: OpId,
     pub mode: Option<PullMode>,
     pub autostash: Option<bool>,
+    /// Local branch to pull. Absent, or the branch HEAD is on: the current branch is pulled (ff-only or rebase).
+    /// Any other branch is only fast-forwarded in place (fetch of its upstream, then its ref moves; HEAD, index
+    /// and worktree are not touched), so it needs no checkout.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -544,6 +548,11 @@ fn relation(
 /// What `remote_pull` reads before any network.
 struct PullPlan {
     branch: String,
+    /// `refs/heads/<branch>`.
+    full_ref: String,
+    /// `false` for a branch HEAD is not on: only its ref moves, always fast-forward.
+    current: bool,
+    /// Tip of `branch` (HEAD's oid when `current`).
     head_oid: String,
     upstream: Upstream,
     /// `refs/remotes/origin/main` (or `refs/heads/x` for a local upstream, remove `.`).
@@ -560,13 +569,25 @@ fn plan_pull(
     r: &gix::Repository,
     state_mode: PullMode,
     requested: Option<PullMode>,
+    wanted: Option<&str>,
 ) -> AppResult<PullPlan> {
     let head = r.head().map_err(gix_err)?;
-    if head.is_detached() {
-        return Err(AppError::detached_head());
-    }
-    let Some(full) = head.referent_name().map(|n| n.to_owned()) else {
-        return Err(AppError::detached_head());
+    let head_branch = head.referent_name().map(|n| n.shorten().to_string());
+    let other = wanted.filter(|w| head_branch.as_deref() != Some(*w));
+    let (full, head_oid) = match other {
+        Some(name) => {
+            let (full, tip) = other_branch_tip(r, name)?;
+            (full, Some(tip.to_string()))
+        }
+        None => {
+            if head.is_detached() {
+                return Err(AppError::detached_head());
+            }
+            let Some(full) = head.referent_name().map(|n| n.to_owned()) else {
+                return Err(AppError::detached_head());
+            };
+            (full, head.id().map(|i| i.to_string()))
+        }
     };
     let branch = full.shorten().to_string();
     let no_upstream = || {
@@ -576,7 +597,7 @@ fn plan_pull(
         )
         .with_detail("name", branch.clone())
     };
-    let Some(head_oid) = head.id().map(|i| i.to_string()) else {
+    let Some(head_oid) = head_oid else {
         return Err(no_upstream());
     };
     let Some(upstream) = upstream_of(r, &branch) else {
@@ -608,11 +629,25 @@ fn plan_pull(
     } else {
         contacted_urls(r, &upstream.remote, gix::remote::Direction::Fetch)
     };
-    let mode = requested
-        .or_else(|| local_pull_rebase(r))
-        .unwrap_or(state_mode);
+    let mode = if other.is_some() {
+        // A rebase rewrites the worktree: it cannot run on a branch that is not checked out.
+        if requested == Some(PullMode::Rebase) {
+            return Err(AppError::invalid_argument_reason(
+                "mode",
+                "rebase-needs-checkout",
+                format!("{branch} must be checked out to be pulled with rebase."),
+            ));
+        }
+        PullMode::FfOnly
+    } else {
+        requested
+            .or_else(|| local_pull_rebase(r))
+            .unwrap_or(state_mode)
+    };
     Ok(PullPlan {
+        full_ref: full.as_bstr().to_str_lossy().into_owned(),
         branch,
+        current: other.is_none(),
         head_oid,
         upstream,
         tracking_ref,
@@ -621,6 +656,43 @@ fn plan_pull(
         fetch_urls,
         mode,
     })
+}
+
+/// Full name and tip of local branch `name`, which HEAD is not on. Refuses a branch another worktree has checked out:
+/// moving its ref would desynchronise that worktree's index.
+fn other_branch_tip(
+    r: &gix::Repository,
+    name: &str,
+) -> AppResult<(gix::refs::FullName, gix::ObjectId)> {
+    if !valid_branch_name(name) {
+        return Err(AppError::invalid_argument(
+            "branch",
+            format!("Invalid branch name: \"{name}\"."),
+        ));
+    }
+    let full = gix::refs::FullName::try_from(format!("refs/heads/{name}")).map_err(|_| {
+        AppError::invalid_argument("branch", format!("Invalid branch name: \"{name}\"."))
+    })?;
+    let gone = || {
+        AppError::not_found("ref", format!("The branch \"{name}\" no longer exists."))
+            .with_detail("name", name.to_string())
+    };
+    let Some(mut reference) = r.try_find_reference(full.as_ref()).map_err(gix_err)? else {
+        return Err(gone());
+    };
+    let tip = reference.peel_to_id().map_err(gix_err)?.detach();
+    if let Some(path) = super::branch::checked_out_elsewhere(r, name) {
+        return Err(AppError::invalid_argument_reason(
+            "branch",
+            "checked-out-elsewhere",
+            format!(
+                "The branch \"{name}\" is checked out in {}.",
+                path.display()
+            ),
+        )
+        .with_detail("path", path.to_string_lossy().into_owned()));
+    }
+    Ok((full, tip))
 }
 
 /// upstream Fetch, then `git merge --ff-only <oid>` or `git rebase … <oid>`: there is no `git pull`
@@ -647,7 +719,11 @@ async fn pull_locked(
     // Preconditions (gix, under lock, before any network).
     repo.require_no_op()?;
     let requested = args.mode;
-    let plan = read(repo, move |r| plan_pull(r, state_mode, requested)).await?;
+    let wanted = args.branch.clone();
+    let plan = read(repo, move |r| {
+        plan_pull(r, state_mode, requested, wanted.as_deref())
+    })
+    .await?;
     let autostash = args.autostash.unwrap_or(false);
     if plan.mode == PullMode::Rebase && !autostash {
         let dirty = tracked_changes(repo).await?;
@@ -726,8 +802,35 @@ async fn pull_locked(
                 "remote": plan.upstream.remote,
                 "branch": plan.branch,
                 "stale": false,
-                "diverged": true
+                "diverged": true,
+                "current": plan.current
             })));
+        }
+        (PullMode::FfOnly, Relation::FastForward) if !plan.current => {
+            // Only the ref of `branch` moves (the `refs` kind declared above): HEAD, index and worktree stay as they
+            // are, and no undo entry is recorded (`undo` moves the branch HEAD is on). The old value makes git refuse
+            // if the branch moved since the plan was read.
+            let opts = RunOpts {
+                op_id: Some(args.op_id.clone()),
+                cancel: g.cancel_token(),
+                command: Some("remote_pull"),
+                ..Default::default()
+            };
+            runner::run(
+                repo,
+                &[
+                    "update-ref",
+                    "-m",
+                    "pull: fast-forward",
+                    "--end-of-options",
+                    plan.full_ref.as_str(),
+                    target_hex.as_str(),
+                    plan.head_oid.as_str(),
+                ],
+                opts,
+            )
+            .await
+            .map_err(mask_error)?;
         }
         (PullMode::FfOnly, Relation::FastForward) => {
             g.declare(&[

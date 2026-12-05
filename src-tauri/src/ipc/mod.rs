@@ -128,7 +128,7 @@ pub(crate) async fn call<T>(
 /// tests) and the manager `invoke_handler`.
 macro_rules! registry {
     ($($module:ident => [$($cmd:ident),+ $(,)?]),+ $(,)?; desktop $desktop:ident => [$($extra:ident),+ $(,)?]) => {
-        /// Common controls at the office and the HTTP bridge (: 79).
+        /// Common controls at the office and the HTTP bridge (: 83).
         pub const COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+];
         pub const DESKTOP_COMMAND_NAMES: &[&str] = &[$(stringify!($extra)),+];
         pub const ALL_COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+, $(stringify!($extra)),+];
@@ -147,7 +147,7 @@ registry! {
     log => [log_page, log_search],
     diff => [commit_details, diff_file, file_log, file_blame],
     status => [status_get],
-    index => [stage_paths, stage_all, unstage_paths, discard_paths, resolve_paths, stage_hunk, unstage_hunk, discard_hunk],
+    index => [stage_paths, stage_all, unstage_paths, discard_paths, resolve_paths, resolve_chunk, stage_hunk, unstage_hunk, discard_hunk],
     commit => [commit_create, config_set_identity],
     branch => [refs_list, reflog_list, branch_compare, branch_create, branch_checkout, branch_rename, branch_delete, branch_reset],
     tag => [tag_create, tag_delete, tag_push],
@@ -157,7 +157,7 @@ registry! {
     stash => [stash_list, stash_show, stash_save, stash_apply, stash_pop, stash_drop, stash_branch],
     pick => [cherry_pick, revert_commit, sequencer_continue, sequencer_skip, sequencer_abort],
     remote => [remote_list, remote_fetch, remote_pull, remote_push, remote_add, remote_remove],
-    github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, github_orgs, github_create_repo],
+    github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, gitlab_open_mr, github_pr_defaults, github_create_pr, github_orgs, github_create_repo],
     undo => [undo_peek, undo_last],
     op => [op_cancel],
     ; desktop updater => [app_update_status, app_update_check, app_update_download, app_update_install]

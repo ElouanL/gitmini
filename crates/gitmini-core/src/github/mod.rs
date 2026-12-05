@@ -10,6 +10,7 @@ pub mod api;
 pub mod credential;
 pub mod device_flow;
 pub mod keyring;
+pub mod mr;
 pub mod pr;
 
 use std::collections::HashMap;
@@ -332,6 +333,46 @@ pub struct GithubOpenPrResult {
     pub url: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPrDefaultsArgs {
+    pub repo_id: RepoId,
+    pub branch: String,
+}
+
+/// A pull request on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPrRef {
+    pub number: u32,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPrDefaults {
+    /// `owner/repo` the pull request goes to.
+    pub slug: String,
+    /// Default branch of that repository.
+    pub base: String,
+    /// Subject and body of the branch's tip commit.
+    pub title: String,
+    pub body: String,
+    /// The branch already has an open pull request.
+    pub existing: Option<GithubPrRef>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCreatePrArgs {
+    pub repo_id: RepoId,
+    pub branch: String,
+    pub base: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub draft: bool,
+}
+
 // ── Commandes IPC
 
 /// Without token: `{ loggedIn: false }` without network. With token: `GET /user`, cached 5 min. A 401
@@ -426,6 +467,28 @@ pub async fn github_open_pr(
     args: GithubOpenPrArgs,
 ) -> AppResult<GithubOpenPrResult> {
     pr::open_pr(state, args).await
+}
+
+/// `gitlab_open_mr`: opens the GitLab merge request creation page of a published branch.
+pub async fn gitlab_open_mr(
+    state: &AppState,
+    args: GithubOpenPrArgs,
+) -> AppResult<GithubOpenPrResult> {
+    mr::open_mr(state, args).await
+}
+
+pub async fn github_pr_defaults(
+    state: &AppState,
+    args: GithubPrDefaultsArgs,
+) -> AppResult<GithubPrDefaults> {
+    pr::pr_defaults(state, args).await
+}
+
+pub async fn github_create_pr(
+    state: &AppState,
+    args: GithubCreatePrArgs,
+) -> AppResult<GithubPrRef> {
+    pr::create_pr(state, args).await
 }
 
 /// `Authorization: Bearer <token>`: the only place where the secret value is read for the API.

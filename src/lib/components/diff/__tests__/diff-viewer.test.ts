@@ -435,6 +435,9 @@ describe('conflits (RBC-01, RBC-02)', () => {
     expect(tid('diff-conflict-banner')).toHaveTextContent("File in conflict — resolve it in your editor, then mark it as resolved, or take one side.");
     expect(screen.queryAllByTestId('diff-hunk-stage-btn')).toHaveLength(0);
     expect(tid('diff-viewer')).toHaveAttribute('data-source', 'conflict');
+    expect(lines().map((l) => l.getAttribute('data-side'))).toEqual([null, null, 'ours', null, 'theirs', null]);
+    expect(tid('diff-conflict-take-ours-btn')).toHaveClass('ours');
+    expect(tid('diff-conflict-take-theirs-btn')).toHaveClass('theirs');
   });
 
   it("Marketers tabs / bear / their; change tab charging with the right view", async () => {
@@ -517,6 +520,66 @@ describe('conflits (RBC-01, RBC-02)', () => {
       mount({ kind: 'unstaged' });
       await waitFor(() => expect(lines()).toHaveLength(8));
       expect(screen.queryByTestId('diff-conflict-resolve')).toBeNull();
+    });
+
+    describe('one block at a time', () => {
+      const TWO = fileDiff({
+        path: 'conflict.txt',
+        hunks: [hunk([
+          ['ctx', '<<<<<<< HEAD', 1, 1], ['ctx', 'ours 1', 2, 2], ['ctx', '=======', 3, 3], ['ctx', 'theirs 1', 4, 4], ['ctx', '>>>>>>> feature', 5, 5],
+          ['ctx', 'mid', 6, 6],
+          ['ctx', '<<<<<<< HEAD', 7, 7], ['ctx', 'ours 2', 8, 8], ['ctx', '=======', 9, 9], ['ctx', 'theirs 2', 10, 10], ['ctx', '>>>>>>> feature', 11, 11],
+        ])],
+      });
+      const ONE_LEFT = fileDiff({ path: 'conflict.txt', hash: 'h2', hunks: [hunk([['ctx', 'ours 1', 1, 1], ['ctx', 'mid', 2, 2], ...TWO.hunks[0]!.lines.slice(6).map((l) => ['ctx', l.text, l.oldNo! - 4, l.newNo! - 4] as ['ctx', string, number, number])])] });
+
+      it('each block has its own pair of buttons; a click sends resolve_chunk and reads the diff again', async () => {
+        let diff = TWO;
+        fake = setup(
+          { diff_file: () => diff, resolve_chunk: () => { diff = ONE_LEFT; return snapshot([file('conflict.txt', { conflict: 'both-modified' })]); } },
+          [file('conflict.txt', { conflict: 'both-modified' })],
+        );
+        op.setState(opState({ kind: 'merge', incoming: 'refs/heads/feature', conflictedPaths: ['conflict.txt'] }));
+        open('conflict.txt');
+        mount({ kind: 'conflict', view: 'markers' }, 'conflict.txt');
+        await waitFor(() => expect(lines()).toHaveLength(11));
+        expect(screen.getAllByTestId('diff-conflict-chunk-take-ours-btn')).toHaveLength(2);
+        expect(screen.getAllByTestId('diff-conflict-chunk-take-theirs-btn')).toHaveLength(2);
+        expect(screen.getAllByTestId('diff-conflict-chunk-take-ours-btn')[0]).toHaveTextContent('Keep ours');
+        expect(screen.getAllByTestId('diff-conflict-chunk-take-theirs-btn')[1]).toHaveAttribute('title', 'Replace this conflict block with the lines from feature');
+
+        const reads = fake.callsOf('diff_file').length;
+        await userEvent.click(screen.getAllByTestId('diff-conflict-chunk-take-ours-btn')[0]!);
+        await whenIdle();
+        expect(fake.callsOf('resolve_chunk')).toHaveLength(1);
+        expect(fake.callsOf('resolve_chunk')[0]!.args).toEqual({ repoId: 1, path: 'conflict.txt', side: 'ours', chunk: 0 });
+        await waitFor(() => expect(fake.callsOf('diff_file').length).toBe(reads + 1));
+        await waitFor(() => expect(screen.getAllByTestId('diff-conflict-chunk-take-ours-btn')).toHaveLength(1));
+        expect(tid('diff-viewer')).toBeInTheDocument();
+        expect(ui.centerView.id).toBe('diff');
+
+        await userEvent.click(screen.getByTestId('diff-conflict-chunk-take-theirs-btn'));
+        await whenIdle();
+        expect(fake.callsOf('resolve_chunk')[1]!.args).toEqual({ repoId: 1, path: 'conflict.txt', side: 'theirs', chunk: 0 });
+      });
+
+      it('no per-block buttons outside the markers view, or when the file cannot be resolved', async () => {
+        setup({ diff_file: () => TWO }, [file('conflict.txt', { conflict: 'both-modified' })]);
+        op.setState(opState({ kind: 'merge', conflictedPaths: ['conflict.txt'] }));
+        mount({ kind: 'conflict', view: 'ours' }, 'conflict.txt');
+        await waitFor(() => expect(lines()).toHaveLength(11));
+        expect(screen.queryAllByTestId('diff-conflict-chunk-take-ours-btn')).toHaveLength(0);
+      });
+
+      it('they are disabled while another write is running', async () => {
+        setup({ diff_file: () => TWO }, [file('conflict.txt', { conflict: 'both-modified' })]);
+        op.setState(opState({ kind: 'merge', conflictedPaths: ['conflict.txt'] }));
+        mount({ kind: 'conflict', view: 'markers' }, 'conflict.txt');
+        await waitFor(() => expect(lines()).toHaveLength(11));
+        const end = op.begin('Fetch', null);
+        await waitFor(() => expect(screen.getAllByTestId('diff-conflict-chunk-take-ours-btn')[0]).toBeDisabled());
+        end();
+      });
     });
 
     it('is disabled while another write is running', async () => {

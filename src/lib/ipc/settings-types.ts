@@ -1,7 +1,7 @@
 // Settings: `settings_get` returns a key flat table → value (keys pointed: "sweat.mode").
 // `types.ts` is generated and does not carry this type (`Settings = Record<string, unknown>` contract side).
 
-export type ThemeSetting = 'system' | 'light' | 'dark';
+export type ThemeSetting = 'system' | 'light' | 'dark' | 'octobre-rose' | 'retro' | 'ocean' | 'foret';
 export type PullModeSetting = 'ff-only' | 'rebase';
 export type ProxyModeSetting = 'system' | 'none' | 'manual';
 /** Minutes between two background fetches of the open repository; `0` = never. Same list as the backend (`FETCH_AUTO_MINUTES`). */
@@ -47,6 +47,7 @@ export interface TabsSetting {
 
 export interface KnownSettings {
   'updates.auto': boolean;
+  'updates.channel': 'stable' | 'beta';
   'workspace.tabs': TabsSetting | null;
   theme: ThemeSetting;
   'pull.mode': PullModeSetting;
@@ -72,6 +73,7 @@ export const LAYOUT_LIMITS = { left: [180, 400], right: [280, 600] } as const;
 /** Default values of §5.5 (backend applies the same; front resumes them before first response). */
 export const DEFAULT_SETTINGS: KnownSettings = {
   'updates.auto': true,
+  'updates.channel': 'stable',
   'workspace.tabs': null,
   theme: 'system',
   'pull.mode': 'ff-only',

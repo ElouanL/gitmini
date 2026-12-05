@@ -1,6 +1,6 @@
 // Pure logic of the sidebar lists: prefix folders and filter.
 import { describe, expect, it } from 'vitest';
-import { buildRows, filterItems, filterTerms, flattenTree, folderPaths, groupByPrefix, matchesTerms, treePositions, type RefRow } from './ref-tree';
+import { buildRows, filterItems, filterTerms, flattenTree, folderPaths, groupByPrefix, matchesTerms, sortByName, treePositions, type RefRow } from './ref-tree';
 
 const name = (s: string) => s;
 const open = () => true;
@@ -122,5 +122,18 @@ describe('filter', () => {
     expect(filterItems(items, filterTerms('x'), name)).toEqual(['b/x', 'a/x']);
     expect(filterItems(items, [], name)).toBe(items);
     expect(filterItems(items, filterTerms('zzz'), name)).toEqual([]);
+  });
+});
+
+describe('sortByName', () => {
+  const name = (s: string) => s;
+  it('orders leaves and folders alphabetically, ignoring case, once sorted', () => {
+    const rows = buildRows(sortByName(['zeta', 'feature/b', 'Alpha', 'feature/a', 'beta'], name), name, () => true);
+    expect(rows.map((r) => (r.kind === 'folder' ? `${r.name}/` : r.label))).toEqual(['Alpha', 'beta', 'feature/', 'a', 'b', 'zeta']);
+  });
+  it('puts the flagged item first and does not mutate the input', () => {
+    const input = ['b', 'c', 'a'];
+    expect(sortByName(input, name, (s) => s === 'c')).toEqual(['c', 'a', 'b']);
+    expect(input).toEqual(['b', 'c', 'a']);
   });
 });

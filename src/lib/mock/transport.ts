@@ -26,7 +26,8 @@ import {
 } from '../test/fixtures';
 import { DEFAULT_SETTINGS, DIFF_CONTEXT_CHOICES, FETCH_AUTO_CHOICES, type DiffContextSetting, type FetchAutoSetting } from '../ipc/settings-types';
 import { autoFetch } from '../stores/auto-fetch';
-import { conflictDiff } from './conflict-sim';
+import type { ConflictSide } from '../ipc/commands';
+import { createConflictSim } from './conflict-sim';
 import { createDefaultDiffSim, type HunkRequest, type SimOp } from './diff-sim';
 import { createHistorySim } from './history-sim';
 
@@ -109,6 +110,7 @@ export function createMockTransport(): Transport {
   const recents = makeRecents();
   const sim = createDefaultDiffSim();
   const history = createHistorySim();
+  const conflicts = createConflictSim();
   let news = 0;
   let deletedTag: TagInfo | null = null;
   // Messages changed by "Edit message..." (oids do not change in the mock), and those to put back on undo (`null`: nothing to undo).
@@ -298,7 +300,7 @@ export function createMockTransport(): Transport {
       const kind = source.kind;
       if ((kind === 'unstaged' || kind === 'staged') && sim.has(String(a.path))) return sim.diff(String(a.path), kind, a.contextLines as number | undefined);
       if (kind === 'conflict' && status.files.some((f) => f.path === a.path && f.conflict)) {
-        const d = conflictDiff(String(a.path), source.view ?? 'markers', a.contextLines as number | undefined);
+        const d = conflicts.diff(String(a.path), source.view ?? 'markers', a.contextLines as number | undefined);
         if (d) return d;
       }
       if (kind === 'commit' && source.oid !== undefined) {
@@ -353,6 +355,19 @@ export function createMockTransport(): Transport {
       return settle(paths, (f) =>
         (f.conflict === 'deleted-by-us' && a.side === 'ours') || (f.conflict === 'deleted-by-them' && a.side === 'theirs') || f.conflict === 'both-deleted');
     },
+    // "Keep ours / theirs" on one block: the file stays in conflict (markers of the other blocks left) until its last block is resolved.
+    resolve_chunk: (a) => {
+      const path = String(a.path);
+      if (!status.files.some((f) => f.path === path && f.conflict)) throw err('INVALID_ARGUMENT', 'The file is no longer in conflict.', { field: 'paths', reason: 'not-conflicted', paths: [path] });
+      const left = conflicts.resolveChunk(path, a.side as ConflictSide, Number(a.chunk));
+      if (left === null) throw err('INVALID_ARGUMENT', 'This conflict block is no longer in the file.', { field: 'chunk', reason: 'no-such-chunk' });
+      keep(path, 'resolve');
+      if (left > 0) {
+        emit('repo:changed', { repoId: 1, kinds: ['worktree'] });
+        return status;
+      }
+      return settle([path], () => false);
+    },
     remote_fetch: async (a) => {
       for (const p of [20, 55, 90]) {
         emit('op:progress', { opId: String(a.opId), label: 'Receiving objects', percent: p });
@@ -367,8 +382,18 @@ export function createMockTransport(): Transport {
       emit('repo:changed', { repoId: 1, kinds: ['refs'] });
       return null;
     },
-    remote_pull: async () => {
+    remote_pull: async (a) => {
       await sleep(600);
+      // A branch HEAD is not on is fast-forwarded in place: only that branch moves, HEAD stays where it is.
+      const other = typeof a.branch === 'string' ? refs.local.find((b) => b.name === a.branch && !b.isHead) : undefined;
+      if (other) {
+        const up = other.upstream;
+        const tip = up ? refs.remote.find((r) => r.fullRef === `refs/remotes/${up.ref}`)?.oid : undefined;
+        refs = { ...refs, local: refs.local.map((b) => (b === other ? { ...b, oid: tip ?? b.oid, ...(up ? { upstream: { ...up, behind: 0 } } : {}) } : b)) };
+        emit('repo:changed', { repoId: 1, kinds: ['refs'] });
+        const head = refs.local.find((b) => b.isHead);
+        return { head: { branch: head?.name ?? 'main', oid: head?.oid ?? oid(60), detached: false, unborn: false } };
+      }
       refs = withUpstreamNews(refs, 0);
       status = { ...status, behind: 0 };
       emit('repo:changed', { repoId: 1, kinds: ['refs', 'head'] });

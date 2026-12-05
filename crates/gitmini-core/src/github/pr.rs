@@ -1,15 +1,35 @@
-//! `github_open_pr`: Opens the "comparative" page of GitHub for a published branch (10 "Open a PR").
-//! Without lock or write; no network call (remote can be `github.com` without token).
+//! Pull requests of a published branch (10 "Open a PR").
+//! - `github_open_pr`: opens the "comparative" page of GitHub. Without lock or write; no network call (remote can be
+//!   `github.com` without token).
+//! - `github_pr_defaults` and `github_create_pr`: the same branch, through the API (needs the GitHub token): what the
+//!   form is prefilled with, then the pull request itself. Neither touches the repository.
+use gix::bstr::ByteSlice;
+
+use super::api::{self, NewPullRequest};
 use super::credential::{GithubHost, encode_branch_path, parse_remote_url, remote_info};
-use super::{GithubOpenPrArgs, GithubOpenPrResult};
+use super::{
+    GithubCreatePrArgs, GithubOpenPrArgs, GithubOpenPrResult, GithubPrDefaults,
+    GithubPrDefaultsArgs, GithubPrRef,
+};
 use crate::error::{AppError, AppResult, gix_err};
 use crate::state::AppState;
 use crate::types::OpenTarget;
 use crate::write::remote::{read, remote_names, remote_urls, upstream_of, valid_branch_name};
 
-/// URL `compare` of a branch: removes the upstream if it is GitHub, otherwise `origin`; remote name of
+/// Where the pull request of a branch goes: the GitHub repository its upstream lives in.
+struct GithubTarget {
+    /// `owner/repo`.
+    slug: String,
+    /// `https://github.com`, or the mock web host.
+    web: String,
+    /// The branch's name on that remote.
+    remote_branch: String,
+}
+
+/// The GitHub repository of a branch: its upstream's remote if that is GitHub, otherwise `origin`; remote name of
 /// the upstream if it is on this remote, if not `branch`. `base` = GitHub base recognized (`github.com` or mock).
-fn compare_url(r: &gix::Repository, base: &str, branch: &str) -> AppResult<String> {
+/// The branch must be published (its remote-tracking ref exists).
+fn github_target(r: &gix::Repository, base: &str, branch: &str) -> AppResult<GithubTarget> {
     let host = GithubHost::from_base(base);
     let upstream = upstream_of(r, branch);
     let names = remote_names(r);
@@ -54,9 +74,31 @@ fn compare_url(r: &gix::Repository, base: &str, branch: &str) -> AppResult<Strin
         )
         .with_detail("name", branch));
     }
+    Ok(GithubTarget {
+        slug,
+        web,
+        remote_branch,
+    })
+}
+
+/// URL `compare` of a branch (see [`github_target`]).
+fn compare_url(r: &gix::Repository, base: &str, branch: &str) -> AppResult<String> {
+    let t = github_target(r, base, branch)?;
     Ok(format!(
-        "{web}/{slug}/compare/{}?expand=1",
-        encode_branch_path(&remote_branch)
+        "{}/{}/compare/{}?expand=1",
+        t.web,
+        t.slug,
+        encode_branch_path(&t.remote_branch)
+    ))
+}
+
+fn branch_arg(field: &str, name: &str) -> AppResult<()> {
+    if valid_branch_name(name) {
+        return Ok(());
+    }
+    Err(AppError::invalid_argument(
+        field,
+        format!("Invalid branch name: \"{name}\"."),
     ))
 }
 
@@ -66,12 +108,7 @@ pub(crate) async fn open_pr(
 ) -> AppResult<GithubOpenPrResult> {
     let repo = state.repo(args.repo_id)?;
     repo.ensure_present()?;
-    if !valid_branch_name(&args.branch) {
-        return Err(AppError::invalid_argument(
-            "branch",
-            format!("Invalid branch name: \"{}\".", args.branch),
-        ));
-    }
+    branch_arg("branch", &args.branch)?;
     let base = state.shared.github.credential_base();
     let branch = args.branch.clone();
     let url = read(&repo, move |r| compare_url(r, &base, &branch)).await?;
@@ -91,4 +128,101 @@ pub(crate) async fn open_pr(
         .await?;
     }
     Ok(GithubOpenPrResult { url })
+}
+
+/// Subject and body of the commit a local branch points to, to prefill the title and the description.
+fn tip_message(r: &gix::Repository, branch: &str) -> AppResult<(String, String)> {
+    let name = format!("refs/heads/{branch}");
+    let not_found = || {
+        AppError::not_found("ref", format!("The branch \"{branch}\" no longer exists."))
+            .with_detail("name", branch)
+    };
+    let mut reference = r
+        .try_find_reference(name.as_str())
+        .map_err(gix_err)?
+        .ok_or_else(not_found)?;
+    let commit = reference.peel_to_commit().map_err(gix_err)?;
+    let message = commit.message().map_err(gix_err)?;
+    let subject = message.title.to_str_lossy().trim().to_string();
+    let body = message
+        .body
+        .map(|b| b.to_str_lossy().trim().to_string())
+        .unwrap_or_default();
+    Ok((subject, body))
+}
+
+/// What the "create a pull request" form starts with: the repository's default branch, the tip commit's message and
+/// the branch's open pull request when there is one.
+pub(crate) async fn pr_defaults(
+    state: &AppState,
+    args: GithubPrDefaultsArgs,
+) -> AppResult<GithubPrDefaults> {
+    let repo = state.repo(args.repo_id)?;
+    repo.ensure_present()?;
+    branch_arg("branch", &args.branch)?;
+    let gh = &state.shared.github;
+    let base = gh.credential_base();
+    let branch = args.branch.clone();
+    let (target, (title, body)) = read(&repo, move |r| {
+        Ok((github_target(r, &base, &branch)?, tip_message(r, &branch)?))
+    })
+    .await?;
+    let token = api::require_token(gh).await?;
+    let default_branch = api::repo_default_branch(gh, &token, &target.slug).await?;
+    let existing = api::find_open_pr(gh, &token, &target.slug, &target.remote_branch).await?;
+    Ok(GithubPrDefaults {
+        slug: target.slug,
+        base: default_branch,
+        title,
+        body,
+        existing,
+    })
+}
+
+/// GitHub's limits on a pull request.
+const MAX_TITLE: usize = 256;
+const MAX_BODY: usize = 65_536;
+
+/// Opens a pull request from the published branch `args.branch` into `args.base`, in the repository the branch was
+/// pushed to (a pull request from a fork is not supported).
+pub(crate) async fn create_pr(
+    state: &AppState,
+    args: GithubCreatePrArgs,
+) -> AppResult<GithubPrRef> {
+    let repo = state.repo(args.repo_id)?;
+    repo.ensure_present()?;
+    branch_arg("branch", &args.branch)?;
+    branch_arg("base", &args.base)?;
+    let title = args.title.trim();
+    if title.is_empty() || title.chars().count() > MAX_TITLE {
+        return Err(AppError::invalid_argument(
+            "title",
+            format!("The title must be between 1 and {MAX_TITLE} characters."),
+        ));
+    }
+    let body = args.body.as_deref().map(str::trim).unwrap_or("");
+    if body.chars().count() > MAX_BODY {
+        return Err(AppError::invalid_argument(
+            "body",
+            format!("The description is limited to {MAX_BODY} characters."),
+        ));
+    }
+    let gh = &state.shared.github;
+    let base = gh.credential_base();
+    let branch = args.branch.clone();
+    let target = read(&repo, move |r| github_target(r, &base, &branch)).await?;
+    let token = api::require_token(gh).await?;
+    api::create_pull_request(
+        gh,
+        &token,
+        &NewPullRequest {
+            slug: &target.slug,
+            head: &target.remote_branch,
+            base: &args.base,
+            title,
+            body,
+            draft: args.draft,
+        },
+    )
+    .await
 }

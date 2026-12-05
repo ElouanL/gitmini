@@ -217,12 +217,23 @@ describe('mock transport: conflict scenario', () => {
 
   it('shows the conflict of src/parser.ts as markers, then each side against the worktree', async () => {
     const markers = await call<FileDiff>('diff_file', { path: 'src/parser.ts', source: { kind: 'conflict', view: 'markers' } });
-    expect(markers.hunks[0]!.lines.filter((l) => /^(<{7}|={7}|>{7})/.test(l.text))).toHaveLength(3);
+    expect(markers.hunks[0]!.lines.filter((l) => /^(<{7}|={7}|>{7})/.test(l.text))).toHaveLength(6);
     expect(markers.stats.removed).toBe(0);
     const ours = await call<FileDiff>('diff_file', { path: 'src/parser.ts', source: { kind: 'conflict', view: 'ours' } });
     expect(ours.stats.added).toBeGreaterThan(0);
     const theirs = await call<FileDiff>('diff_file', { path: 'src/lexer.ts', source: { kind: 'conflict', view: 'theirs' } });
     expect(theirs.hunks).toEqual([]); // deleted by us: the worktree holds their version, so there is nothing to compare
+  });
+
+  it('resolving one block rewrites only that block: the other keeps its markers and the file stays in conflict', async () => {
+    const markerCount = async () =>
+      (await call<FileDiff>('diff_file', { path: 'src/parser.ts', source: { kind: 'conflict', view: 'markers' } })).hunks.flatMap((h) => h.lines).filter((l) => /^(<{7}|={7}|>{7})/.test(l.text)).length;
+    const out = await call<StatusSnapshot>('resolve_chunk', { path: 'src/parser.ts', side: 'theirs', chunk: 0 });
+    expect(conflicted(out)).toContain('src/parser.ts');
+    expect(await markerCount()).toBe(3);
+    const after = await call<FileDiff>('diff_file', { path: 'src/parser.ts', source: { kind: 'conflict', view: 'markers' } });
+    expect(after.hunks.flatMap((h) => h.lines).map((l) => l.text)).toContain('  const tokens = lex(input, { recover: true });');
+    await expect(call('resolve_chunk', { path: 'src/parser.ts', side: 'ours', chunk: 1 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('"Mark as resolved" stages the file and tells the rebase; the other conflict stays', async () => {
@@ -263,5 +274,30 @@ describe('mock transport: edit a commit message (reword)', () => {
     await call('undo_last', { entryId: peek.entry!.id });
     expect(await summaryOf(target)).toBe(before);
     expect((await call<UndoStatus>('undo_peek')).entry?.kind).not.toBe('rebase');
+  });
+});
+
+describe('mock transport: pull', () => {
+  const call = <T>(transport: ReturnType<typeof createMockTransport>, command: string, args: Record<string, unknown> = {}): Promise<T> =>
+    transport.invoke(command, { repoId: 1, ...args }) as Promise<T>;
+
+  it("pulling a branch HEAD is not on leaves the current branch and its upstream counters alone", async () => {
+    const transport = createMockTransport();
+    const before = await call<RefsSnapshot>(transport, 'refs_list');
+    const main = before.local.find((b) => b.isHead)!;
+    expect(main.upstream?.behind).toBeGreaterThan(0);
+
+    const res = await call<{ head: { branch: string; oid: string } }>(transport, 'remote_pull', { branch: 'feature/login' });
+    const after = await call<RefsSnapshot>(transport, 'refs_list');
+    expect(res.head).toMatchObject({ branch: 'main', oid: main.oid });
+    // `main` is still behind: the pull cleared nothing on the branch HEAD is on.
+    expect(after.local.find((b) => b.isHead)).toEqual(main);
+  });
+
+  it("pulling the current branch still clears what it is behind", async () => {
+    const transport = createMockTransport();
+    await call(transport, 'remote_pull', {});
+    const after = await call<RefsSnapshot>(transport, 'refs_list');
+    expect(after.local.find((b) => b.isHead)?.upstream?.behind).toBe(0);
   });
 });

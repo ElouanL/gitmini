@@ -63,6 +63,11 @@ export default {
   'wt.resolve.done.one': "Took {side} for {file}: {label}. What the file held before is kept in Discarded files.",
   'wt.resolve.done.other': "Took {side} for {n} files: {label}. What they held before is kept in Discarded files.",
   'wt.resolve.group': "Resolve the conflict with one side",
+  'wt.resolve.chunk.ours': "Keep ours",
+  'wt.resolve.chunk.theirs': "Keep theirs",
+  'wt.resolve.chunk.title.ours': "Replace this conflict block with the lines from {label}",
+  'wt.resolve.chunk.title.theirs': "Replace this conflict block with the lines from {label}",
+  'wt.resolve.chunk.group': "Resolve this conflict block",
 
   'wt.discard.title': "Discard changes",
   'wt.discard.message.one': "Discard changes to {n} file? You can restore it from the Discarded list.",

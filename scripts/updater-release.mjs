@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Compose the existing Tauri configuration and verify actual signed updater assets before publication.
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -72,11 +72,42 @@ export function configuration(env, existing = {}) {
   };
 }
 
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+// Semver precedence (https://semver.org/#spec-item-11): a prerelease sorts below its release.
+export function compareVersions(a, b) {
+  const parse = (value) => {
+    const match = SEMVER.exec(String(value).trim().replace(/^v/, ''));
+    assert(match, `Invalid version: ${value}`);
+    return { core: match.slice(1, 4).map(Number), pre: match[4]?.split('.') };
+  };
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i += 1) if (x.core[i] !== y.core[i]) return x.core[i] < y.core[i] ? -1 : 1;
+  if (!x.pre || !y.pre) return x.pre === y.pre ? 0 : x.pre ? -1 : 1;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i += 1) {
+    const [p, q] = [x.pre[i], y.pre[i]];
+    if (p === undefined || q === undefined) return p === undefined ? -1 : 1;
+    if (p === q) continue;
+    const [pn, qn] = [/^\d+$/.test(p), /^\d+$/.test(q)];
+    if (pn && qn) return Number(p) < Number(q) ? -1 : 1;
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+// The beta manifest follows the newest release of either channel: written only when the candidate is strictly
+// newer than the current one, or when there is no current manifest yet.
+export function shouldWriteBeta(candidate, current) {
+  assert(typeof candidate?.version === 'string', 'The manifest has no version');
+  return current === undefined || compareVersions(candidate.version, current.version) > 0;
+}
+
 export function releaseVersion(directory = root) {
   const cargo = readFileSync(join(directory, 'Cargo.toml'), 'utf8');
   const section = cargo.match(/\[workspace\.package\]([\s\S]*?)(?:\n\[|$)/)?.[1];
   const version = section?.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-  assert(version && /^\d+\.\d+\.\d+$/.test(version), 'Updater releases require a stable workspace version');
+  assert(version && SEMVER.test(version), 'Updater releases require a semver workspace version (beta tags carry a -prerelease suffix)');
   const npm = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
   assert(npm.version === version, 'package.json and Cargo.toml versions must match');
   return version;
@@ -182,7 +213,15 @@ function main() {
     const manifest = resignAll(JSON.parse(readFileSync(manifestPath, 'utf8')), directory, releaseVersion(), pubkey);
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     console.log(`Updated the manifest signatures for ${artifactNames(manifest).join(', ')}`);
-  } else throw new Error('Usage: updater-release.mjs <check|config|verify <asset-directory>|artifacts <latest.json>|resign <asset-directory>>');
+  } else if (mode === 'channel') {
+    // channel <latest.json> [<current beta.json>]: prints write=true|false (also to GITHUB_OUTPUT).
+    const [, candidate, current] = process.argv.slice(2);
+    assert(candidate, 'Usage: updater-release.mjs channel <latest.json> [<current beta.json>]');
+    const write = shouldWriteBeta(JSON.parse(readFileSync(candidate, 'utf8')),
+      current && existsSync(current) ? JSON.parse(readFileSync(current, 'utf8')) : undefined);
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `write=${write}\n`);
+    console.log(`write=${write}`);
+  } else throw new Error('Usage: updater-release.mjs <check|config|verify <asset-directory>|artifacts <latest.json>|resign <asset-directory>|channel <latest.json> [<beta.json>]>');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

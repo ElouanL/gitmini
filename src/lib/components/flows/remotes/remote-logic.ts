@@ -115,6 +115,15 @@ export function githubRemoteFor(
   return remotes.find((r) => r.name === name && r.isGithub)?.name ?? null;
 }
 
+/** Remote GitLab from a branch: that of its upstream, otherwise `origin` (same rule as `gitlab_open_mr`). */
+export function gitlabRemoteFor(
+  branch: Pick<BranchInfo, 'upstream'> | null,
+  remotes: readonly Pick<RemoteInfo, 'name' | 'gitlabSlug'>[],
+): string | null {
+  const name = branch?.upstream?.remote ?? 'origin';
+  return remotes.find((r) => r.name === name && r.gitlabSlug)?.name ?? null;
+}
+
 /** Text from `confirm-dialog[data-action=remote-remove]`: "Delete the upstream remote and its N tracking branches?" */
 export function remoteRemoveMessage(name: string, trackingBranches: number): string {
   if (trackingBranches === 0) return t('remotes.remove.message.none', { name });
