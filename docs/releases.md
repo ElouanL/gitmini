@@ -97,6 +97,25 @@ Publish the verified draft manually in GitHub Releases and mark it as **Latest**
 
 When preparing an intermediate test release, use an explicit HTTPS test endpoint rather than replacing the stable production manifest. A draft or prerelease does not become the repository's public latest release.
 
+## Beta releases
+
+A tag with a prerelease suffix (`v0.4.0-beta.1`) is a beta. The workspace and root npm versions must carry the same suffix. The `release` workflow builds it like any other release and marks the draft as a **prerelease**, so it never becomes the repository's latest release and the stable endpoint (`releases/latest/download/latest.json`) keeps serving stable users.
+
+Users opt in under **Settings → Updates → Update channel → Beta**. The Beta channel reads `beta.json` from a rolling prerelease named `channel-beta`; the `GITMINI_UPDATER_BETA_ENDPOINT` build variable (default `https://github.com/${GITHUB_REPOSITORY}/releases/download/channel-beta/beta.json`) is compiled into the application and must be an HTTPS URL. Without it, or with an invalid one, a Beta user keeps the stable endpoint. Downgrades stay forbidden: a Beta user returns to Stable only when a stable release is newer than the installed beta, or by reinstalling.
+
+### `channel-beta` setup
+
+Nothing to configure by hand: the `channels` workflow (on a published release, `contents: write` only, no secrets) creates the `channel-beta` prerelease on first use. After each publication it downloads the release's `latest.json`, compares it with the current `beta.json` (`node scripts/updater-release.mjs channel`) and uploads it as `beta.json` only when it is missing or strictly newer, using semver precedence (a stable release beats its own betas, a lower or equal version is ignored). Do not delete or edit `channel-beta` assets by hand; to reset the channel, delete the release and publish again.
+
+### Smoke tests
+
+Before announcing a beta:
+
+1. Publish the beta draft, then check that the `channels` run uploaded `beta.json` and that its `version` matches the tag.
+2. On a Stable install of the previous release, confirm that **Check for updates** does not offer the beta.
+3. Switch that install to **Beta** and check for updates: the beta is offered, downloads and installs. Switching the channel drops any update already found or downloaded, so check again after switching.
+4. Publish a newer stable release and confirm that Beta users receive it and that Stable users are offered it.
+
 ## Future signing
 
 Windows signing through SignPath Foundation is wired in the workflow but needs the approved SignPath project above. Developer ID/notarization on macOS and a Windows signing provider can be added later without changing the Tauri updater key. They are intentionally not prerequisites for the initial release.

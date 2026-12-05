@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import UpdateBanner from '../components/banner/UpdateBanner.svelte';
 import SettingsDialog from '../components/settings/SettingsDialog.svelte';
@@ -39,6 +39,20 @@ it('renders release notes as text and allows a manual check when the automatic c
   expect(screen.getByTestId('settings-updates-auto-checkbox')).not.toBeChecked();
   await fireEvent.click(screen.getByTestId('settings-update-check-btn'));
   expect(check).toHaveBeenCalledOnce();
+});
+
+it('offers the Stable/Beta channel only while updates are enabled and saves the choice', async () => {
+  render(SettingsDialog, { close: vi.fn() });
+  expect(screen.queryByTestId('settings-updates-channel-select')).not.toBeInTheDocument();
+  cleanup();
+  status('idle');
+  const set = vi.spyOn(app, 'set').mockResolvedValue(null);
+  render(SettingsDialog, { close: vi.fn() });
+  const select = screen.getByTestId('settings-updates-channel-select');
+  expect(select).toHaveValue('stable');
+  expect(select).toHaveAccessibleDescription(/return to Stable/);
+  await fireEvent.change(select, { target: { value: 'beta' } });
+  expect(set).toHaveBeenCalledWith('updates.channel', 'beta');
 });
 
 it('offers the Update button in the settings once a version is known', async () => {

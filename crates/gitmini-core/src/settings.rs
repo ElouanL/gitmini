@@ -40,6 +40,7 @@ pub fn defaults() -> Settings {
     let mut m = Settings::new();
     m.insert("theme".into(), json!("system"));
     m.insert("updates.auto".into(), json!(true));
+    m.insert("updates.channel".into(), json!("stable"));
     m.insert("pull.mode".into(), json!("ff-only"));
     m.insert("editor.command".into(), Value::Null);
     m.insert("graph.dimUnreachable".into(), json!(true));
@@ -226,6 +227,7 @@ fn parse_proxy_url(s: &str) -> AppResult<url::Url> {
 pub fn validate(key: &str, value: &Value) -> AppResult<Value> {
     match key {
         "updates.auto" => expect_bool(key, value),
+        "updates.channel" => expect_enum(key, value, &["stable", "beta"]),
         "theme" => expect_enum(key, value, &["system", "light", "dark", "octobre-rose", "retro", "ocean", "foret"]),
         "pull.mode" => expect_enum(key, value, &["ff-only", "rebase"]),
         "editor.command" => match value {
@@ -644,6 +646,17 @@ mod tests {
         assert_eq!(iso8601_utc(1_700_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(iso8601_utc(4_102_444_799), "2099-12-31T23:59:59Z");
         assert_eq!(iso8601_utc(-1), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn update_channel_is_stable_or_beta() {
+        assert_eq!(defaults()["updates.channel"], json!("stable"));
+        for ok in ["stable", "beta"] {
+            assert_eq!(validate("updates.channel", &json!(ok)).unwrap(), json!(ok));
+        }
+        for bad in [json!("nightly"), json!("Beta"), json!(true), Value::Null] {
+            assert!(validate("updates.channel", &bad).is_err());
+        }
     }
 
     #[test]

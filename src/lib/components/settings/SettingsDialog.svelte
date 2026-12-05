@@ -211,6 +211,23 @@
         onchange={(e) => void app.set('updates.auto', e.currentTarget.checked)} />
       <span>{t('updates.automatic')}</span>
     </label>
+    {#if updates.view.status.enabled}
+      <div class="field">
+        <label for="settings-updates-channel">{t('updates.channel')}</label>
+        <select
+          id="settings-updates-channel"
+          class="select"
+          data-testid="settings-updates-channel-select"
+          value={app.get('updates.channel')}
+          aria-describedby="settings-updates-channel-hint"
+          onchange={(e) => void app.set('updates.channel', e.currentTarget.value as 'stable' | 'beta')}
+        >
+          <option value="stable">{t('updates.channel.stable')}</option>
+          <option value="beta">{t('updates.channel.beta')}</option>
+        </select>
+        <div class="muted hint" id="settings-updates-channel-hint">{t('updates.channel.hint')}</div>
+      </div>
+    {/if}
     <p class="muted" data-testid="settings-update-status" role="status">{updates.message}</p>
     {#if updates.view.status.notes}<p class="notes" data-testid="settings-update-notes">{updates.view.status.notes}</p>{/if}
     <div class="update-actions">
