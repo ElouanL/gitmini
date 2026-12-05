@@ -85,6 +85,8 @@
     "allow-github-repos",
     "allow-github-open-pr",
     "allow-gitlab-open-mr",
+    "allow-github-pr-defaults",
+    "allow-github-create-pr",
     "allow-github-orgs",
     "allow-github-create-repo",
     "allow-repo-clone",

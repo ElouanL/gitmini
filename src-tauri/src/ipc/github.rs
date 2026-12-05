@@ -1,8 +1,9 @@
 //! GitHub . `repo_clone` is in `repo.rs`.
 use gitmini_core::AppError;
 use gitmini_core::github::{
-    GithubCreateRepoArgs, GithubLoginPollArgs, GithubOpenPrArgs, GithubOpenPrResult,
-    GithubReposArgs, GithubReposResult,
+    GithubCreatePrArgs, GithubCreateRepoArgs, GithubLoginPollArgs, GithubOpenPrArgs,
+    GithubOpenPrResult, GithubPrDefaults, GithubPrDefaultsArgs, GithubPrRef, GithubReposArgs,
+    GithubReposResult,
 };
 use gitmini_core::types::{GithubLoginPoll, GithubLoginStart, GithubRepo, GithubStatus};
 
@@ -71,6 +72,30 @@ pub async fn gitlab_open_mr(
     call(
         "gitlab_open_mr",
         gitmini_core::github::gitlab_open_mr(&state, args.0),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn github_pr_defaults(
+    state: Core<'_>,
+    args: Args<GithubPrDefaultsArgs>,
+) -> Result<GithubPrDefaults, AppError> {
+    call(
+        "github_pr_defaults",
+        gitmini_core::github::github_pr_defaults(&state, args.0),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn github_create_pr(
+    state: Core<'_>,
+    args: Args<GithubCreatePrArgs>,
+) -> Result<GithubPrRef, AppError> {
+    call(
+        "github_create_pr",
+        gitmini_core::github::github_create_pr(&state, args.0),
     )
     .await
 }

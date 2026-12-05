@@ -51,8 +51,10 @@ registerMenuItems('branch', [
     id: 'pull',
     order: 61,
     label: () => t('menu.branch.pull'),
-    visible: (ctx) => ctx.target.branch.isHead && ctx.target.branch.upstream !== null,
-    run: async (ctx) => void (await (await sync()).pullCurrent(ctx)),
+    // Any local branch with an upstream, checked out or not: the others are fast-forwarded in place.
+    visible: (ctx) => ctx.target.branch.upstream !== null,
+    enabled: (ctx) => ctx.target.branch.isHead || ctx.op.blockReason('write') === null,
+    run: async (ctx) => void (await (await sync()).pullBranch(ctx, ctx.target.branch.name)),
   },
   {
     id: 'open-pr',

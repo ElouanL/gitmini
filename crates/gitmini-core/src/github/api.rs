@@ -7,7 +7,8 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, LINK};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{GithubReposResult, GithubState, GithubToken, bearer};
+use super::credential::encode_segment;
+use super::{GithubPrRef, GithubReposResult, GithubState, GithubToken, bearer};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::settings::ProxySetting;
 use crate::types::GithubRepo;
@@ -216,6 +217,36 @@ pub(crate) async fn authed_post_json(
     check(gh, &base, reply)
 }
 
+/// Like [`authed_get`], but a 404 or a 422 comes back untouched for the caller to give it a meaning.
+async fn authed_get_lenient(gh: &GithubState, token: &GithubToken, path: &str) -> AppResult<Reply> {
+    let base = gh.api_base();
+    let req = authed(gh, token, gh.http()?.get(format!("{base}{path}")));
+    lenient(gh, &base, send(req, &base).await?)
+}
+
+/// Like [`authed_post_json`], but a 404 or a 422 comes back untouched for the caller to give it a meaning.
+async fn authed_post_json_lenient(
+    gh: &GithubState,
+    token: &GithubToken,
+    path: &str,
+    body: &Value,
+) -> AppResult<Reply> {
+    let base = gh.api_base();
+    let req = authed(
+        gh,
+        token,
+        gh.http()?.post(format!("{base}{path}")).json(body),
+    );
+    lenient(gh, &base, send(req, &base).await?)
+}
+
+fn lenient(gh: &GithubState, base: &str, reply: Reply) -> AppResult<Reply> {
+    if matches!(reply.status, 404 | 422) {
+        return Ok(reply);
+    }
+    check(gh, base, reply)
+}
+
 /// `GET /user`: account login. Powers the 5 min cache.
 pub async fn current_user(gh: &GithubState, token: &GithubToken) -> AppResult<String> {
     let reply = authed_get(gh, token, "/user").await?;
@@ -255,7 +286,7 @@ pub async fn list_repos(
     Ok(GithubReposResult { repos, has_more })
 }
 
-async fn require_token(gh: &Arc<GithubState>) -> AppResult<GithubToken> {
+pub(crate) async fn require_token(gh: &Arc<GithubState>) -> AppResult<GithubToken> {
     gh.ensure_loaded().await;
     gh.token_for_git()
         .ok_or_else(|| auth_required_github("Connection to GitHub required."))
@@ -320,6 +351,182 @@ pub async fn create_repo(
     parse_repos(&Value::Array(vec![v]))
         .and_then(|mut r| r.pop())
         .ok_or_else(|| invalid_response(&gh.api_base()))
+}
+
+/// `(owner, repo)` of a `owner/repo` slug read from a remote URL. The slug ends up in an API path: anything that is not a
+/// GitHub owner or repository name is refused rather than escaped.
+fn split_slug(slug: &str) -> AppResult<(&str, &str)> {
+    slug.split_once('/')
+        .filter(|(owner, repo)| {
+            !owner.is_empty()
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && valid_repo_name(repo)
+        })
+        .ok_or_else(|| {
+            AppError::invalid_argument("remote", "This remote is not a GitHub repository.")
+        })
+}
+
+fn repo_not_found(slug: &str) -> AppError {
+    AppError::not_found(
+        "github-repo",
+        format!("GitHub repository {slug} not found, or your account has no access to it."),
+    )
+    .with_detail("slug", slug)
+}
+
+/// `GET /repos/<slug>`: name of the repository's default branch.
+pub(crate) async fn repo_default_branch(
+    gh: &GithubState,
+    token: &GithubToken,
+    slug: &str,
+) -> AppResult<String> {
+    split_slug(slug)?;
+    let reply = authed_get_lenient(gh, token, &format!("/repos/{slug}")).await?;
+    if reply.status != 200 {
+        return Err(if reply.status == 404 {
+            repo_not_found(slug)
+        } else {
+            validation_failed(&reply)
+        });
+    }
+    reply
+        .json(&gh.api_base())?
+        .get("default_branch")
+        .and_then(Value::as_str)
+        .filter(|b| !b.is_empty())
+        .map(String::from)
+        .ok_or_else(|| invalid_response(&gh.api_base()))
+}
+
+fn parse_pr_ref(v: &Value) -> Option<GithubPrRef> {
+    Some(GithubPrRef {
+        number: u32::try_from(v.get("number")?.as_u64()?).ok()?,
+        url: v.get("html_url")?.as_str()?.to_string(),
+    })
+}
+
+/// `GET /repos/<slug>/pulls?head=<owner>:<branch>&state=open`: the open pull request of a branch, if any.
+pub(crate) async fn find_open_pr(
+    gh: &GithubState,
+    token: &GithubToken,
+    slug: &str,
+    branch: &str,
+) -> AppResult<Option<GithubPrRef>> {
+    let (owner, _) = split_slug(slug)?;
+    let head = encode_segment(&format!("{owner}:{branch}"));
+    let path = format!("/repos/{slug}/pulls?state=open&per_page=1&head={head}");
+    let reply = authed_get_lenient(gh, token, &path).await?;
+    if reply.status != 200 {
+        return Err(if reply.status == 404 {
+            repo_not_found(slug)
+        } else {
+            validation_failed(&reply)
+        });
+    }
+    let v = reply.json(&gh.api_base())?;
+    let list = v
+        .as_array()
+        .ok_or_else(|| invalid_response(&gh.api_base()))?;
+    Ok(list.first().and_then(parse_pr_ref))
+}
+
+/// Contents of the pull request to open.
+pub(crate) struct NewPullRequest<'a> {
+    pub slug: &'a str,
+    /// Branch to merge, in `slug`'s repository.
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+}
+
+/// `POST /repos/<slug>/pulls`.
+pub(crate) async fn create_pull_request(
+    gh: &GithubState,
+    token: &GithubToken,
+    pr: &NewPullRequest<'_>,
+) -> AppResult<GithubPrRef> {
+    split_slug(pr.slug)?;
+    let body = json!({
+        "title": pr.title, "head": pr.head, "base": pr.base, "body": pr.body, "draft": pr.draft,
+    });
+    let reply =
+        authed_post_json_lenient(gh, token, &format!("/repos/{}/pulls", pr.slug), &body).await?;
+    match reply.status {
+        404 => Err(repo_not_found(pr.slug)),
+        422 => Err(pr_validation_failed(&reply, pr)),
+        _ => parse_pr_ref(&reply.json(&gh.api_base())?)
+            .ok_or_else(|| invalid_response(&gh.api_base())),
+    }
+}
+
+/// 422 on `POST …/pulls`. GitHub's messages are what tells the cases apart:
+/// - "A pull request already exists for …" → `ALREADY_EXISTS { what: "github-pr" }`,
+/// - "No commits between <base> and <head>" → `INVALID_ARGUMENT { field: "branch", reason: "no-commits" }`,
+/// - `head` invalid → the branch is not on GitHub: `NOT_FOUND { what: "remote-branch" }`,
+/// - `base` invalid → `INVALID_ARGUMENT { field: "base" }`,
+/// - anything else → `INVALID_ARGUMENT { field }` with GitHub's message.
+fn pr_validation_failed(reply: &Reply, pr: &NewPullRequest<'_>) -> AppError {
+    let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let errors: Vec<&Value> = v
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let top = v.get("message").and_then(Value::as_str).unwrap_or("");
+    let messages: Vec<&str> = errors
+        .iter()
+        .filter_map(|e| e.get("message").and_then(Value::as_str))
+        .chain(std::iter::once(top))
+        .filter(|m| !m.is_empty())
+        .collect();
+    let find = |needle: &str| {
+        messages
+            .iter()
+            .copied()
+            .find(|m| m.to_ascii_lowercase().contains(needle))
+    };
+    if let Some(m) = find("already exists") {
+        return AppError::already_exists("github-pr", m);
+    }
+    if let Some(m) = find("no commits between") {
+        return AppError::invalid_argument_reason("branch", "no-commits", m);
+    }
+    let invalid_field = |name: &str| {
+        errors.iter().any(|e| {
+            e.get("field").and_then(Value::as_str) == Some(name)
+                && e.get("code").and_then(Value::as_str) == Some("invalid")
+        })
+    };
+    if invalid_field("head") {
+        return AppError::not_found(
+            "remote-branch",
+            format!("The branch {} is not on GitHub. Push it first.", pr.head),
+        )
+        .with_detail("name", pr.head);
+    }
+    if invalid_field("base") {
+        return AppError::invalid_argument(
+            "base",
+            format!("The branch {} does not exist on GitHub.", pr.base),
+        );
+    }
+    let field = errors
+        .first()
+        .and_then(|e| e.get("field"))
+        .and_then(Value::as_str)
+        .unwrap_or("title");
+    AppError::invalid_argument(
+        field,
+        messages
+            .first()
+            .copied()
+            .unwrap_or("GitHub refused the pull request."),
+    )
 }
 
 #[derive(Deserialize)]

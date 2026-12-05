@@ -382,8 +382,18 @@ export function createMockTransport(): Transport {
       emit('repo:changed', { repoId: 1, kinds: ['refs'] });
       return null;
     },
-    remote_pull: async () => {
+    remote_pull: async (a) => {
       await sleep(600);
+      // A branch HEAD is not on is fast-forwarded in place: only that branch moves, HEAD stays where it is.
+      const other = typeof a.branch === 'string' ? refs.local.find((b) => b.name === a.branch && !b.isHead) : undefined;
+      if (other) {
+        const up = other.upstream;
+        const tip = up ? refs.remote.find((r) => r.fullRef === `refs/remotes/${up.ref}`)?.oid : undefined;
+        refs = { ...refs, local: refs.local.map((b) => (b === other ? { ...b, oid: tip ?? b.oid, ...(up ? { upstream: { ...up, behind: 0 } } : {}) } : b)) };
+        emit('repo:changed', { repoId: 1, kinds: ['refs'] });
+        const head = refs.local.find((b) => b.isHead);
+        return { head: { branch: head?.name ?? 'main', oid: head?.oid ?? oid(60), detached: false, unborn: false } };
+      }
       refs = withUpstreamNews(refs, 0);
       status = { ...status, behind: 0 };
       emit('repo:changed', { repoId: 1, kinds: ['refs', 'head'] });

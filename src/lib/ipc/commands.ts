@@ -1,4 +1,4 @@
-// A wrapper typed by common IPC command (79 of ). The desktop adds updater.ts .
+// A wrapper typed by common IPC command (81 of ). The desktop adds updater.ts .
 //
 // Conventions :
 // - `commands.<camelCase>` for the `snake_case` command of the contract (`stage_paths` → `commands.stagePaths`);
@@ -61,6 +61,10 @@ export interface TagDeleteResult { deletedOid: Oid; refs: RefsSnapshot }
  * which was saved to the discarded list before being overwritten.
  */
 export interface DiscardRestoreResult { restored: string[]; replaced: string[]; status: StatusSnapshot }
+/** A pull request on GitHub. */
+export interface GithubPrRef { number: number; url: string }
+/** What the "create a pull request" form starts with. */
+export interface GithubPrDefaults { slug: string; base: string; title: string; body: string; existing: GithubPrRef | null }
 export interface MergeBranchResult { result: 'fast-forward' | 'merged' | 'up-to-date'; oid: Oid }
 export interface StashSaveResult { created: StashEntry | null; list: StashEntry[] }
 export interface StashApplyResult { conflicts: string[]; list: StashEntry[] }
@@ -217,7 +221,8 @@ export const commands = {
   /** `background`: started by the auto-fetch timer; the backend then forbids every credential prompt. */
   remoteFetch: (a: { repoId: RepoId; opId: OpId; remote: string | null; prune: boolean; background?: boolean }) =>
     call<null>('remote_fetch', a),
-  remotePull: (a: { repoId: RepoId; opId: OpId; mode?: PullMode; autostash?: boolean }) =>
+  /** `branch`: a local branch HEAD is not on is only fast-forwarded in place (no checkout, no `mode`, no `autostash`). */
+  remotePull: (a: { repoId: RepoId; opId: OpId; mode?: PullMode; autostash?: boolean; branch?: string }) =>
     call<WriteResult>('remote_pull', a),
   remotePush: (a: {
     repoId: RepoId; opId: OpId; remote: string; branch: string; remoteBranch?: string; setUpstream: boolean;
@@ -234,6 +239,11 @@ export const commands = {
   githubRepos: (a: { page: number; perPage: number }) => call<GithubReposResult>('github_repos', a),
   githubOpenPr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('github_open_pr', a),
   gitlabOpenMr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('gitlab_open_mr', a),
+  /** Prefill of the pull request form (default branch, tip commit message, open pull request of the branch). Needs the GitHub login. */
+  githubPrDefaults: (a: { repoId: RepoId; branch: string }) => call<GithubPrDefaults>('github_pr_defaults', a),
+  /** Opens a pull request from the published `branch` into `base`, in the repository the branch was pushed to. */
+  githubCreatePr: (a: { repoId: RepoId; branch: string; base: string; title: string; body?: string | null; draft: boolean }) =>
+    call<GithubPrRef>('github_create_pr', a),
   githubOrgs: () => call<string[]>('github_orgs'),
   githubCreateRepo: (a: { owner?: string | null; name: string; private: boolean; description?: string | null }) =>
     call<GithubRepo>('github_create_repo', a),
@@ -272,6 +282,7 @@ export const COMMAND_NAMES = {
   githubStatus: 'github_status', githubLoginStart: 'github_login_start', githubLoginPoll: 'github_login_poll',
   githubLogout: 'github_logout', githubRepos: 'github_repos', githubOpenPr: 'github_open_pr',
   gitlabOpenMr: 'gitlab_open_mr',
+  githubPrDefaults: 'github_pr_defaults', githubCreatePr: 'github_create_pr',
   githubOrgs: 'github_orgs', githubCreateRepo: 'github_create_repo', repoClone: 'repo_clone', repoInit: 'repo_init',
   undoLast: 'undo_last', opCancel: 'op_cancel',
 } as const satisfies Record<CommandKey, string>;

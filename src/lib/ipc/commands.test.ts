@@ -1,4 +1,4 @@
-// Contract of the 80 commands: one wrapper per order, exact name, arguments transmitted as is.
+// Contract of the 83 commands: one wrapper per order, exact name, arguments transmitted as is.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -15,10 +15,10 @@ function rustCommandList(): string[] {
 }
 
 describe('commands.ts', () => {
-  it("exactly displays the 81 backend commands", () => {
+  it("exactly displays the 83 backend commands", () => {
     const names = Object.values(COMMAND_NAMES).sort();
-    expect(names).toHaveLength(81);
-    expect(new Set(names).size).toBe(81);
+    expect(names).toHaveLength(83);
+    expect(new Set(names).size).toBe(83);
     expect(names).toEqual([...rustCommandList()].sort());
   });
 

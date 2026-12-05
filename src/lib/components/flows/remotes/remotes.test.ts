@@ -15,7 +15,7 @@ import type { AppError, BranchInfo, RefsSnapshot, RemoteInfo } from '$lib/ipc/ty
 import { op } from '$lib/stores/op.svelte';
 import { refs } from '$lib/stores/refs.svelte';
 import { repo } from '$lib/stores/repo.svelte';
-import { makeRefs, makeRemotes, makeRepoInfo } from '$lib/test/fixtures';
+import { makeRefs, makeRemotes, makeRepoInfo, makeUndo } from '$lib/test/fixtures';
 import { resetAll } from '$lib/test/reset';
 import { openTestRepo } from '../test-support';
 import '../github/register';
@@ -291,6 +291,83 @@ describe('pull (10 §Pull)', () => {
     expect(actionDisabledReason(getAction('git.pull')!, actionContext())).toBe("Operation in progress: Commit");
     end();
     expect(actionDisabledReason(getAction('git.pull')!, actionContext())).toBeNull();
+  });
+});
+
+describe('pull of a branch HEAD is not on', () => {
+  const FEATURE = 'feature/login';
+  const withFeature = (over: Partial<BranchInfo>): RefsSnapshot => {
+    const base = makeRefs();
+    return { ...base, local: base.local.map((b) => (b.name === FEATURE ? { ...b, ...over } : b)) };
+  };
+  const branch = (name: string) => refs.snapshot?.local.find((b) => b.name === name) as BranchInfo;
+  const pullItem = (name: string) => resolveMenu({ menu: 'branch', branch: branch(name) }).find((i) => i.id === 'pull');
+
+  it('menu: Pull is offered on every branch with an upstream, checked out or not, and on none without', async () => {
+    await setup();
+    expect(pullItem('main')).toBeDefined();
+    expect(pullItem(FEATURE)).toBeDefined();
+    expect(pullItem(FEATURE)!.disabled).toBe(false);
+    expect(pullItem('topic')).toBeDefined();
+    expect(pullItem('fix/typo')).toBeUndefined();
+  });
+
+  it('remote_pull carries the branch, with no mode and no autostash; the branch HEAD is on still pulls the regular way', async () => {
+    const fake = await setup();
+    await pullItem(FEATURE)!.run();
+    await pullItem('main')!.run();
+    await whenIdle();
+    const [other, current] = fake.callsOf('remote_pull').map((c) => c.args);
+    expect(other).toMatchObject({ repoId: 1, branch: FEATURE });
+    expect(other).not.toHaveProperty('mode');
+    expect(other).not.toHaveProperty('autostash');
+    expect(current).not.toHaveProperty('branch');
+  });
+
+  it('toast "updated" when the branch moved, without an undo offer', async () => {
+    let pulled = false;
+    const moved = withFeature({ oid: 'd'.repeat(40) });
+    // An undo entry of kind `pull` is available: the regular pull would attach its button to the toast.
+    const undoable = makeUndo();
+    await setup({
+      refs_list: () => (pulled ? moved : makeRefs()),
+      undo_peek: () => ({ ...undoable, entry: { ...undoable.entry!, kind: 'pull' } }),
+      remote_pull: () => ((pulled = true), { head: { branch: 'main', oid: repo.head!.oid, detached: false, unborn: false } }),
+    });
+    await pullItem(FEATURE)!.run();
+    expect(await screen.findByText('feature/login updated')).toBeInTheDocument();
+    expect(maybe('toast-undo-btn')).toBeNull();
+    expect(branch(FEATURE).oid).toBe('d'.repeat(40));
+  });
+
+  it('toast "already up to date" when the branch did not move', async () => {
+    await setup();
+    await pullItem(FEATURE)!.run();
+    expect(await screen.findByText('feature/login is already up to date')).toBeInTheDocument();
+  });
+
+  it('a diverged branch is reported in a toast, not in the rebase dialog (a rebase needs a checkout)', async () => {
+    const fake = await setup({}, withFeature({ upstream: upstream(1, 2) }));
+    fake.reject('remote_pull', err('REJECTED_NON_FF', { operation: 'pull', branch: FEATURE, stale: false, diverged: true, current: false }, 'Diverged'));
+    await pullItem(FEATURE)!.run();
+    expect(await screen.findByText(/feature\/login and origin\/main have diverged\. Check out feature\/login to pull it with rebase\./)).toBeInTheDocument();
+    expect(maybe('pull-diverged-dialog')).toBeNull();
+    expect(fake.callsOf('remote_pull')).toHaveLength(1);
+  });
+
+  it('an error that is not a divergence keeps its usual routing', async () => {
+    const fake = await setup();
+    fake.reject('remote_pull', err('NOT_FOUND', { what: 'upstream', name: FEATURE }, 'feature/login has no upstream: push it with Set Upstream.'));
+    await pullItem(FEATURE)!.run();
+    expect(await screen.findByText('No upstream: push the branch with Set upstream')).toBeInTheDocument();
+  });
+
+  it('the item of another branch is shaded while an operation is in flight', async () => {
+    await setup();
+    const end = op.begin('Commit');
+    expect(pullItem(FEATURE)!.disabled).toBe(true);
+    end();
+    expect(pullItem(FEATURE)!.disabled).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-//! Consistency of the contract IPC (, §5.4 §10): the orders recorded are exactly the 81 of the contract,
+//! Consistency of the contract IPC (, §5.4 §10): the orders recorded are exactly the 83 of the contract,
 //! `commands.txt` and `capabilities/default.json` take them back in the same way, the security of the WebView is that of
 //! of , and the commands actually pass through the ACL and the deserialization flat arguments.
 use std::collections::BTreeSet;
@@ -28,7 +28,7 @@ fn registered() -> BTreeSet<String> {
 
 #[test]
 fn registered_commands_are_exactly_the_81_of_the_contract() {
-    assert_eq!(COMMAND_NAMES.len(), 81, "01 §5.3 : 81 commandes");
+    assert_eq!(COMMAND_NAMES.len(), 83, "01 §5.3 : 83 commandes");
     assert_eq!(registered().len(), COMMAND_NAMES.len(), "no duplicate");
     let contract = contract_commands();
     let all: BTreeSet<String> = ALL_COMMAND_NAMES

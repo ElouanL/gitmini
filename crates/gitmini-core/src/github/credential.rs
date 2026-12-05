@@ -243,6 +243,7 @@ pub fn encode_branch_path(name: &str) -> String {
         .join("/")
 }
 
+/// Percent-encodes everything but `A-Za-z0-9-._~`: a path segment or a query value.
 pub fn encode_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
     for b in seg.bytes() {

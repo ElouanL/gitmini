@@ -6,6 +6,8 @@
 //! - `POST /login/device/code` and `POST /login/oauth/access_token` (scripted sequence: `pending` ×2 and then success,
 //!   `slow_down`, `expired_token`, `access_denied`) ;
 //! - `GET /user` (401 without `Authorization: Bearer <token>`) and `GET /user/repos` (3 repositories, header `Link`);
+//! - `GET /repos/<owner>/<repo>`, `GET` and `POST /repos/<owner>/<repo>/pulls` (open pull requests kept in memory, one
+//!   `POST` answer can be scripted with [`GithubMock::script_pr_reply`]);
 //! - the smart HTTP from git, in CGI to `git http-backend` on repositories bare from `root`
 //!   (`/<owner>/<repo>.git/info/refs`, `git-upload-pack`, `git-receive-pack`), which **requires** Basic
 //!   `x-access-token:<token>` ;
@@ -99,6 +101,10 @@ struct MockState {
     hold: HashSet<String>,
     calls: Vec<Call>,
     repos: Vec<Value>,
+    /// Pull requests opened through `POST /repos/<owner>/<repo>/pulls`.
+    prs: Vec<Value>,
+    /// Answers of the next `POST …/pulls`, taken first-in first-out before the mock's own logic.
+    pr_replies: VecDeque<(u16, Value)>,
 }
 
 struct Shared {
@@ -164,6 +170,8 @@ impl GithubMock {
                 hold: HashSet::new(),
                 calls: Vec::new(),
                 repos,
+                prs: Vec::new(),
+                pr_replies: VecDeque::new(),
             }),
             root: root.to_path_buf(),
             base: base.clone(),
@@ -210,6 +218,21 @@ impl GithubMock {
     pub fn force_unauthorized(&self, paths: &[&str]) {
         self.shared.state.lock().unwrap().unauthorized =
             paths.iter().map(|p| p.to_string()).collect();
+    }
+
+    /// The next `POST /repos/<owner>/<repo>/pulls` answers `status` with `body` (once; several calls queue up).
+    pub fn script_pr_reply(&self, status: u16, body: Value) {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .pr_replies
+            .push_back((status, body));
+    }
+
+    /// Pull requests the mock has created so far.
+    pub fn pull_requests(&self) -> Vec<Value> {
+        self.shared.state.lock().unwrap().prs.clone()
     }
 
     /// Delays the response of paths that start with `path_prefix`.
@@ -343,6 +366,37 @@ fn query_param(q: &str, key: &str) -> Option<String> {
     })
 }
 
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `/repos/<owner>/<repo>` and `/repos/<owner>/<repo>/pulls`: `("owner/repo", is_pulls)`.
+fn repos_route(path: &str) -> Option<(String, bool)> {
+    let rest = path.strip_prefix("/repos/")?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        [o, r] if !o.is_empty() && !r.is_empty() => Some((format!("{o}/{r}"), false)),
+        [o, r, "pulls"] if !o.is_empty() && !r.is_empty() => Some((format!("{o}/{r}"), true)),
+        _ => None,
+    }
+}
+
 async fn handle(req: Request<Incoming>, sh: Arc<Shared>) -> Result<Resp, std::convert::Infallible> {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
@@ -382,7 +436,9 @@ async fn handle(req: Request<Incoming>, sh: Arc<Shared>) -> Result<Resp, std::co
         auth_ok,
         held: false,
         status: 0,
-        body: if path.starts_with("/login/") || (method == "POST" && path.ends_with("/repos")) {
+        body: if path.starts_with("/login/")
+            || (method == "POST" && (path.ends_with("/repos") || path.ends_with("/pulls")))
+        {
             String::from_utf8_lossy(&body).into_owned()
         } else {
             String::new()
@@ -627,6 +683,90 @@ async fn route(
             });
             st.repos.push(repo.clone());
             json_resp(201, &repo)
+        }
+        (m, p) if (m == "GET" || m == "POST") && repos_route(p).is_some() => {
+            let (full, pulls) = repos_route(p).unwrap();
+            let mut st = sh.state.lock().unwrap();
+            let forced = st.unauthorized.iter().any(|u| path.starts_with(u.as_str()));
+            if forced || auth.scheme.as_deref() != Some("bearer") || !auth_ok {
+                return json_resp(401, &json!({"message": "Bad credentials"}));
+            }
+            let Some(repo) = st
+                .repos
+                .iter()
+                .find(|r| r["full_name"] == full.as_str())
+                .cloned()
+            else {
+                return json_resp(404, &json!({"message": "Not Found"}));
+            };
+            match (m, pulls) {
+                ("GET", false) => json_resp(200, &repo),
+                ("GET", true) => {
+                    // `head=<owner>:<branch>`, `state=open`: the mock only keeps open pull requests.
+                    let head = query_param(query, "head").map(|h| percent_decode(&h));
+                    let list: Vec<Value> = st
+                        .prs
+                        .iter()
+                        .filter(|pr| pr["repo"] == full.as_str())
+                        .filter(|pr| {
+                            head.as_deref().is_none_or(|h| {
+                                h == format!(
+                                    "{}:{}",
+                                    full.split('/').next().unwrap_or(""),
+                                    pr["head"]["ref"].as_str().unwrap_or("")
+                                )
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    json_resp(200, &Value::Array(list))
+                }
+                ("POST", true) => {
+                    if let Some((status, reply)) = st.pr_replies.pop_front() {
+                        return json_resp(status, &reply);
+                    }
+                    let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+                    let text = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("");
+                    if text("title").trim().is_empty() {
+                        return json_resp(
+                            422,
+                            &json!({"message": "Validation Failed", "errors": [{
+                                "resource": "PullRequest", "code": "missing_field", "field": "title"}]}),
+                        );
+                    }
+                    let head = text("head");
+                    if st
+                        .prs
+                        .iter()
+                        .any(|pr| pr["repo"] == full.as_str() && pr["head"]["ref"] == head)
+                    {
+                        return json_resp(
+                            422,
+                            &json!({"message": "Validation Failed", "errors": [{
+                                "resource": "PullRequest", "code": "custom",
+                                "message": format!("A pull request already exists for {}:{head}.",
+                                    full.split('/').next().unwrap_or(""))}]}),
+                        );
+                    }
+                    let number = st
+                        .prs
+                        .iter()
+                        .filter(|pr| pr["repo"] == full.as_str())
+                        .count()
+                        + 1;
+                    let pr = json!({
+                        "repo": full, "number": number,
+                        "html_url": format!("{}/{full}/pull/{number}", sh.base),
+                        "title": text("title"), "body": text("body"),
+                        "draft": req.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                        "head": {"ref": head}, "base": {"ref": text("base")},
+                        "state": "open"
+                    });
+                    st.prs.push(pr.clone());
+                    json_resp(201, &pr)
+                }
+                _ => json_resp(404, &json!({"message": "Not Found"})),
+            }
         }
         _ if path.contains(".git/") => {
             smart_http(sh, method, path, query, headers, auth, auth_ok, body, call).await

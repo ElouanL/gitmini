@@ -152,6 +152,50 @@ async function announceKeptAutostash(repoId: number, stashBefore: string | null,
   }
 }
 
+/**
+ * `remote_pull { branch }` [L] for a local branch HEAD is not on: fetches its upstream and fast-forwards the branch in place, with no
+ * checkout (HEAD, index and worktree stay as they are). Only a fast-forward is possible there: a diverged branch is reported, not rebased.
+ * Not undoable (`undo` moves the branch HEAD is on). The answer carries HEAD, so whether the branch moved is read back from the refs.
+ */
+export async function pullBranchRun(branchName: string, owner: Session = activeSession.current): Promise<boolean> {
+  const { refs, runWrite, session } = captureStores(owner);
+  const repoId = session.repoId;
+  if (repoId === null) return false;
+  const tipOf = () => refs.snapshot?.local.find((b) => b.name === branchName)?.oid ?? null;
+  const before = tipOf();
+  const res = await runWrite(
+    t('remotes.op.pullBranch', { branch: branchName }),
+    ({ opId }) => commands.remotePull({ repoId, opId: opId!, branch: branchName }),
+    {
+      long: true,
+      command: 'remote_pull',
+      // `name`: read by the "checked out in another worktree" toast of the branches domain.
+      data: { name: branchName, branch: branchName },
+      onError: (e) => {
+        // The dedicated dialog offers a rebase, which needs a checkout: say so instead.
+        if (e.code !== 'REJECTED_NON_FF' || e.details?.operation !== 'pull') return false;
+        const upstream = refs.snapshot?.local.find((b) => b.name === branchName)?.upstream?.ref ?? t('remotes.pull.upstreamFallback');
+        toast.error(t('remotes.toast.pullBranchDiverged', { branch: branchName, upstream }), { title: t('remotes.toast.pullBranchDivergedTitle') });
+        return true;
+      },
+    },
+  );
+  if (!res.ok) return false;
+  autoFetch.noteFetched(owner);
+  await refs.reloadRefs();
+  const after = tipOf();
+  if (before !== null && after === before) toast.info(t('remotes.toast.pullBranchUpToDate', { branch: branchName }));
+  else toast.success(t('remotes.toast.pullBranchDone', { branch: branchName }));
+  return true;
+}
+
+/** Pulls `branchName`: the regular pull (modes, autostash, undo) when HEAD is on it, otherwise an in-place fast-forward. */
+export function pullBranch(ctx: ActionContext, branchName: string): Promise<boolean> {
+  const owner = ctx.session;
+  if (ctx.repo.head?.branch === branchName) return pullCurrent(ctx);
+  return pullBranchRun(branchName, owner);
+}
+
 export function pullCurrent(_ctx: ActionContext, mode?: PullMode): Promise<boolean> {
   const owner = _ctx.session;
 

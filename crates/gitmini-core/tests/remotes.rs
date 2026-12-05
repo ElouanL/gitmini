@@ -75,6 +75,7 @@ fn pull_args(app: &App, mode: Option<PullMode>, autostash: Option<bool>) -> Remo
         op_id: op_id(),
         mode,
         autostash,
+        branch: None,
     }
 }
 
@@ -1663,6 +1664,297 @@ async fn rm_02g_pull_from_a_local_upstream_skips_the_fetch() {
     assert_eq!(fx.rev("main"), fx.rev("feature"));
     assert_eq!(count_sub(&fx.repo, "fetch"), 0, "remote « . » : no network");
     assert_eq!(count_sub(&fx.repo, "merge"), 1);
+}
+
+// ── RM-02 (other branch) : pull of a branch HEAD is not on
+
+fn pull_branch_args(app: &App, branch: &str, mode: Option<PullMode>) -> RemotePullArgs {
+    RemotePullArgs {
+        branch: Some(branch.to_string()),
+        ..pull_args(app, mode, None)
+    }
+}
+
+/// `behind`: local branch at the local `main`, tracking `origin/dev` (which is 1 commit ahead of it).
+fn add_behind_branch(fx: &Fx) {
+    git(&fx.repo, &["branch", "-q", "behind", "main"]);
+    git(&fx.repo, &["config", "branch.behind.remote", "origin"]);
+    git(
+        &fx.repo,
+        &["config", "branch.behind.merge", "refs/heads/dev"],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02j_pull_other_branch_fast_forwards_it_without_touching_head_index_or_worktree() {
+    let fx = Fx::load("with-remote");
+    add_behind_branch(&fx);
+    // The collaborator pushes on dev: the tracking ref is stale until the pull's own fetch.
+    let new_tip = fx.other_commit_push("dev", "dev2.txt", "dev 2", "dev: add dev2.txt");
+    let behind_before = fx.rev("behind");
+    let main_before = fx.rev("main");
+    // Local work that a checkout-based pull would have to deal with.
+    std::fs::write(fx.repo.join("scratch.txt"), "untracked").unwrap();
+    let tracked = fx.git(&["ls-files"]).lines().next().unwrap().to_string();
+    std::fs::write(fx.repo.join(&tracked), "locally modified").unwrap();
+    let status_before = fx.git(&["status", "--porcelain"]);
+
+    let app = open(&fx).await;
+    app.sink.clear();
+    let r = remote_pull(&app.state, pull_branch_args(&app, "behind", None))
+        .await
+        .expect("pull of another branch");
+
+    assert_eq!(
+        fx.rev("behind"),
+        new_tip,
+        "behind fast-forwarded to origin/dev"
+    );
+    assert_eq!(
+        fx.rev("origin/dev"),
+        new_tip,
+        "the fetch refreshed the tracking ref"
+    );
+    assert_eq!(
+        fx.rev("main"),
+        main_before,
+        "the current branch does not move"
+    );
+    assert_eq!(fx.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(r.head.branch.as_deref(), Some("main"));
+    assert_eq!(r.head.oid.as_deref(), Some(main_before.as_str()));
+    assert_eq!(
+        fx.git(&["status", "--porcelain"]),
+        status_before,
+        "index and worktree untouched"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join(&tracked)).unwrap(),
+        "locally modified"
+    );
+
+    // Real git: the ref moved with an old-value check, via update-ref (no merge, no rebase, no pull).
+    let subs = subcommands(&fx.repo);
+    assert_eq!(subs.iter().filter(|s| *s == "fetch").count(), 1);
+    for forbidden in ["merge", "rebase", "pull", "checkout", "switch"] {
+        assert!(
+            !subs.iter().any(|s| s == forbidden),
+            "{forbidden}: {subs:?}"
+        );
+    }
+    let upd = find_spawn(&fx.repo, "update-ref").expect("update-ref launched");
+    assert_eq!(
+        logical(&upd),
+        [
+            "update-ref",
+            "-m",
+            "pull: fast-forward",
+            "--end-of-options",
+            "refs/heads/behind",
+            new_tip.as_str(),
+            behind_before.as_str()
+        ]
+    );
+    assert!(
+        fx.git(&["reflog", "-1", "behind"])
+            .contains("pull: fast-forward"),
+        "reflog line of the move"
+    );
+
+    let kinds: Vec<_> = app
+        .sink
+        .repo_changed()
+        .into_iter()
+        .flat_map(|c| c.kinds)
+        .collect();
+    assert!(kinds.contains(&ChangeKindEv::Refs), "{kinds:?}");
+    for k in [
+        ChangeKindEv::Head,
+        ChangeKindEv::Index,
+        ChangeKindEv::Worktree,
+    ] {
+        assert!(!kinds.contains(&k), "{k:?} must not be declared: {kinds:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02k_pull_other_branch_up_to_date_only_fetches() {
+    let fx = Fx::load("with-remote");
+    git(&fx.repo, &["branch", "-q", "--track", "dev", "origin/dev"]);
+    let dev = fx.rev("dev");
+    let app = open(&fx).await;
+    remote_pull(&app.state, pull_branch_args(&app, "dev", None))
+        .await
+        .expect("already up to date");
+    assert_eq!(fx.rev("dev"), dev);
+    assert_eq!(count_sub(&fx.repo, "fetch"), 1);
+    assert_eq!(count_sub(&fx.repo, "update-ref"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02l_pull_other_branch_that_diverged_is_rejected_and_left_alone() {
+    let fx = Fx::load("with-remote");
+    git(&fx.repo, &["checkout", "-q", "-b", "div", "main"]);
+    let local = fx.commit("div.txt", "div", "div: add div.txt");
+    git(&fx.repo, &["config", "branch.div.remote", "origin"]);
+    git(&fx.repo, &["config", "branch.div.merge", "refs/heads/dev"]);
+    git(&fx.repo, &["checkout", "-q", "main"]);
+    let app = open(&fx).await;
+    let e = remote_pull(&app.state, pull_branch_args(&app, "div", None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::RejectedNonFf, "{e:?}");
+    assert_eq!(detail_str(&e, "operation"), Some("pull"));
+    assert_eq!(detail_str(&e, "branch"), Some("div"));
+    assert_eq!(e.detail("diverged").unwrap(), true);
+    assert_eq!(
+        e.detail("current").unwrap(),
+        false,
+        "the UI must not offer a rebase for a branch that is not checked out"
+    );
+    assert_eq!(fx.rev("div"), local, "diverged branch unchanged");
+    assert_eq!(count_sub(&fx.repo, "update-ref"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02m_pull_other_branch_ignores_the_rebase_preferences() {
+    let fx = Fx::load("with-remote");
+    add_behind_branch(&fx);
+    git(&fx.repo, &["config", "pull.rebase", "true"]);
+    let app = open(&fx).await;
+    remote_pull(&app.state, pull_branch_args(&app, "behind", None))
+        .await
+        .expect("local pull.rebase=true must not turn this into a rebase");
+    assert_eq!(fx.rev("behind"), fx.origin_rev("dev"));
+    assert_eq!(count_sub(&fx.repo, "rebase"), 0);
+
+    // An explicit rebase cannot work without a checkout: refused before any network.
+    git(&fx.repo, &["branch", "-q", "-f", "behind", "main"]);
+    let fetches = count_sub(&fx.repo, "fetch");
+    let e = remote_pull(
+        &app.state,
+        pull_branch_args(&app, "behind", Some(PullMode::Rebase)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::InvalidArgument, "{e:?}");
+    assert_eq!(detail_str(&e, "field"), Some("mode"));
+    assert_eq!(detail_str(&e, "reason"), Some("rebase-needs-checkout"));
+    assert_eq!(count_sub(&fx.repo, "fetch"), fetches);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02n_pull_other_branch_refusals_come_before_any_network() {
+    let fx = Fx::load("with-remote");
+    add_behind_branch(&fx);
+    let wt = fx.root.join("wt-behind");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "behind"],
+    );
+    let app = open(&fx).await;
+
+    // checked out in another worktree
+    let e = remote_pull(&app.state, pull_branch_args(&app, "behind", None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::InvalidArgument, "{e:?}");
+    assert_eq!(detail_str(&e, "field"), Some("branch"));
+    assert_eq!(detail_str(&e, "reason"), Some("checked-out-elsewhere"));
+    assert!(
+        detail_str(&e, "path").unwrap().contains("wt-behind"),
+        "{e:?}"
+    );
+
+    // no upstream
+    let e = remote_pull(&app.state, pull_branch_args(&app, "feature", None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::NotFound, "{e:?}");
+    assert_eq!(detail_str(&e, "what"), Some("upstream"));
+
+    // unknown branch
+    let e = remote_pull(&app.state, pull_branch_args(&app, "nope", None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::NotFound, "{e:?}");
+    assert_eq!(detail_str(&e, "what"), Some("ref"));
+
+    // a name git would take for an option
+    let e = remote_pull(&app.state, pull_branch_args(&app, "-x", None))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::InvalidArgument, "{e:?}");
+
+    assert_eq!(count_sub(&fx.repo, "fetch"), 0);
+    assert_eq!(count_sub(&fx.repo, "update-ref"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02o_pull_other_branch_works_from_a_detached_head() {
+    let fx = Fx::load("with-remote");
+    add_behind_branch(&fx);
+    git(&fx.repo, &["checkout", "-q", "--detach", "HEAD"]);
+    let head = fx.rev("HEAD");
+    let app = open(&fx).await;
+    let r = remote_pull(&app.state, pull_branch_args(&app, "behind", None))
+        .await
+        .expect("detached HEAD does not matter: no checkout is involved");
+    assert_eq!(fx.rev("behind"), fx.origin_rev("dev"));
+    assert_eq!(fx.rev("HEAD"), head);
+    assert!(r.head.detached);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02p_pull_of_the_branch_head_is_on_is_the_regular_pull() {
+    use gitmini_core::types::UndoKind;
+    use gitmini_core::undo::{UndoPeekArgs, undo_peek};
+
+    let fx = Fx::load("with-remote");
+    let app = open(&fx).await;
+    remote_pull(&app.state, pull_branch_args(&app, "main", None))
+        .await
+        .expect("pull of the current branch");
+    assert_eq!(fx.rev("main"), fx.origin_rev("main"));
+    let merge = find_spawn(&fx.repo, "merge").expect("merge --ff-only launched");
+    assert_eq!(
+        logical(&merge),
+        ["merge", "--ff-only", fx.origin_rev("main").as_str()]
+    );
+    assert_eq!(count_sub(&fx.repo, "update-ref"), 0);
+    let st = undo_peek(&app.state, UndoPeekArgs { repo_id: app.id })
+        .await
+        .unwrap();
+    assert_eq!(st.entry.map(|e| e.kind), Some(UndoKind::Pull));
+}
+
+/// Moving another branch must not replace or invalidate the undo entry of the branch HEAD is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rm_02q_pull_other_branch_keeps_the_undo_entry_of_the_current_branch() {
+    use gitmini_core::undo::{UndoPeekArgs, undo_peek};
+
+    let fx = Fx::load("with-remote");
+    add_behind_branch(&fx);
+    let app = open(&fx).await;
+    remote_pull(&app.state, pull_args(&app, None, None))
+        .await
+        .expect("pull current");
+    let peek = || async {
+        undo_peek(&app.state, UndoPeekArgs { repo_id: app.id })
+            .await
+            .unwrap()
+    };
+    let before = peek().await;
+    let entry = before.entry.clone().expect("undo entry of the pull");
+    assert!(before.available);
+
+    remote_pull(&app.state, pull_branch_args(&app, "behind", None))
+        .await
+        .expect("pull other");
+    assert_eq!(fx.rev("behind"), fx.origin_rev("dev"));
+    let after = peek().await;
+    assert_eq!(after.entry.map(|e| e.id), Some(entry.id));
+    assert!(after.available);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

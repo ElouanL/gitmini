@@ -2,6 +2,7 @@
 export default {
   'remotes.op.push': 'Push',
   'remotes.op.pull': 'Pull',
+  'remotes.op.pullBranch': 'Pull {branch}',
   'remotes.op.remoteAdd': 'Add remote',
   'remotes.op.remoteRemove': "Remove remote",
   'remotes.op.clone': 'Clone',
@@ -10,6 +11,10 @@ export default {
   'remotes.toast.upToDate': 'Already up to date',
   'remotes.toast.pushDone': 'Push finished',
   'remotes.toast.pullDone': 'Pull finished',
+  'remotes.toast.pullBranchDone': "{branch} updated",
+  'remotes.toast.pullBranchUpToDate': "{branch} is already up to date",
+  'remotes.toast.pullBranchDivergedTitle': 'Branch diverged',
+  'remotes.toast.pullBranchDiverged': "{branch} and {upstream} have diverged. Check out {branch} to pull it with rebase.",
   'remotes.toast.detached': "Detached HEAD: Create a branch to push these commits.",
   'remotes.toast.behind': "{ref} is ahead: pull first",
   'remotes.toast.stashKept': "Your changes have been saved in stash@{0}",

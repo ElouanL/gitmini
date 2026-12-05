@@ -276,3 +276,28 @@ describe('mock transport: edit a commit message (reword)', () => {
     expect((await call<UndoStatus>('undo_peek')).entry?.kind).not.toBe('rebase');
   });
 });
+
+describe('mock transport: pull', () => {
+  const call = <T>(transport: ReturnType<typeof createMockTransport>, command: string, args: Record<string, unknown> = {}): Promise<T> =>
+    transport.invoke(command, { repoId: 1, ...args }) as Promise<T>;
+
+  it("pulling a branch HEAD is not on leaves the current branch and its upstream counters alone", async () => {
+    const transport = createMockTransport();
+    const before = await call<RefsSnapshot>(transport, 'refs_list');
+    const main = before.local.find((b) => b.isHead)!;
+    expect(main.upstream?.behind).toBeGreaterThan(0);
+
+    const res = await call<{ head: { branch: string; oid: string } }>(transport, 'remote_pull', { branch: 'feature/login' });
+    const after = await call<RefsSnapshot>(transport, 'refs_list');
+    expect(res.head).toMatchObject({ branch: 'main', oid: main.oid });
+    // `main` is still behind: the pull cleared nothing on the branch HEAD is on.
+    expect(after.local.find((b) => b.isHead)).toEqual(main);
+  });
+
+  it("pulling the current branch still clears what it is behind", async () => {
+    const transport = createMockTransport();
+    await call(transport, 'remote_pull', {});
+    const after = await call<RefsSnapshot>(transport, 'refs_list');
+    expect(after.local.find((b) => b.isHead)?.upstream?.behind).toBe(0);
+  });
+});

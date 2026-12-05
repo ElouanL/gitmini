@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-github-pr-defaults"
+description = "Enables the github_pr_defaults command without any pre-configured scope."
+commands.allow = ["github_pr_defaults"]
+
+[[permission]]
+identifier = "deny-github-pr-defaults"
+description = "Denies the github_pr_defaults command without any pre-configured scope."
+commands.deny = ["github_pr_defaults"]

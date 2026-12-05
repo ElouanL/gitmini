@@ -753,6 +753,7 @@ async fn undo_a_fast_forward_pull_keeps_the_remote_commits_in_origin() {
             op_id: op_id(),
             mode: Some(PullMode::FfOnly),
             autostash: None,
+            branch: None,
         },
     )
     .await
@@ -800,6 +801,7 @@ async fn undo_a_rebase_pull() {
             op_id: op_id(),
             mode: Some(PullMode::Rebase),
             autostash: None,
+            branch: None,
         },
     )
     .await
@@ -830,6 +832,7 @@ async fn an_up_to_date_pull_keeps_the_previous_entry() {
             op_id: op_id(),
             mode: Some(PullMode::FfOnly),
             autostash: None,
+            branch: None,
         },
     )
     .await;
@@ -1296,6 +1299,7 @@ async fn safe_01_no_operation_made_in_detached_head_is_undoable() {
             op_id: op_id(),
             mode: Some(PullMode::FfOnly),
             autostash: None,
+            branch: None,
         },
     )
     .await

@@ -73,6 +73,8 @@ github_logout
 github_repos
 github_open_pr
 gitlab_open_mr
+github_pr_defaults
+github_create_pr
 github_orgs
 github_create_repo
 repo_clone

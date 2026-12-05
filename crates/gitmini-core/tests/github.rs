@@ -15,9 +15,10 @@ use github_mock::{
 use gitmini_core::error::{AppError, ErrorCode};
 use gitmini_core::events::CollectSink;
 use gitmini_core::github::{
-    GithubCreateRepoArgs, GithubLoginPollArgs, GithubOpenPrArgs, GithubReposArgs,
-    github_create_repo, github_login_poll, github_login_start, github_logout, github_open_pr,
-    github_orgs, github_repos, github_status,
+    GithubCreatePrArgs, GithubCreateRepoArgs, GithubLoginPollArgs, GithubOpenPrArgs,
+    GithubPrDefaultsArgs, GithubReposArgs, github_create_pr, github_create_repo, github_login_poll,
+    github_login_start, github_logout, github_open_pr, github_orgs, github_pr_defaults,
+    github_repos, github_status,
 };
 use gitmini_core::ops::{OpCancelArgs, op_cancel};
 use gitmini_core::repo::{RepoOpenArgs, repo_open};
@@ -1329,6 +1330,382 @@ async fn gh_06e_open_pr_goes_through_open_external_and_its_url_log() {
     );
     let log = std::fs::read_to_string(open_url_log()).expect("URL newspaper");
     assert!(log.lines().any(|l| l == r.url), "{log}");
+}
+
+// ── GH-09 : create a pull request through the API
+
+/// `linear` with `origin` on the mock's `octo-test/alpha` and a published `feature` branch holding one commit.
+async fn open_pr_fixture(logged_in: bool) -> (Fx, GithubMock, Arc<AppState>, RepoId) {
+    let fx = Fx::load("linear");
+    let mock = GithubMock::start(&fx.root).await;
+    let (state, _) = state_with_mock(&fx.root, &mock, logged_in);
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/octo-test/alpha.git", mock.base),
+        ],
+    );
+    git(&fx.repo, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(fx.repo.join("pr.txt"), "pr").unwrap();
+    git(&fx.repo, &["add", "pr.txt"]);
+    git(
+        &fx.repo,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "Add the PR file",
+            "-m",
+            "It explains why.\n\nSecond paragraph.",
+        ],
+    );
+    git(
+        &fx.repo,
+        &["update-ref", "refs/remotes/origin/feature", &fx.rev("HEAD")],
+    );
+    git(&fx.repo, &["checkout", "-q", "-"]);
+    let info = repo_open(
+        &state,
+        RepoOpenArgs {
+            path: fx.repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    (fx, mock, state, info.id)
+}
+
+fn pr_defaults_args(id: RepoId, branch: &str) -> GithubPrDefaultsArgs {
+    GithubPrDefaultsArgs {
+        repo_id: id,
+        branch: branch.into(),
+    }
+}
+
+fn pr_args(id: RepoId, branch: &str, title: &str) -> GithubCreatePrArgs {
+    GithubCreatePrArgs {
+        repo_id: id,
+        branch: branch.into(),
+        base: "main".into(),
+        title: title.into(),
+        body: Some("  Because.  ".into()),
+        draft: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09_pr_defaults_come_from_the_tip_commit_and_the_repository() {
+    let (_fx, mock, state, id) = open_pr_fixture(true).await;
+    let d = github_pr_defaults(&state, pr_defaults_args(id, "feature"))
+        .await
+        .expect("defaults");
+    assert_eq!(d.slug, "octo-test/alpha");
+    assert_eq!(d.base, "main", "default branch of the repository");
+    assert_eq!(d.title, "Add the PR file");
+    assert_eq!(d.body, "It explains why.\n\nSecond paragraph.");
+    assert!(d.existing.is_none());
+
+    let calls = mock.calls_to("/repos/");
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| (c.method.as_str(), c.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/repos/octo-test/alpha"),
+            ("GET", "/repos/octo-test/alpha/pulls")
+        ]
+    );
+    assert!(calls.iter().all(|c| c.auth_ok), "bearer token");
+    assert!(
+        calls[1].query.contains("head=octo-test%3Afeature")
+            && calls[1].query.contains("state=open"),
+        "{}",
+        calls[1].query
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09b_create_pr_posts_the_branch_and_returns_its_url() {
+    let (_fx, mock, state, id) = open_pr_fixture(true).await;
+    let mut args = pr_args(id, "feature", "  Add the PR file  ");
+    args.draft = true;
+    let pr = github_create_pr(&state, args).await.expect("create_pr");
+    assert_eq!(pr.number, 1);
+    assert_eq!(pr.url, format!("{}/octo-test/alpha/pull/1", mock.base));
+
+    let sent = mock.calls_to("/repos/octo-test/alpha/pulls");
+    assert_eq!(sent.len(), 1, "no lookup before the POST");
+    assert_eq!(sent[0].method, "POST");
+    assert!(sent[0].auth_ok);
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "title": "Add the PR file", "head": "feature", "base": "main",
+            "body": "Because.", "draft": true
+        }),
+        "title and body trimmed, head = the branch on the remote"
+    );
+
+    // The branch now shows its pull request, and a second one is refused.
+    let d = github_pr_defaults(&state, pr_defaults_args(id, "feature"))
+        .await
+        .unwrap();
+    assert_eq!(d.existing, Some(pr));
+    let e = github_create_pr(&state, pr_args(id, "feature", "Again"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (code(&e), detail_str(&e, "what")),
+        (ErrorCode::AlreadyExists, Some("github-pr"))
+    );
+    assert!(e.message.contains("already exists"), "{}", e.message);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09c_create_pr_uses_the_name_of_the_upstream_branch() {
+    let (fx, mock, state, id) = open_pr_fixture(true).await;
+    git(
+        &fx.repo,
+        &[
+            "update-ref",
+            "refs/remotes/origin/feature-v2",
+            &fx.rev("feature"),
+        ],
+    );
+    git(&fx.repo, &["config", "branch.feature.remote", "origin"]);
+    git(
+        &fx.repo,
+        &["config", "branch.feature.merge", "refs/heads/feature-v2"],
+    );
+    github_create_pr(&state, pr_args(id, "feature", "Renamed"))
+        .await
+        .expect("create_pr");
+    let body: serde_json::Value =
+        serde_json::from_str(&mock.calls_to("/repos/octo-test/alpha/pulls")[0].body).unwrap();
+    assert_eq!(body["head"], "feature-v2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09d_refusals_that_need_no_network() {
+    let (fx, mock, state, id) = open_pr_fixture(true).await;
+    let none = |what: &str| {
+        assert!(
+            mock.calls_to("/repos/").is_empty(),
+            "{what}: the server must not be contacted"
+        );
+    };
+
+    // arguments
+    let bad = |e: AppError, field: &str| {
+        assert_eq!(
+            (code(&e), detail_str(&e, "field")),
+            (ErrorCode::InvalidArgument, Some(field)),
+            "{e:?}"
+        );
+    };
+    bad(
+        github_create_pr(&state, pr_args(id, "-x", "t"))
+            .await
+            .unwrap_err(),
+        "branch",
+    );
+    let mut a = pr_args(id, "feature", "t");
+    a.base = "-x".into();
+    bad(github_create_pr(&state, a).await.unwrap_err(), "base");
+    bad(
+        github_create_pr(&state, pr_args(id, "feature", "   "))
+            .await
+            .unwrap_err(),
+        "title",
+    );
+    bad(
+        github_create_pr(&state, pr_args(id, "feature", &"t".repeat(257)))
+            .await
+            .unwrap_err(),
+        "title",
+    );
+    let mut a = pr_args(id, "feature", "t");
+    a.body = Some("b".repeat(65_537));
+    bad(github_create_pr(&state, a).await.unwrap_err(), "body");
+    bad(
+        github_pr_defaults(&state, pr_defaults_args(id, "-x"))
+            .await
+            .unwrap_err(),
+        "branch",
+    );
+    none("arguments");
+
+    // unpublished branch
+    git(&fx.repo, &["branch", "local-only", &fx.rev("HEAD")]);
+    for e in [
+        github_create_pr(&state, pr_args(id, "local-only", "t"))
+            .await
+            .unwrap_err(),
+        github_pr_defaults(&state, pr_defaults_args(id, "local-only"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            (code(&e), detail_str(&e, "what")),
+            (ErrorCode::NotFound, Some("remote-branch"))
+        );
+    }
+    none("unpublished");
+
+    // remote that is not GitHub
+    git(
+        &fx.repo,
+        &["remote", "set-url", "origin", "https://gitlab.com/o/r.git"],
+    );
+    let e = github_create_pr(&state, pr_args(id, "feature", "t"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (code(&e), detail_str(&e, "what")),
+        (ErrorCode::NotFound, Some("github-remote"))
+    );
+    none("not github");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09e_logged_out_asks_for_a_github_login_before_any_request() {
+    let (_fx, mock, state, id) = open_pr_fixture(false).await;
+    for e in [
+        github_pr_defaults(&state, pr_defaults_args(id, "feature"))
+            .await
+            .unwrap_err(),
+        github_create_pr(&state, pr_args(id, "feature", "t"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(code(&e), ErrorCode::AuthRequired, "{e:?}");
+        assert_eq!(e.detail("github").unwrap(), true);
+    }
+    assert!(mock.calls_to("/repos/").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09f_github_answers_become_readable_errors() {
+    let (fx, mock, state, id) = open_pr_fixture(true).await;
+    let reply = |status: u16, body: serde_json::Value| mock.script_pr_reply(status, body);
+    let create = || async {
+        github_create_pr(&state, pr_args(id, "feature", "t"))
+            .await
+            .unwrap_err()
+    };
+
+    // nothing between the branches
+    reply(
+        422,
+        serde_json::json!({"message": "Validation Failed", "errors": [{
+            "resource": "PullRequest", "code": "custom",
+            "message": "No commits between main and feature"}]}),
+    );
+    let e = create().await;
+    assert_eq!(
+        (code(&e), detail_str(&e, "field"), detail_str(&e, "reason")),
+        (
+            ErrorCode::InvalidArgument,
+            Some("branch"),
+            Some("no-commits")
+        ),
+        "{e:?}"
+    );
+
+    // the branch is not on GitHub (the remote-tracking ref is stale)
+    reply(
+        422,
+        serde_json::json!({"message": "Validation Failed", "errors": [{
+            "resource": "PullRequest", "code": "invalid", "field": "head"}]}),
+    );
+    let e = create().await;
+    assert_eq!(
+        (code(&e), detail_str(&e, "what")),
+        (ErrorCode::NotFound, Some("remote-branch")),
+        "{e:?}"
+    );
+    assert!(e.message.contains("Push it first"), "{}", e.message);
+
+    // the base does not exist
+    reply(
+        422,
+        serde_json::json!({"message": "Validation Failed", "errors": [{
+            "resource": "PullRequest", "code": "invalid", "field": "base"}]}),
+    );
+    let e = create().await;
+    assert_eq!(
+        (code(&e), detail_str(&e, "field")),
+        (ErrorCode::InvalidArgument, Some("base")),
+        "{e:?}"
+    );
+
+    // anything else keeps GitHub's wording
+    reply(
+        422,
+        serde_json::json!({"message": "Validation Failed", "errors": [{
+            "resource": "PullRequest", "code": "custom", "field": "body", "message": "Body is too fancy"}]}),
+    );
+    let e = create().await;
+    assert_eq!(
+        (code(&e), detail_str(&e, "field"), e.message.as_str()),
+        (
+            ErrorCode::InvalidArgument,
+            Some("body"),
+            "Body is too fancy"
+        )
+    );
+
+    // no right on the repository
+    reply(
+        403,
+        serde_json::json!({"message": "Resource not accessible"}),
+    );
+    let e = create().await;
+    assert_eq!(
+        (code(&e), detail_str(&e, "reason")),
+        (ErrorCode::AuthRequired, Some("forbidden"))
+    );
+
+    // repository unknown to GitHub, or private to someone else
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("{}/octo-test/ghost.git", mock.base),
+        ],
+    );
+    for e in [
+        create().await,
+        github_pr_defaults(&state, pr_defaults_args(id, "feature"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            (code(&e), detail_str(&e, "what")),
+            (ErrorCode::NotFound, Some("github-repo")),
+            "{e:?}"
+        );
+    }
+    assert!(mock.pull_requests().is_empty(), "nothing was created");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gh_09g_a_revoked_token_is_dropped_and_asks_for_a_new_login() {
+    let (_fx, mock, state, id) = open_pr_fixture(true).await;
+    mock.force_unauthorized(&["/repos"]);
+    let e = github_create_pr(&state, pr_args(id, "feature", "t"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), ErrorCode::AuthRequired, "{e:?}");
+    assert_eq!(e.detail("github").unwrap(), true);
+    assert!(!state.shared.github.has_token(), "the 401 clears the token");
 }
 
 // - - Headers and time limits for requests (10 "GitHub: API")

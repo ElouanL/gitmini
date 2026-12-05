@@ -62,6 +62,7 @@
 **Remotes**
 
 - Stashes, remotes, fetch, pull and push.
+- Pull any local branch from its context menu without checking it out: it is fast-forwarded in place, and your working tree is left alone.
 - Optional background fetch (Settings, off by default) with a Pull toast when your branch falls behind.
 
 **Safety net**
