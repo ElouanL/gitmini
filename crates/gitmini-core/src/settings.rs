@@ -228,7 +228,19 @@ pub fn validate(key: &str, value: &Value) -> AppResult<Value> {
     match key {
         "updates.auto" => expect_bool(key, value),
         "updates.channel" => expect_enum(key, value, &["stable", "beta"]),
-        "theme" => expect_enum(key, value, &["system", "light", "dark", "octobre-rose", "retro", "ocean", "foret"]),
+        "theme" => expect_enum(
+            key,
+            value,
+            &[
+                "system",
+                "light",
+                "dark",
+                "octobre-rose",
+                "retro",
+                "ocean",
+                "foret",
+            ],
+        ),
         "pull.mode" => expect_enum(key, value, &["ff-only", "rebase"]),
         "editor.command" => match value {
             Value::Null => Ok(Value::Null),
