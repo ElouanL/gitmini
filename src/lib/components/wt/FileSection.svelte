@@ -81,6 +81,36 @@
     scrollTop = el.scrollTop;
   }
 
+  /** File of this list whose diff fills the central area, `null` if there is none. */
+  function shownPath(): string | null {
+    return paths.find((p) => isOpenDiff(p, side)) ?? null;
+  }
+
+  /** With a diff of this list open, it follows the file that takes the focus. */
+  function followDiff(path: string): void {
+    const file = files.find((f) => f.path === path);
+    if (file && !isOpenDiff(path, side)) openFileDiff(file, side);
+  }
+
+  /**
+   * Runs a write on `targets`. If the diff on screen was one of them and its file left the list, the diff of the next
+   * file takes its place, unless something else was opened meanwhile. Returns `false` if the write did not happen.
+   */
+  async function writeAndFollow(targets: readonly string[], write: () => Promise<boolean>): Promise<boolean> {
+    const before = paths;
+    const shown = shownPath();
+    if (!(await write())) return false;
+    await tick();
+    if (!mounted || shown === null || !targets.includes(shown) || paths.includes(shown)) return true;
+    if (ui.centerView.id === 'diff' && !isOpenDiff(shown, side)) return true;
+    const neighbor = neighborAfterRemoval(before, paths, targets);
+    if (neighbor === null) return true;
+    wt.select(side, { paths: new Set([neighbor]), anchor: neighbor, focus: neighbor });
+    followDiff(neighbor);
+    reveal(neighbor);
+    return true;
+  }
+
   // ── Souris
   function onselect(e: MouseEvent, file: FileStatus): void {
     const toggle = isMac() ? e.metaKey : e.ctrlKey;
@@ -105,13 +135,16 @@
   }
 
   function rowStage(file: FileStatus): void {
-    void stagePaths(writableOf(rowTargets(file)).map((f) => f.path));
+    const ps = writableOf(rowTargets(file)).map((f) => f.path);
+    void writeAndFollow(ps, () => stagePaths(ps));
   }
   function rowUnstage(file: FileStatus): void {
-    void unstagePaths(writableOf(rowTargets(file)).map((f) => f.path));
+    const ps = writableOf(rowTargets(file)).map((f) => f.path);
+    void writeAndFollow(ps, () => unstagePaths(ps));
   }
   function rowDiscard(file: FileStatus): void {
-    void discardFiles(writableOf(rowTargets(file)));
+    const targets = writableOf(rowTargets(file));
+    void writeAndFollow(targets.map((f) => f.path), () => discardFiles(targets));
   }
 
   // ── Clavier
@@ -124,14 +157,15 @@
     const before = paths;
     const ok = take
       ? await resolveWithSide(ps, take)
-      : kind === 'stage' ? await stagePaths(ps) : kind === 'unstage' ? await unstagePaths(ps) : await discardFiles(targets);
+      : await writeAndFollow(ps, () => (kind === 'stage' ? stagePaths(ps) : kind === 'unstage' ? unstagePaths(ps) : discardFiles(targets)));
     if (!ok) return;
     // One key replaces a hand-made resolution without asking (the old content is saved): say what was taken, from which side.
     if (take) toast.info(tp('wt.resolve.done', ps.length, { side: take, label: conflictSideLabel(take, op.state), file: ps[0] ?? '' }));
     await tick();
     if (!mounted) return; // the last conflict was resolved: the list, and the neighbour to focus, left with it
     const neighbor = neighborAfterRemoval(before, paths, ps);
-    wt.select(side, neighbor ? { paths: new Set(), anchor: neighbor, focus: neighbor } : EMPTY_SELECTION);
+    // `writeAndFollow` may already have selected it, to show its diff.
+    if (neighbor === null || wt.selections[side].focus !== neighbor) wt.select(side, neighbor ? { paths: new Set(), anchor: neighbor, focus: neighbor } : EMPTY_SELECTION);
     if (neighbor) reveal(neighbor);
   }
 
@@ -179,9 +213,11 @@
     }
     if (move !== null) {
       e.preventDefault();
+      const following = shownPath() !== null && !e.shiftKey;
       const next = moveFocus(sel, paths, move, e.shiftKey);
       wt.select(side, next);
       if (next.focus) reveal(next.focus);
+      if (following && next.focus) followDiff(next.focus);
       return;
     }
 

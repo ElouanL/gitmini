@@ -235,6 +235,44 @@ describe("multiple selection and keyboard", () => {
     expect(ui.centerView.props).toMatchObject({ path: 'c.txt', source: { kind: 'unstaged' } });
   });
 
+  it("with a diff open, the arrows show the diff of the file they reach; Shift only extends the selection", async () => {
+    setup({}, files);
+    mountWithDialogs(WtPanel);
+    await userEvent.click(items('wt-unstaged-item')[0]!);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(ui.centerView.props).toMatchObject({ path: 'b.txt', source: { kind: 'unstaged' } });
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}');
+    expect(ui.centerView.props).toMatchObject({ path: 'b.txt' });
+  });
+
+  it("without a diff open, the arrows move the selection and leave the graph", async () => {
+    setup({}, files);
+    mountWithDialogs(WtPanel);
+    within(screen.getByTestId('wt-unstaged-list')).getByRole('listbox').focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(ui.centerView.id).toBe('graph');
+  });
+
+  it.each(['key', 'button'])("staging the file on screen by %s shows the diff of the next one", async (how) => {
+    fake = setup({ stage_paths: () => snapshot([unstaged('a.txt'), unstaged('c.txt'), unstaged('d.txt'), staged('b.txt')]) }, files);
+    mountWithDialogs(WtPanel);
+    await userEvent.click(items('wt-unstaged-item')[1]!);
+    if (how === 'key') await userEvent.keyboard('s');
+    else await userEvent.click(within(items('wt-unstaged-item')[1]!).getByTestId('wt-stage-file-btn'));
+    await whenIdle();
+    await waitFor(() => expect(ui.centerView.props).toMatchObject({ path: 'c.txt', source: { kind: 'unstaged' } }));
+    expect(items('wt-unstaged-item')[1]).toHaveAttribute('data-selected', 'true');
+  });
+
+  it("staging another file than the one on screen leaves the diff alone", async () => {
+    setup({ stage_paths: () => snapshot([unstaged('a.txt'), unstaged('b.txt'), unstaged('d.txt'), staged('c.txt')]) }, files);
+    mountWithDialogs(WtPanel);
+    await userEvent.click(items('wt-unstaged-item')[0]!);
+    await userEvent.click(within(items('wt-unstaged-item')[2]!).getByTestId('wt-stage-file-btn'));
+    await whenIdle();
+    expect(ui.centerView.props).toMatchObject({ path: 'a.txt' });
+  });
+
   it("`Delete` Opens Checkout Confirmation", async () => {
     setup({}, files);
     mountWithDialogs(WtPanel);
