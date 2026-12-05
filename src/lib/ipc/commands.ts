@@ -1,4 +1,4 @@
-// A wrapper typed by common IPC command (81 of ). The desktop adds updater.ts .
+// A wrapper typed by common IPC command (83 of ). The desktop adds updater.ts .
 //
 // Conventions :
 // - `commands.<camelCase>` for the `snake_case` command of the contract (`stage_paths` → `commands.stagePaths`);
@@ -97,7 +97,7 @@ async function call<T>(command: string, args: object = {}): Promise<T> {
   }
 }
 
-// "The 79 joint orders
+// "The 83 joint orders
 export const commands = {
   // Application, repository, settings
   appInfo: () => call<AppInfo>('app_info'),

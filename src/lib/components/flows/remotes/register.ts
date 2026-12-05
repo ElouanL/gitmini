@@ -78,7 +78,7 @@ registerMenuItems('remote-branch', [
     id: 'open-mr',
     order: 71,
     label: () => t('remotes.menu.openMr'),
-    visible: (ctx) => ctx.refs.remotes.some((r) => r.name === ctx.target.branch.remote && r.isGitlab === true),
+    visible: (ctx) => ctx.refs.remotes.some((r) => r.name === ctx.target.branch.remote && !!r.gitlabSlug),
     run: async (ctx) => void (await (await remoteOps()).openMergeRequest(ctx.target.branch.name, ctx.session)),
   },
   {

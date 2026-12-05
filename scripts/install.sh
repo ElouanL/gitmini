@@ -54,8 +54,16 @@ if [ ! -w "$dest" ]; then
   dest="$HOME/Applications"
   mkdir -p "$dest"
 fi
-rm -rf "$dest/gitmini.app"
-mv "$work/extract/gitmini.app" "$dest/gitmini.app" || die "cannot install into $dest"
+# Keep the installed app until the new one is in place.
+old="$work/previous.app"
+if [ -e "$dest/gitmini.app" ]; then
+  mv "$dest/gitmini.app" "$old" || die "cannot replace $dest/gitmini.app"
+fi
+if ! mv "$work/extract/gitmini.app" "$dest/gitmini.app"; then
+  rm -rf "$dest/gitmini.app"
+  [ ! -e "$old" ] || mv "$old" "$dest/gitmini.app"
+  die "cannot install into $dest"
+fi
 say "Installed $dest/gitmini.app"
 
 # gitmini drives the git on PATH and needs 2.30 or newer.

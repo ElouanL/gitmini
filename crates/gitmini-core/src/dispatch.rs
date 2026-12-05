@@ -217,7 +217,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eighty_one_unique_commands() {
+    fn eighty_three_unique_commands() {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();

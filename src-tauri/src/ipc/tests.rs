@@ -27,7 +27,7 @@ fn registered() -> BTreeSet<String> {
 }
 
 #[test]
-fn registered_commands_are_exactly_the_81_of_the_contract() {
+fn registered_commands_are_exactly_the_83_of_the_contract() {
     assert_eq!(COMMAND_NAMES.len(), 83, "01 §5.3 : 83 commandes");
     assert_eq!(registered().len(), COMMAND_NAMES.len(), "no duplicate");
     let contract = contract_commands();

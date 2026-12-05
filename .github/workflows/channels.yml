@@ -33,7 +33,11 @@ jobs:
           mkdir dl
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern latest.json
           # Missing on the first run: the comparison then writes the manifest.
-          gh release download channel-beta --repo "$GITHUB_REPOSITORY" --dir dl --pattern beta.json || true
+          # Only a missing release or asset is expected: any other failure stops the job, so beta.json never goes back.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "channel-beta") | .assets[].name')
+          if grep -qx beta.json <<< "$releases"; then
+            gh release download channel-beta --repo "$GITHUB_REPOSITORY" --dir dl --pattern beta.json
+          fi
       - name: Compare versions
         id: compare
         run: node scripts/updater-release.mjs channel dl/latest.json dl/beta.json

@@ -14,7 +14,10 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('gitmini-install-' + [Guid]::NewGu
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $base = "https://github.com/$repo/releases/latest/download"
-    $manifest = Invoke-RestMethod -Uri "$base/latest.json"
+    # Release assets are served as application/octet-stream, so `.Content` is a byte array: save to a file and read it.
+    $manifestFile = Join-Path $work 'latest.json'
+    Invoke-WebRequest -Uri "$base/latest.json" -OutFile $manifestFile -UseBasicParsing
+    $manifest = Get-Content -Raw -Path $manifestFile | ConvertFrom-Json
     $version = ([string]$manifest.version).TrimStart('v')
     if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Unexpected version in latest.json: $version" }
     $asset = "gitmini_${version}_x64-setup.exe"
@@ -23,10 +26,11 @@ try {
     Write-Host "Downloading $asset..."
     $installer = Join-Path $work $asset
     Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$tag/$asset" -OutFile $installer -UseBasicParsing
-    $sums = (Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$tag/SHA256SUMS" -UseBasicParsing).Content
+    $sums = Join-Path $work 'SHA256SUMS'
+    Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$tag/SHA256SUMS" -OutFile $sums -UseBasicParsing
 
     $expected = $null
-    foreach ($line in ($sums -split "`n")) {
+    foreach ($line in (Get-Content -Path $sums)) {
         $fields = $line.Trim() -split '\s+', 2
         if ($fields.Count -eq 2 -and $fields[1].TrimStart('*') -eq $asset) { $expected = $fields[0]; break }
     }
