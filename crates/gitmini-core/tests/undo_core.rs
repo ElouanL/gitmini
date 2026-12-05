@@ -525,6 +525,10 @@ async fn core_branch_delete_is_undone_with_git_branch() {
         )
     );
 
+    // The watcher starts in the background, and macOS may report the changes made above late: the write would merge them
+    // into its own `repo:changed`. Wait for it to be ready and quiet.
+    o.repo.wait_watch_ready().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     o.sink.clear();
     let res = undo(&o, &st).await.expect("undo_last");
     assert_eq!(
