@@ -9,8 +9,9 @@ import { beginActivity } from '$lib/activity';
 import { perfMark } from '$lib/perf';
 import { app } from '$lib/stores/app.svelte';
 import { createCoalescer, type Coalescer } from '$lib/stores/schedule';
+import { otherWips, type OtherWip } from '$lib/stores/worktree-wip';
 import type { GraphRow, LogMatch, LogPage } from '$lib/ipc/types';
-import { t } from '$i18n/index';
+import { t, tp } from '$i18n/index';
 import { captureAnchor, restoreAnchor, type Anchor } from './model/anchor';
 import { formatGraphDate, avatarColor, initials } from './model/format';
 import {
@@ -23,7 +24,7 @@ import { PageView, historyEnd, loadedEnd, findPage, type LoadRequest } from './m
 import { Reachability } from './model/reach';
 import type { RowInfo } from './model/selection';
 import { SearchEngine } from './model/search.svelte';
-import { draw, type DrawParams } from './render/renderer';
+import { draw, type DrawParams, type OtherWipDraw } from './render/renderer';
 import { FALLBACK_PALETTE, readPalette, type Palette } from './render/palette';
 import { RowPool, bindRow, clearRow, place, setSelected, type RowDesc } from './render/pool';
 
@@ -103,6 +104,13 @@ export class GraphController {
   /** Reagent: `graph-empty-state` is placed under the line WIP when it appears or disappears after mounting. */
   #wip = $state(false);
   #wipCounts = { unstaged: 0, staged: 0, conflicts: 0 };
+  /**
+   * WIP lines of the other worktrees that have changes. They sit above this worktree's own WIP line, so `#off` counts
+   * both; row −1 is this worktree's WIP when it has one, and the others' lines are the rows above it.
+   */
+  #others = $state.raw<readonly OtherWip[]>([]);
+  #otherDraw: OtherWipDraw[] = [];
+  #othersDirty = false;
   #dim = true;
   #headOid: string | null = null;
   /** HEAD as published by stores (read by `onRepo`, never in the rendering loop). */
@@ -137,7 +145,7 @@ export class GraphController {
 
   constructor() {
     this.#params = {
-      w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, graphX: 0, graphW: 0, maxLanes: 0,
+      w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, others: [], graphX: 0, graphW: 0, maxLanes: 0,
       rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null,
       headOid: null, wipLane: 0, wipColor: 0, headRow: -3, palette: this.#palette,
     };
@@ -200,7 +208,9 @@ export class GraphController {
     // The saved offset already includes WIP. Establish its baseline before status effects
     // run, so returning to a tab does not compensate by another row on every mount.
     this.#wip = this.#scope.status.files.length > 0;
-    this.#off = this.#wip ? 1 : 0;
+    this.#others = otherWips(this.#scope.refs);
+    this.#othersDirty = true;
+    this.#off = this.#others.length + (this.#wip ? 1 : 0);
     this.search.query = this.#scope.graph.searchQuery;
     if (this.#scope.graph.searchOpen && this.search.query) this.search.restart();
     setActive(this);
@@ -354,13 +364,44 @@ export class GraphController {
     this.#wipCounts = { unstaged, staged, conflicts };
     if (wip !== this.#wip) {
       this.#wip = wip;
-      this.#off = wip ? 1 : 0;
       if (!wip && this.#scope.graph.selection.kind === 'wip') this.#scope.graph.clearSelection();
-      // The lines keep their place on the screen, except at the top where WIP appears / disappears above from HEAD.
-      const els = this.#els;
-      if (els && this.#scrollTop > 0) this.#setScrollTop(Math.max(0, this.#scrollTop + (wip ? ROW_H : -ROW_H)));
+      this.#applyOff();
     }
     this.touch();
+  }
+
+  /** The other worktrees' WIP lines changed (list, counters, a tab's status): lines appear or go above the commits. */
+  setOthers(next: readonly OtherWip[]): void {
+    const same = next.length === this.#others.length && next.every((o, i) => {
+      const was = this.#others[i]!;
+      return o.path === was.path && o.name === was.name && o.headOid === was.headOid && o.unstaged === was.unstaged
+        && o.staged === was.staged && o.conflicts === was.conflicts && o.files === was.files;
+    });
+    if (same) return;
+    this.#others = next;
+    this.#othersDirty = true;
+    this.#applyOff();
+    this.touch();
+  }
+
+  /** Rows above the first commit: the other worktrees' WIP lines, then this worktree's. */
+  #applyOff(): void {
+    const off = this.#others.length + (this.#wip ? 1 : 0);
+    if (off === this.#off) return;
+    const delta = off - this.#off;
+    this.#off = off;
+    // The lines keep their place on the screen, except at the top where the WIP lines appear / disappear above HEAD.
+    const els = this.#els;
+    if (els && this.#scrollTop > 0) this.#setScrollTop(Math.max(0, this.#scrollTop + delta * ROW_H));
+  }
+
+  /** Where each other worktree's WIP line hangs: the lane and colour of its HEAD commit, when that is loaded. */
+  #syncOtherDraw(): void {
+    this.#otherDraw = this.#others.map((o) => {
+      const r = o.headOid ? this.#view.rowOf(o.headOid) : -3;
+      const row = r >= 0 ? this.#view.row(r) : null;
+      return { lane: row?.lane ?? 0, color: row?.color ?? 0, headRow: o.headOid && r < 0 ? -2 : r };
+    });
   }
 
   /** Search results → highlighted bands. */
@@ -383,8 +424,13 @@ export class GraphController {
   get viewWidth(): number {
     return this.#w;
   }
+  /** This worktree has a WIP line (row −1). */
   get wipVisible(): boolean {
     return this.#wip;
+  }
+  /** Lines above the first commit: the other worktrees' WIP lines and this worktree's. */
+  get wipRows(): number {
+    return this.#others.length + (this.#wip ? 1 : 0);
   }
   get vTop(): number {
     return this.#vTop;
@@ -433,9 +479,25 @@ export class GraphController {
     return this.#view;
   }
 
-  /** Line at the actual row `index` (−1 = WIP), or `null` if it does not exist / is not loaded. */
+  /** What the WIP block holds at the negative real row `index`: this worktree's line (−1), or another worktree's. */
+  #wipAt(index: number): { own: true } | { own: false; other: OtherWip } | null {
+    if (index >= 0) return null;
+    const j = index + this.#off;
+    if (j < 0) return null;
+    const other = this.#others[j];
+    if (other) return { own: false, other };
+    return this.#wip && index === -1 ? { own: true } : null;
+  }
+
+  /** Line at the actual row `index` (−1 = WIP; below it, the other worktrees' WIP lines), or `null` if it does not exist / is not loaded. */
   rowInfo(index: number): RowInfo | null {
-    if (index === -1) return this.#wip ? { index: -1, kind: 'wip', oid: '', stashIndex: null } : null;
+    if (index < 0) {
+      const w = this.#wipAt(index);
+      if (!w) return null;
+      return w.own
+        ? { index: -1, kind: 'wip', oid: '', stashIndex: null }
+        : { index, kind: 'worktree-wip', oid: '', stashIndex: null, path: w.other.path };
+    }
     const r = this.#pv().row(index);
     return r ? { index, kind: r.kind, oid: r.oid, stashIndex: r.stashIndex } : null;
   }
@@ -755,7 +817,18 @@ export class GraphController {
   }
 
   #describe(real: number): RowDesc | null {
-    if (real === -1) {
+    if (real < 0) {
+      const w = this.#wipAt(real);
+      if (!w) return null;
+      if (!w.own) {
+        const o = w.other;
+        const title = t('graph.worktreeWip.title', { name: o.name });
+        return {
+          kind: 'worktree-wip', index: real, oid: '', stashIndex: null, summary: title, author: '', avatar: 0, initials: '', date: '', sha: '',
+          color: 0, labels: null, wip: { unstaged: o.unstaged, staged: o.staged, conflicts: o.conflicts }, dim: false,
+          label: tp('graph.worktreeWip.label', o.files, { name: o.name }), shallow: false, lane: 0, worktree: o.path,
+        };
+      }
       return {
         kind: 'wip', index: -1, oid: '', stashIndex: null, summary: t('graph.wip.title'), author: '', avatar: 0, initials: '', date: '', sha: '',
         color: 0, labels: null, wip: this.#wipCounts, dim: false, label: t('graph.wip.title'), shallow: false, lane: 0,
@@ -808,7 +881,12 @@ export class GraphController {
       this.#headRow = head && hr < 0 ? -2 : hr;
       this.#headLane = hrow?.lane ?? 0;
       this.#headColor = hrow?.color ?? 0;
+      this.#othersDirty = true;
       this.#rev++;
+    }
+    if (this.#othersDirty) {
+      this.#othersDirty = false;
+      this.#syncOtherDraw();
     }
     // Width of the Graph column: follows `maxLanes` (which grows with the index, including by a simple probe of `total`).
     if (this.#scope.graph.maxLanes !== this.#lastLanes) {
@@ -881,6 +959,7 @@ export class GraphController {
       p.first = win.first;
       p.last = win.last;
       p.wip = this.#wip;
+      p.others = this.#otherDraw;
       p.maxLanes = this.#scope.graph.maxLanes;
       p.rows = this.#view;
       p.rowCount = this.#rowCount;

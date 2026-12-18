@@ -458,6 +458,26 @@ pub struct WorktreeInfo {
     pub op: Option<OpKind>,
 }
 
+/// What `worktree_changes` says about one worktree that has no tab open: the counters of its status.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeChanges {
+    /// Root of the working tree, as `worktree_list` gives it.
+    pub path: String,
+    /// Files with any change (staged, unstaged, untracked or in conflict).
+    pub files: u32,
+    pub staged: u32,
+    pub unstaged: u32,
+    pub conflicts: u32,
+    /// More files than the status reports (`files` is then a floor).
+    pub truncated: bool,
+    /// The first 20 paths, for a message.
+    pub paths: Vec<String>,
+    /// Files in this worktree's Recovery list (`discard_list`). That list lives in the worktree's own git folder and
+    /// is deleted with it.
+    pub discarded: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchUpstream {

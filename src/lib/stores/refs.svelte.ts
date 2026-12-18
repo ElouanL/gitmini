@@ -1,6 +1,6 @@
 // Store `refs`: `RefsSnapshot`, remotes and stashes (sidebar, toolbar, menus).
 import { commands } from '../ipc/commands';
-import type { BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry, WorktreeInfo } from '../ipc/types';
+import type { BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry, WorktreeChanges, WorktreeInfo } from '../ipc/types';
 import { reportError } from '../errors/report';
 import { createCoalescer } from './schedule';
 import { scopedStore, type Session } from './session.svelte';
@@ -23,6 +23,12 @@ export class RefsStore {
   stashes = $state.raw<StashEntry[]>([]);
   /** The main worktree, then the linked ones; the sidebar shows them once there is more than one. */
   worktrees = $state.raw<WorktreeInfo[]>([]);
+  /**
+   * How many files the other worktrees have changed, by root path, as the backend counts them (at most 32 are asked).
+   * A worktree that has a tab is read from that tab's live status instead (`wipCounts`); one that left the list, or whose
+   * folder is gone, has no entry.
+   */
+  worktreeChanges = $state.raw<Record<string, WorktreeChanges>>({});
 
   readonly #refs = createCoalescer(async () => {
     const repoId = this.owner.repoId;
@@ -69,10 +75,33 @@ export class RefsStore {
     const gen = this.owner.gen;
     try {
       const w = await commands.worktreeList({ repoId });
-      if (this.owner.isCurrent(gen)) this.worktrees = w;
+      if (!this.owner.isCurrent(gen)) return;
+      this.worktrees = w;
+      // The list moved (added, removed, switched branch): the counters may have too.
+      if (w.length > 1) void this.#changes.trigger();
+      else if (Object.keys(this.worktreeChanges).length) this.worktreeChanges = {};
     } catch (e) {
       if (!this.owner.isCurrent(gen)) return;
       reportError(e, { repoId: this.owner.repoId, command: 'worktree_list', quiet: true });
+    }
+  });
+
+  readonly #changes = createCoalescer(async () => {
+    const repoId = this.owner.repoId;
+    if (repoId === null) return;
+    const gen = this.owner.gen;
+    const paths = this.worktrees.filter((w) => !w.isCurrent && !w.missing).map((w) => w.path);
+    if (paths.length === 0) {
+      if (Object.keys(this.worktreeChanges).length) this.worktreeChanges = {};
+      return;
+    }
+    try {
+      const got = await commands.worktreeChanges({ repoId, paths });
+      if (!this.owner.isCurrent(gen)) return;
+      this.worktreeChanges = Object.fromEntries(got.map((c) => [c.path, c]));
+    } catch (e) {
+      if (!this.owner.isCurrent(gen)) return;
+      reportError(e, { repoId: this.owner.repoId, command: 'worktree_changes', quiet: true });
     }
   });
 
@@ -87,6 +116,10 @@ export class RefsStore {
   }
   reloadWorktrees(): Promise<void> {
     return this.#worktrees.trigger();
+  }
+  /** Reread the changed-file counters of the other worktrees (window focus, a timer, a changed list). */
+  reloadWorktreeChanges(): Promise<void> {
+    return this.#changes.trigger();
   }
 
   /** Branch commands return the new `RefsSnapshot`: to apply as is. */
@@ -103,6 +136,7 @@ export class RefsStore {
     this.remotes = [];
     this.stashes = [];
     this.worktrees = [];
+    this.worktreeChanges = {};
   }
 
   get head(): HeadInfo | null {

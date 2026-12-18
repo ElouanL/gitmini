@@ -21,6 +21,7 @@ stash_list
 stash_show
 remote_list
 worktree_list
+worktree_changes
 undo_peek
 stage_paths
 stage_all
@@ -39,6 +40,9 @@ branch_checkout
 branch_rename
 branch_delete
 branch_reset
+worktree_add
+worktree_remove
+worktree_prune
 tag_create
 tag_delete
 tag_push

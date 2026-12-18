@@ -10,6 +10,7 @@ import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo } from '$lib/ipc
 import { graph } from '$lib/stores/graph.svelte';
 import { op } from '$lib/stores/op.svelte';
 import { refs } from '$lib/stores/refs.svelte';
+import { repo as tabs } from '$lib/stores/repo.svelte';
 import type { GraphController } from './controller.svelte';
 import { NAV_KEYS, navTarget, navigate, pick, type NavKey, type Picked } from './model/selection';
 
@@ -47,6 +48,11 @@ export function handleClick(ctrl: GraphController, e: MouseEvent): void {
   const info = ctrl.rowInfo(hit.index);
   ctrl.els?.viewport.focus({ preventScroll: true });
   if (!info) return; // skeleton line (page not yet loaded)
+  // Another worktree's WIP line is not part of this log: it takes you to that worktree.
+  if (info.kind === 'worktree-wip') {
+    if (info.path) void tabs.open(info.path);
+    return;
+  }
   const mac = isMac();
   apply(ctrl, pick(graph.selection, info, { mod: mac ? e.metaKey : e.ctrlKey, shift: e.shiftKey }, ctrl.anchorRow, (i) => ctrl.rowInfo(i)));
 }
@@ -93,6 +99,10 @@ function stashOf(ctrl: GraphController, index: number): StashEntry | null {
 export function menuTargetForRow(ctrl: GraphController, index: number): MenuTarget | null {
   const info = ctrl.rowInfo(index);
   if (!info) return null;
+  if (info.kind === 'worktree-wip') {
+    const worktree = refs.worktrees.find((w) => w.path === info.path);
+    return worktree ? { menu: 'worktree', worktree } : null;
+  }
   if (info.kind === 'wip') {
     if (graph.selection.kind !== 'wip') apply(ctrl, { selection: { kind: 'wip' }, anchorRow: -1, cursorRow: -1 });
     return { menu: 'wip' };

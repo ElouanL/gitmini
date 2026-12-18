@@ -60,7 +60,7 @@ beforeEach(() => {
 
 function params(rows: GraphRow[], over: Partial<DrawParams> = {}): DrawParams {
   return {
-    w: 900, h: 280, dpr: 2, vTop: 0, first: 0, last: 29, wip: false, graphX: 180, graphW: 80, maxLanes: 4, rows: new PageView([page(0, 0, { rows })]),
+    w: 900, h: 280, dpr: 2, vTop: 0, first: 0, last: 29, wip: false, others: [], graphX: 180, graphW: 80, maxLanes: 4, rows: new PageView([page(0, 0, { rows })]),
     rowCount: rows.length, selected: new Set(), stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, headOid: null, wipLane: 0, wipColor: 0, headRow: -2,
     palette: FALLBACK_PALETTE, ...over,
   };
@@ -235,6 +235,60 @@ describe('draw : ligne WIP', () => {
     const strokes = calls.filter((c) => c.op === 'stroke');
     expect(strokes).toHaveLength(1);
     expect(strokes[0]!.style).toBe(FALLBACK_PALETTE.fgMuted);
+  });
+});
+
+describe("draw : WIP lines of the other worktrees", () => {
+  const rows = [row(0, { lane: 0 }), row(1, { lane: 2, color: 3 }), row(2, { lane: 1 })];
+  const knots = (calls: Call[]) => calls.filter((c) => c.op === 'stroke' && c.style === FALLBACK_PALETTE.fgMuted);
+  const bands = (calls: Call[]) => calls.filter((c) => c.op === 'fillRect' && c.mode === 'destination-over');
+
+  it("a line above the commits for each worktree, in the lane of its HEAD, joined to it by a dotted edge", () => {
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(rows, { others: [{ lane: 2, color: 3, headRow: 1 }] }), mk);
+    expect(knots(calls)).toHaveLength(1);
+    const x = 180 + laneX(2);
+    const edgePath = calls.filter((c) => c.op === 'stroke').find((c) => c.path!.ops[0]!.startsWith(`M ${x} `))!;
+    // the line is vrow 0, so commit 1 is vrow 2: the edge ends at the centre of that row
+    expect(edgePath.path!.ops).toContain(`L ${x} ${2 * ROW_H + ROW_H / 2}`);
+    expect(edgePath.style).toBe(FALLBACK_PALETTE.lanes[3]);
+  });
+
+  it("the other worktrees' lines come first and this worktree's is right above the commits", () => {
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(rows, {
+      wip: true, wipLane: 0, wipColor: 0, headRow: 0,
+      others: [{ lane: 1, color: 1, headRow: 2 }, { lane: 2, color: 2, headRow: 1 }],
+      selected: new Set([hex(0)]),
+    }), mk);
+    expect(knots(calls)).toHaveLength(3);
+    // commit 0 follows the three lines: vrow 3
+    expect(bands(calls).map((b) => (b.args as number[])[1])).toEqual([3 * ROW_H]);
+    const own = calls.filter((c) => c.op === 'stroke').find((c) => c.path!.ops[0]!.startsWith(`M ${180 + laneX(0)} `))!;
+    expect(own.path!.ops).toContain(`L ${180 + laneX(0)} ${3 * ROW_H + ROW_H / 2}`);
+  });
+
+  it("is selected only for this worktree's own line (row −1), never for the others", () => {
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(rows, { wip: true, wipSelected: true, others: [{ lane: 1, color: 1, headRow: 2 }] }), mk);
+    const selected = bands(calls).filter((b) => b.style === FALLBACK_PALETTE.selected).map((b) => (b.args as number[])[1]);
+    expect(selected).toEqual([ROW_H]); // vrow 1 = own line, below the other worktree's line
+    const again = fakeCtx();
+    draw(again.ctx, params(rows, { wip: false, wipSelected: true, others: [{ lane: 1, color: 1, headRow: 2 }] }), mk);
+    expect(bands(again.calls).filter((b) => b.style === FALLBACK_PALETTE.selected)).toHaveLength(0);
+  });
+
+  it("an unloaded HEAD runs the edge off the screen, and no HEAD leaves the knot alone", () => {
+    const a = fakeCtx();
+    draw(a.ctx, params(rows, { others: [{ lane: 0, color: 0, headRow: -2 }] }), mk);
+    const x = 180 + laneX(0);
+    const e = a.calls.filter((c) => c.op === 'stroke').find((c) => c.path!.ops[0]!.startsWith(`M ${x} `))!;
+    expect(e.path!.ops).toContain(`L ${x} ${280 + ROW_H}`);
+    const b = fakeCtx();
+    draw(b.ctx, params(rows, { others: [{ lane: 0, color: 0, headRow: -3 }] }), mk);
+    // the knot, and no edge starting from it (an edge to HEAD would start under the knot, at the centre of vrow 0)
+    expect(knots(b.calls)).toHaveLength(1);
+    expect(b.calls.filter((c) => c.op === 'stroke').some((c) => c.path!.ops[0]!.startsWith(`M ${x} ${ROW_H / 2 + 5}`))).toBe(false);
   });
 });
 

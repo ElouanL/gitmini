@@ -109,6 +109,23 @@ describe("row pool", () => {
     expect(s.marker.hidden).toBe(true);
   });
 
+  it("another worktree's WIP line has its own marker, carries the worktree and shows the same counters", () => {
+    const { pool } = setup();
+    const s = pool.slots[0]!;
+    bindRow(s, desc({ kind: 'worktree-wip', index: -2, summary: '// WIP in login', worktree: '/w/login', wip: { unstaged: 2, staged: 0, conflicts: 0 } }));
+    expect(s.el.dataset.kind).toBe('worktree-wip');
+    expect(s.el.dataset.worktree).toBe('/w/login');
+    expect(s.marker.getAttribute('data-testid')).toBe('graph-worktree-wip-row');
+    expect(s.marker.dataset.worktree).toBe('/w/login');
+    expect(s.el.textContent).toContain('// WIP in login');
+    expect(s.el.textContent).toContain('✎ 2');
+    // the slot is recycled for a commit: nothing of the worktree stays behind
+    bindRow(s, desc());
+    expect(s.el.hasAttribute('data-worktree')).toBe(false);
+    expect(s.marker.hasAttribute('data-worktree')).toBe(false);
+    expect(s.marker.hasAttribute('data-testid')).toBe(false);
+  });
+
   it("Conflict-free WIP: no red badge", () => {
     const { pool } = setup();
     const s = pool.slots[0]!;

@@ -9,6 +9,7 @@
   import './graph.css';
   import Spinner from '../ui/Spinner.svelte';
   import { app } from '$lib/stores/app.svelte';
+  import { otherWips } from '$lib/stores/worktree-wip';
 
   import { t, tp } from '$i18n/index';
   import { GraphController } from './controller.svelte';
@@ -42,6 +43,11 @@
   $effect(() => {
     void status.snapshot;
     untrack(() => ctrl.onStatus());
+  });
+  // The other worktrees' WIP lines: their list, their counters, and the live status of those that have a tab.
+  $effect(() => {
+    const others = otherWips(refs);
+    untrack(() => ctrl.setOthers(others));
   });
   $effect(() => {
     void app.themeVersion;
@@ -127,7 +133,7 @@
           style:left="{ctrl.columns.graphX + ctrl.columns.graph - 24}px"
         ></div>
         {#if ctrl.empty}
-          <div class="gr-empty" data-testid="graph-empty-state" style:top={ctrl.wipVisible ? '28px' : '0'}>{t('graph.empty')}</div>
+          <div class="gr-empty" data-testid="graph-empty-state" style:top="{ctrl.wipRows * 28}px">{t('graph.empty')}</div>
         {/if}
         <div class="gr-loading" data-testid="graph-loading" role="status" hidden={!showLoading}><Spinner size={12} /><span>{t('graph.loading')}</span></div>
       </div>

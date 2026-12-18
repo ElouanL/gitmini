@@ -1,7 +1,7 @@
 // Data plausible for unit tests and transport dummy `?mock=1`. No backend dependency.
 import type {
   AppInfo, BranchInfo, GraphRow, LogPage, RecentRepo, RefsSnapshot, RemoteInfo, RepoInfo, RepoOpState, StashEntry,
-  StatusSnapshot, UndoStatus, WorktreeInfo,
+  StatusSnapshot, UndoStatus, WorktreeChanges, WorktreeInfo,
 } from '../ipc/types';
 
 /** 40 hex deterministic target: `oid(1)` = `0000…0001`. */
@@ -29,6 +29,14 @@ export function makeWorktree(over: Partial<WorktreeInfo> = {}): WorktreeInfo {
     path: '/Users/demo/dev/gitmini-demo-login', name: 'gitmini-demo-login', isMain: false, isCurrent: false,
     head: { branch: 'feature/login', oid: oid(55), detached: false, unborn: false },
     locked: null, missing: false, op: null, ...over,
+  };
+}
+
+/** What `worktree_changes` says about a worktree with 3 changed files. */
+export function makeWorktreeChanges(over: Partial<WorktreeChanges> = {}): WorktreeChanges {
+  return {
+    path: '/Users/demo/dev/gitmini-demo-login', files: 3, staged: 1, unstaged: 2, conflicts: 0, truncated: false,
+    paths: ['a.txt', 'b.txt', 'c.txt'], discarded: 0, ...over,
   };
 }
 

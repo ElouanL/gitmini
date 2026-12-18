@@ -371,7 +371,7 @@ fn stash_opts(allow_failure: bool) -> RunOpts {
     }
 }
 
-async fn stash_oid(repo: &Arc<RepoHandle>) -> Option<gix::ObjectId> {
+pub(crate) async fn stash_oid(repo: &Arc<RepoHandle>) -> Option<gix::ObjectId> {
     let repo = repo.clone();
     tokio::task::spawn_blocking(move || ref_oid(&repo.thread_repo(), "refs/stash"))
         .await

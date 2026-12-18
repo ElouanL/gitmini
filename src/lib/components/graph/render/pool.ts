@@ -12,8 +12,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const TAG_PATH = 'M3 12V4h8l10 10-8 8z M7.5 8.5h.01';
 
 export interface RowDesc {
-  kind: 'wip' | 'commit' | 'stash' | 'skeleton';
-  /** Real rang (−1 for WIP). */
+  kind: 'wip' | 'worktree-wip' | 'commit' | 'stash' | 'skeleton';
+  /** Real rang (−1 for WIP; `worktree-wip` lines are above it). */
   index: number;
   oid: string;
   stashIndex: number | null;
@@ -29,6 +29,8 @@ export interface RowDesc {
   labels: LabelLayout | null;
   /** WIP line meters. */
   wip: { unstaged: number; staged: number; conflicts: number } | null;
+  /** `worktree-wip` only: the root of the worktree the line stands for. */
+  worktree?: string;
   /** Off line HEAD (opacity 0.75 if `graph.dimUnreachable`). */
   dim: boolean;
   /** Accessible text of the line. */
@@ -236,6 +238,8 @@ export function bindRow(s: Slot, d: RowDesc): void {
   setAttr(row, 'data-testid', 'graph-row');
   setAttr(row, 'data-index', String(d.index));
   setAttr(row, 'data-oid', d.oid);
+  if (d.worktree !== undefined) setAttr(row, 'data-worktree', d.worktree);
+  else row.removeAttribute('data-worktree');
   setAttr(row, 'data-kind', d.kind === 'skeleton' ? 'commit' : d.kind);
   setAttr(row, 'data-loaded', d.kind === 'skeleton' ? 'false' : 'true');
   setAttr(row, 'data-dim', d.dim ? 'true' : 'false');
@@ -248,18 +252,28 @@ export function bindRow(s: Slot, d: RowDesc): void {
     setAttr(s.marker, 'data-kind', 'wip');
     s.marker.removeAttribute('data-stash-index');
     s.marker.removeAttribute('data-oid');
+    s.marker.removeAttribute('data-worktree');
+  } else if (d.kind === 'worktree-wip') {
+    s.marker.hidden = false;
+    setAttr(s.marker, 'data-testid', 'graph-worktree-wip-row');
+    setAttr(s.marker, 'data-kind', 'worktree-wip');
+    setAttr(s.marker, 'data-worktree', d.worktree ?? '');
+    s.marker.removeAttribute('data-stash-index');
+    s.marker.removeAttribute('data-oid');
   } else if (d.kind === 'stash') {
     s.marker.hidden = false;
     setAttr(s.marker, 'data-testid', 'graph-stash-row');
     setAttr(s.marker, 'data-stash-index', String(d.stashIndex ?? 0));
     setAttr(s.marker, 'data-oid', d.oid);
     s.marker.removeAttribute('data-kind');
+    s.marker.removeAttribute('data-worktree');
   } else {
     s.marker.hidden = true;
     s.marker.removeAttribute('data-testid');
     s.marker.removeAttribute('data-stash-index');
     s.marker.removeAttribute('data-oid');
     s.marker.removeAttribute('data-kind');
+    s.marker.removeAttribute('data-worktree');
   }
 
   // Tags of refs.
@@ -309,6 +323,7 @@ export function clearRow(s: Slot): void {
   s.kind = '';
   s.oid = '';
   s.index = -2;
+  s.el.removeAttribute('data-worktree');
   s.marker.removeAttribute('data-testid');
   s.shallow.removeAttribute('data-testid');
   s.shallow.hidden = true;

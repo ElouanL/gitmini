@@ -392,6 +392,24 @@ impl AppState {
         handle
     }
 
+    /// The open handle on the worktree whose root is `workdir`, if a tab has one (compared canonically).
+    pub fn repo_for_workdir(&self, workdir: &std::path::Path) -> Option<Arc<RepoHandle>> {
+        let wanted = workdir
+            .canonicalize()
+            .unwrap_or_else(|_| workdir.to_path_buf());
+        self.repos
+            .read()
+            .unwrap()
+            .values()
+            .find(|repo| {
+                repo.workdir
+                    .canonicalize()
+                    .unwrap_or_else(|_| repo.workdir.clone())
+                    == wanted
+            })
+            .cloned()
+    }
+
     pub fn remove_repo(&self, id: RepoId) -> Option<Arc<RepoHandle>> {
         self.repos.write().unwrap().remove(&id)
     }

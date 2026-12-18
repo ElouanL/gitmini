@@ -14,7 +14,7 @@
   import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo, WorktreeInfo } from '$lib/ipc/types';
   import { repo as tabs } from '$lib/stores/repo.svelte';
   import { worktreeLabel } from '$lib/stores/worktree-tabs';
-  import { statusFor } from '$lib/stores/status.svelte';
+  import { wipCounts } from '$lib/stores/worktree-wip';
 
   import { t, tp } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
@@ -145,12 +145,9 @@
     revert: 'sidebar.worktree.op.revert', am: 'sidebar.worktree.op.am',
   };
 
-  /** Changed files of a worktree, known only when it is open in a tab (its status is already kept up to date). */
+  /** Changed files of another worktree: its tab's live status when one is open, else the counters the backend gave. */
   function changeCount(w: WorktreeInfo): number | null {
-    if (w.isCurrent) return null;
-    const tab = tabs.tabs.find((owner) => owner.info?.workdir === w.path);
-    if (!tab) return null;
-    const n = statusFor(tab).files.length;
+    const n = wipCounts(w, refs)?.files ?? 0;
     return n > 0 ? n : null;
   }
 
@@ -407,6 +404,9 @@
     <section data-testid="sidebar-worktrees-section" class="section">
       <div class="section-head">
         {@render header('worktrees', t('sidebar.worktrees'), countText(shownWorktrees.length, worktrees.length))}
+        <button type="button" class="icon-btn small" data-testid="sidebar-worktree-add-btn" disabled={createBranchReason !== null} title={createBranchReason ?? t('sidebar.addWorktree')} aria-label={t('sidebar.addWorktree')} onclick={() => void openDialog('worktree-add-dialog', {})}>
+          <Icon name="plus" size={14} />
+        </button>
       </div>
       {#if sectionOpen('worktrees')}
         <ul aria-label={t('sidebar.worktrees')}>
@@ -427,6 +427,7 @@
                 title={w.missing ? `${w.path}\n${t('sidebar.worktree.missingTitle')}` : w.isCurrent ? w.path : `${w.path}\n${t('sidebar.worktree.openHint', { name: w.name })}`}
                 onclick={() => openWorktree(w)}
                 onkeydown={(e) => onWorktreeKey(e, w)}
+                use:contextMenu={() => ({ menu: 'worktree', worktree: w })}
               >
                 <Icon name="folder" size={14} />
                 <span class="name truncate">{worktreeLabel(w, worktrees)}</span>

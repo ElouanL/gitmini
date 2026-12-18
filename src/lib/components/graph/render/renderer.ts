@@ -21,6 +21,14 @@ const TAU = Math.PI * 2;
 /** Width (px) of the gradient which masks the snout of the lanes at the right edge of the Graphe column. */
 export const FADE_W = 24;
 
+/** The WIP line of another worktree: a dotted node in the lane of its HEAD commit, joined to it by a dotted edge. */
+export interface OtherWipDraw {
+  lane: number;
+  color: number;
+  /** Real row of its HEAD commit (−2 = not loaded, −3 = none). */
+  headRow: number;
+}
+
 export interface DrawParams {
   /** Size CSS of the canvas and pixels ratio of the screen. */
   w: number;
@@ -28,10 +36,12 @@ export interface DrawParams {
   dpr: number;
   /** Virtual scrolling position (px) rounded to the physical pixel. */
   vTop: number;
-  /** Virtual lines to draw (including terminals; line WIP is vrow 0 when `wip`). */
+  /** Virtual lines to draw (including terminals). The WIP lines come first: the other worktrees', then `wip` (this one). */
   first: number;
   last: number;
   wip: boolean;
+  /** WIP lines of the other worktrees, from the top: virtual rows `0..others.length-1`. */
+  others: readonly OtherWipDraw[];
   graphX: number;
   graphW: number;
   maxLanes: number;
@@ -203,7 +213,7 @@ function paintChunk(ctx: CanvasRenderingContext2D, ch: Chunk, p: DrawParams, y0:
 
 export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFactory): DrawStats {
   const { w, h, dpr, vTop, first, last, graphX, graphW, palette } = p;
-  const off = p.wip ? 1 : 0;
+  const off = p.others.length + (p.wip ? 1 : 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, w, h);
@@ -233,28 +243,30 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     r = end;
   }
 
-  // WIP line: dotted knot in the HEAD lane, connected to HEAD by a dotted edge (dynamic: never cached).
-  if (p.wip) {
-    const y = -vTop; // line WIP is the virtual line 0
-    if (y + ROW_H >= 0 && y <= h) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const x = graphX + laneX(p.wipLane);
-      const cy = y + HALF;
-      const circle = mk();
-      circle.moveTo(x + 5, cy);
-      circle.arc(x, cy, 5, 0, TAU);
-      ctx.setLineDash([3, 3]);
-      if (p.headRow !== -3) {
-        const edge = mk();
-        segment(edge, x, cy + 5, x, p.headRow >= 0 ? (p.headRow + off) * ROW_H - vTop + HALF : h + ROW_H);
-        ctx.strokeStyle = palette.lanes[p.wipColor & 7]!;
-        ctx.stroke(edge);
-      }
-      ctx.strokeStyle = palette.fgMuted;
-      ctx.stroke(circle);
-      ctx.setLineDash([]);
+  // WIP lines: dotted knot in the lane of the commit they hang from, connected to it by a dotted edge (dynamic: never
+  // cached). Other worktrees' lines first, this worktree's right above the commits.
+  const wipLine = (vrow: number, lane: number, color: number, headRow: number): void => {
+    const y = vrow * ROW_H - vTop;
+    if (y + ROW_H < 0 || y > h) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const x = graphX + laneX(lane);
+    const cy = y + HALF;
+    const circle = mk();
+    circle.moveTo(x + 5, cy);
+    circle.arc(x, cy, 5, 0, TAU);
+    ctx.setLineDash([3, 3]);
+    if (headRow !== -3) {
+      const edge = mk();
+      segment(edge, x, cy + 5, x, headRow >= 0 ? (headRow + off) * ROW_H - vTop + HALF : h + ROW_H);
+      ctx.strokeStyle = palette.lanes[color & 7]!;
+      ctx.stroke(edge);
     }
-  }
+    ctx.strokeStyle = palette.fgMuted;
+    ctx.stroke(circle);
+    ctx.setLineDash([]);
+  };
+  p.others.forEach((o, i) => wipLine(i, o.lane, o.color, o.headRow));
+  if (p.wip) wipLine(p.others.length, p.wipLane, p.wipColor, p.headRow);
   ctx.restore();
 
   // Degraded on the right edge when the column is truncated: the lanes fade (destination-out).
@@ -276,8 +288,9 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     if (y + ROW_H < 0 || y > h) continue;
     const row = v - off;
     let selected: boolean;
-    if (row === -1) {
-      selected = p.wipSelected;
+    if (row < 0) {
+      // This worktree's WIP line is the last one of the block (row −1); the others' lines are never selected.
+      selected = p.wip && row === -1 ? p.wipSelected : false;
       drawn++;
     } else {
       if (row >= p.rowCount) continue;

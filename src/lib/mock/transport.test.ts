@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CommitDetails, DiscardedFile, LogPage, RefsSnapshot, RepoOpState, TodoPreview, UndoStatus, FileDiff, StatusSnapshot } from '../ipc/types';
+import type { CommitDetails, DiscardedFile, LogPage, RefsSnapshot, RepoOpState, TodoPreview, UndoStatus, FileDiff, StatusSnapshot, WorktreeChanges, WorktreeInfo } from '../ipc/types';
 import type { DiscardRestoreResult } from '../ipc/commands';
 import { oid } from '../test/fixtures';
 import { createMockTransport } from './transport';
@@ -263,5 +263,48 @@ describe('mock transport: edit a commit message (reword)', () => {
     await call('undo_last', { entryId: peek.entry!.id });
     expect(await summaryOf(target)).toBe(before);
     expect((await call<UndoStatus>('undo_peek')).entry?.kind).not.toBe('rebase');
+  });
+});
+
+describe('mock transport: worktrees scenario', () => {
+  const make = () => {
+    window.history.replaceState(null, '', '/?mock=1&scenario=worktrees');
+    try {
+      return createMockTransport();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+  const run = (transport: ReturnType<typeof make>) => <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => transport.invoke(command, { repoId: 1, ...args }) as Promise<T>;
+  const LOGIN = '/Users/demo/dev/gitmini-demo-login';
+
+  it("counts what the other worktrees changed, and nothing for the current one or a missing one", async () => {
+    const call = run(make());
+    const list = await call<WorktreeInfo[]>('worktree_list');
+    const got = await call<WorktreeChanges[]>('worktree_changes', { paths: list.map((w) => w.path) });
+    expect(got.map((c) => [c.path.split('/').pop(), c.files])).toEqual([['gitmini-demo-login', 3], ['gitmini-demo-spike', 0], ['gitmini-demo-fix', 1]]);
+  });
+
+  it("adds a worktree to the list, refuses a branch held elsewhere, and removes it again", async () => {
+    const call = run(make());
+    await expect(call('worktree_add', { path: '/w/x', target: { kind: 'branch', name: 'feature/login' } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', details: { reason: 'checked-out-elsewhere', path: LOGIN } });
+    const made = await call<WorktreeInfo>('worktree_add', { path: '/w/topic', target: { kind: 'new-branch', name: 'topic-2' } });
+    expect(made).toMatchObject({ path: '/w/topic', name: 'topic', head: { branch: 'topic-2' } });
+    expect((await call<WorktreeInfo[]>('worktree_list')).map((w) => w.path)).toContain('/w/topic');
+    expect(await call('worktree_remove', { path: '/w/topic', stashChanges: false })).toEqual({ stashed: false });
+    expect((await call<WorktreeInfo[]>('worktree_list')).map((w) => w.path)).not.toContain('/w/topic');
+  });
+
+  it("a dirty worktree is not removed unless its changes are stashed", async () => {
+    const call = run(make());
+    await expect(call('worktree_remove', { path: LOGIN, stashChanges: false })).rejects.toMatchObject({ code: 'DIRTY_WORKTREE', details: { files: 3 } });
+    expect(await call('worktree_remove', { path: LOGIN, stashChanges: true })).toEqual({ stashed: true });
+  });
+
+  it("prune forgets the worktrees whose folder is gone", async () => {
+    const call = run(make());
+    const out = await call<{ pruned: WorktreeInfo[] }>('worktree_prune');
+    expect(out.pruned.map((w) => w.name)).toEqual(['gitmini-demo-old']);
+    expect((await call<WorktreeInfo[]>('worktree_list')).some((w) => w.missing)).toBe(false);
   });
 });
