@@ -55,7 +55,6 @@ export default {
   'layout.hint.watcher-degraded': "Folder monitoring is limited (inotify limit reached): changes are polled every 5 seconds.",
   'layout.toggleSidebar': 'Show / hide sidebar',
   'layout.toggleRight': 'Show / hide the right panel',
-  'layout.closeRight': 'Close Panel',
   'panel.placeholder': "{id} panel not available",
   'panel.empty': 'Select a commit',
   'panel.empty.hint': 'Click on a line of the graph to see its details.',

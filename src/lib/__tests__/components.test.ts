@@ -783,16 +783,22 @@ describe("narrow window, system theme, tips", () => {
   }
   afterEach(() => vi.unstubAllGlobals());
 
-  it("< 1200 px: the right panel is folded, then opens par-dessus the graph at selection", async () => {
+  it("< 1200 px: the right panel stays docked beside the graph (never a shutter over it); only its toggle hides it", async () => {
     stubMedia({ narrow: true });
-    await openShell({ status_get: () => makeStatus({ files: [] }) }); // repository clean: nothing is selected
+    await openShell();
+    expect(tid('layout-right')).toBeInTheDocument();
+    expect(tid('layout-splitter-right')).toBeInTheDocument();
+    // a selection does not open a second panel on top of the graph
+    graph.selectCommit('a'.repeat(40));
+    expect(await screen.findByTestId('commit-details-panel')).toBeInTheDocument();
+    expect(screen.getAllByTestId('layout-right')).toHaveLength(1);
+    await userEvent.click(tid('layout-right-toggle-btn'));
     expect(screen.queryByTestId('layout-right')).toBeNull();
     expect(screen.queryByTestId('layout-splitter-right')).toBeNull();
-    graph.selectCommit('a'.repeat(40));
-    expect(await screen.findByTestId('layout-right')).toBeInTheDocument();
-    expect(screen.getByTestId('commit-details-panel')).toBeInTheDocument();
-    await userEvent.click(tid('layout-right-close-btn'));
-    expect(screen.queryByTestId('layout-right')).toBeNull();
+    expect(app.layout.rightCollapsed).toBe(true);
+    await userEvent.click(tid('layout-right-toggle-btn'));
+    expect(tid('layout-right')).toBeInTheDocument();
+    expect(app.layout.rightCollapsed).toBe(false);
   });
 
   it("≥ 1200 px: right panel is anchored; layout.rightCollapsed mask", async () => {

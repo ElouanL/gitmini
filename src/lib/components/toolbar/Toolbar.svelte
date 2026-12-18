@@ -297,7 +297,7 @@
   <button type="button" class="tb icon" data-testid="layout-sidebar-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.leftCollapsed} title={t('layout.toggleSidebar')} aria-label={t('layout.toggleSidebar')} onclick={() => void app.set('layout', { ...app.layout, leftCollapsed: !app.layout.leftCollapsed })}>
     <Icon name="panel-left" />
   </button>
-  <button type="button" class="tb icon" data-testid="layout-right-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.rightCollapsed} title={t('layout.toggleRight')} aria-label={t('layout.toggleRight')} onclick={() => { if (ui.narrow) ui.rightOverlayOpen = !ui.rightOverlayOpen; else void app.set('layout', { ...app.layout, rightCollapsed: !app.layout.rightCollapsed }); }}>
+  <button type="button" class="tb icon" data-testid="layout-right-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.rightCollapsed} title={t('layout.toggleRight')} aria-label={t('layout.toggleRight')} onclick={() => void app.set('layout', { ...app.layout, rightCollapsed: !app.layout.rightCollapsed })}>
     <Icon name="panel-right" />
   </button>
 </header>

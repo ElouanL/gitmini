@@ -47,9 +47,6 @@ export class UiStore {
   /** Tips requested (e.g. `commit-graph` if > 50,000 commits without commit-graph) and hidden tricks for the session. */
   hints = $state.raw<readonly HintId[]>([]);
   dismissedHints = $state.raw<readonly HintId[]>([]);
-  /** Close window (< 1200 px): the right panel becomes a pane superimposed on the graph. */
-  narrow = $state(false);
-  rightOverlayOpen = $state(false);
   /** Incremented meter to request the focus of an area (`Mod+1/2/3`) from a component that observes it. */
   focusRequest = $state.raw<{ zone: 'sidebar' | 'graph' | 'right'; nonce: number } | null>(null);
   #nonce = 0;
@@ -128,7 +125,6 @@ export class UiStore {
     this.paletteOpen = false;
     this.hints = [];
     this.dismissedHints = [];
-    this.rightOverlayOpen = false;
   }
 }
 
