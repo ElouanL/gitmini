@@ -118,10 +118,10 @@
   // ── Actions
   const selectOid = (oid: string) => void graph.reveal(oid);
 
-  /** A tab for that worktree: opens it, or brings its tab forward. A missing folder has nothing to open. */
+  /** That worktree in place of the tab on screen (or its own tab, brought forward, when it has one). A missing folder has nothing to open. */
   function openWorktree(w: WorktreeInfo): void {
     if (w.isCurrent || w.missing) return;
-    void tabs.open(w.path);
+    void tabs.openHere(w.path);
   }
 
   function onWorktreeKey(e: KeyboardEvent, w: WorktreeInfo): void {
@@ -427,7 +427,7 @@
                 data-main={w.isMain ? 'true' : 'false'}
                 aria-disabled={w.isCurrent || w.missing ? 'true' : undefined}
                 title={w.missing ? `${w.path}\n${t('sidebar.worktree.missingTitle')}` : w.isCurrent ? w.path : `${w.path}\n${t('sidebar.worktree.openHint', { name: w.name })}`}
-                onclick={() => openWorktree(w)}
+                ondblclick={() => openWorktree(w)}
                 onkeydown={(e) => onWorktreeKey(e, w)}
                 use:contextMenu={() => ({ menu: 'worktree', worktree: w })}
               >

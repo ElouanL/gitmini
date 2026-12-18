@@ -7,6 +7,8 @@ import { whenIdle } from '$lib/activity';
 import Sidebar from '$lib/components/sidebar/Sidebar.svelte';
 import { ICONS } from '$lib/components/ui/icons';
 import { refs } from '$lib/stores/refs.svelte';
+import { repo } from '$lib/stores/repo.svelte';
+import { activeSession } from '$lib/stores/session.svelte';
 import { ui } from '$lib/stores/ui.svelte';
 import { unwireEvents, wireEvents } from '$lib/stores/wiring';
 import { makeMainWorktree, makeRepoInfo, makeWorktree, oid } from '$lib/test/fixtures';
@@ -132,20 +134,54 @@ describe('section', () => {
 });
 
 describe('opening', () => {
-  it('a click opens the worktree in a tab; the current and a missing one do nothing', async () => {
+  const opens = (a: Record<string, unknown>) => makeRepoInfo({ id: 2, workdir: String(a.path), gitDir: `${String(a.path)}/.git`, name: 'gitmini-demo-login' });
+  const folders = () => repo.tabs.map((tab) => tab.info?.workdir);
+
+  it('a click does nothing; a double-click opens the worktree in place of the tab on screen; the current and a missing one do nothing', async () => {
     const fake = await openTestRepo({
       worktree_list: () => [makeMainWorktree(), login, makeWorktree({ path: '/w/gone', name: 'gone', missing: true })],
-      repo_open: (a) => makeRepoInfo({ id: 2, workdir: String(a.path), gitDir: `${String(a.path)}/.git`, name: 'gitmini-demo-login' }),
+      repo_open: opens,
+      repo_close: () => null,
     });
     render(Sidebar);
     const [main, other, gone] = items();
-    await userEvent.click(main!);
-    await userEvent.click(gone!);
-    await whenIdle();
-    expect(fake.callsOf('repo_open')).toHaveLength(0);
+    await userEvent.dblClick(main!);
+    await userEvent.dblClick(gone!);
     await userEvent.click(other!);
     await whenIdle();
+    expect(fake.callsOf('repo_open')).toHaveLength(0);
+    expect(repo.tabs).toHaveLength(1);
+    await userEvent.dblClick(other!);
+    await waitFor(() => expect(folders()).toEqual([login.path]));
     expect(fake.callsOf('repo_open').map((c) => c.args)).toEqual([{ path: login.path }]);
+    expect(fake.callsOf('repo_close').map((c) => c.args)).toEqual([{ repoId: 1 }]);
+    expect(activeSession.current).toBe(repo.tabs[0]);
+  });
+
+  it('Enter does what a double-click does', async () => {
+    await openTestRepo({ worktree_list: () => [makeMainWorktree(), login], repo_open: opens, repo_close: () => null });
+    render(Sidebar);
+    items()[1]!.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(folders()).toEqual([login.path]));
+  });
+
+  it('tells in its tooltip that a double-click opens it here', async () => {
+    await openTestRepo({ worktree_list: () => [makeMainWorktree(), login] });
+    render(Sidebar);
+    expect(items()[1]).toHaveAttribute('title', `${login.path}\nDouble-click to open gitmini-demo-login here`);
+  });
+
+  it('a worktree that already has its tab is brought forward instead, and no tab closes', async () => {
+    const fake = await openTestRepo({ worktree_list: () => [makeMainWorktree(), login], repo_open: opens, repo_close: () => null });
+    await repo.open(login.path);
+    repo.activate(repo.tabs[0]!);
+    render(Sidebar);
+    await userEvent.dblClick(items()[1]!);
+    await whenIdle();
+    expect(repo.tabs).toHaveLength(2);
+    expect(activeSession.current.info?.workdir).toBe(login.path);
+    expect(fake.callsOf('repo_close')).toHaveLength(0);
   });
 });
 
@@ -170,16 +206,18 @@ describe('branches checked out elsewhere', () => {
     expect(screen.queryAllByTestId('sidebar-branch-worktree')).toHaveLength(0);
   });
 
-  it('a double-click goes to that worktree instead of a checkout git would refuse', async () => {
+  it('a double-click goes to that worktree, in place of the tab on screen, instead of a checkout git would refuse', async () => {
     const fake = await openTestRepo({
       worktree_list: () => [makeMainWorktree(), login],
       repo_open: (a) => makeRepoInfo({ id: 2, workdir: String(a.path), gitDir: `${String(a.path)}/.git`, name: 'gitmini-demo-login' }),
+      repo_close: () => null,
     });
     render(Sidebar);
     const row = screen.getAllByTestId('sidebar-branch-item').find((e) => e.dataset.ref === 'refs/heads/feature/login')!;
     await userEvent.dblClick(row);
     await whenIdle();
     expect(fake.callsOf('repo_open').map((c) => c.args)).toEqual([{ path: login.path }]);
+    await waitFor(() => expect(repo.tabs.map((tab) => tab.info?.workdir)).toEqual([login.path])); // in place of the tab on screen, like the worktree row
     expect(fake.callsOf('branch_checkout')).toHaveLength(0);
   });
 });

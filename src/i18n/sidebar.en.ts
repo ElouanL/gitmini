@@ -26,5 +26,5 @@ export default {
   'sidebar.worktree.changes.one': '{n} change',
   'sidebar.worktree.changes.other': '{n} changes',
   'sidebar.worktree.checkedOutIn': 'Checked out in {name}: {path}',
-  'sidebar.worktree.openHint': 'Open {name} in a tab',
+  'sidebar.worktree.openHint': 'Double-click to open {name} here',
 };

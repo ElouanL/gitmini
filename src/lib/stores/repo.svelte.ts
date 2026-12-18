@@ -110,6 +110,25 @@ class RepoStore extends RepoView {
   }
 
   /** `git init` in a plain folder, then adopts it as a new tab. */
+  /**
+   * Opens a folder in the place of the tab on screen: the new tab takes that tab's spot in the strip and the old one
+   * closes, as its cross would (what is on disk stays, the screen state goes). Nothing is replaced when the folder already
+   * has a tab (it is brought forward), when the tab on screen is busy, or when the user went elsewhere while it opened:
+   * it then opens like `open` does, next to the others.
+   */
+  async openHere(path: string): Promise<boolean> {
+    const previous = activeSession.current;
+    if (this.tabs.some((tab) => tab.info?.workdir === path) || !this.tabs.includes(previous) || opFor(previous).busy) return this.open(path);
+    if (!(await this.open(path))) return false;
+    const added = this.tabs.find((tab) => tab.info?.workdir === path);
+    if (!added || added === previous || activeSession.current !== added || !this.tabs.includes(previous)) return true;
+    const others = this.tabs.filter((tab) => tab !== added);
+    const at = others.indexOf(previous);
+    this.tabs = [...others.slice(0, at), added, ...others.slice(at)];
+    await this.close(previous);
+    return true;
+  }
+
   async init(path: string): Promise<boolean> {
     if (this.opening) return false;
     this.opening = true;

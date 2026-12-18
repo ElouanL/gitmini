@@ -133,6 +133,42 @@ describe('repository tabs', () => {
     expect(activeSession.current).toBe(a.session);
   });
 
+  it('openHere takes the place of the tab on screen in the strip and closes that tab', async () => {
+    const a = await open('/a');
+    const b = await open('/b');
+    const c = await open('/c');
+    repo.activate(b.session);
+    expect(await repo.openHere('/d')).toBe(true);
+    await whenIdle();
+    expect(repo.tabs.map((tab) => tab.info?.workdir)).toEqual(['/a', '/d', '/c']);
+    expect(repo.tabs).toEqual(expect.arrayContaining([a.session, c.session]));
+    expect(repo.tabs).not.toContain(b.session);
+    expect(activeSession.current).toBe(repo.tabs[1]);
+    expect(fake.callsOf('repo_close').map((call) => call.args.repoId)).toEqual([2]);
+  });
+
+  it('openHere brings a folder that already has a tab forward and closes nothing', async () => {
+    const a = await open('/a');
+    const b = await open('/b');
+    repo.activate(a.session);
+    expect(await repo.openHere('/b')).toBe(true);
+    expect(activeSession.current).toBe(b.session);
+    expect(repo.tabs).toHaveLength(2);
+    expect(fake.callsOf('repo_close')).toHaveLength(0);
+  });
+
+  it('openHere does not close a tab that is busy: the folder opens next to it', async () => {
+    const a = await open('/a');
+    const pending = deferred<void>();
+    const result = a.runWrite('Fetch A', () => pending.promise, { long: true, command: 'remote_fetch' });
+    expect(await repo.openHere('/b')).toBe(true);
+    await whenIdle();
+    expect(repo.tabs.map((tab) => tab.info?.workdir)).toEqual(['/a', '/b']);
+    expect(fake.callsOf('repo_close')).toHaveLength(0);
+    pending.resolve();
+    expect((await result).ok).toBe(true);
+  });
+
   it('keeps operations and progress on their originating tab while allowing work elsewhere', async () => {
     const a = await open('/a');
     const pending = deferred<void>();

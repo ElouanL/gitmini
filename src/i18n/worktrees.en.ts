@@ -6,7 +6,7 @@ export default {
 
   // - - - Menu entries
   'worktrees.menu.add': 'Check out in new worktree...',
-  'worktrees.menu.open': 'Open',
+  'worktrees.menu.open': 'Open in a new tab',
   'worktrees.menu.copyPath': 'Copy path',
   'worktrees.menu.remove': 'Remove worktree...',
   'worktrees.menu.prune': 'Clean up stale worktrees...',
