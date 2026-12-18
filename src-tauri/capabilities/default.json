@@ -32,6 +32,7 @@
     "allow-stash-list",
     "allow-stash-show",
     "allow-remote-list",
+    "allow-worktree-list",
     "allow-undo-peek",
     "allow-stage-paths",
     "allow-stage-all",

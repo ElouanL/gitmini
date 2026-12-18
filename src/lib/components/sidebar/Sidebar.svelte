@@ -11,13 +11,16 @@
   import { isTextInput } from '$lib/actions/shortcuts';
   import { openDialog } from '$lib/dialogs/registry';
   import { formatRelative } from '$lib/format';
-  import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo } from '$lib/ipc/types';
+  import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo, WorktreeInfo } from '$lib/ipc/types';
+  import { repo as tabs } from '$lib/stores/repo.svelte';
+  import { worktreeLabel } from '$lib/stores/worktree-tabs';
+  import { statusFor } from '$lib/stores/status.svelte';
 
   import { t, tp } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
   import { buildRows, filterItems, filterTerms, folderKey, sectionKey, treePositions, type FolderRow, type TreePosition } from './ref-tree';
 
-  type SectionKey = 'local' | 'remote' | 'tags' | 'stashes';
+  type SectionKey = 'local' | 'worktrees' | 'remote' | 'tags' | 'stashes';
 
   const snapshot = $derived(refs.snapshot);
   // The order is backend (first current, tags by decreasing version, 06): the front does not re-trie anything.
@@ -25,6 +28,8 @@
   const remoteBranches = $derived(snapshot?.remote ?? []);
   const tags = $derived(snapshot?.tags ?? []);
   const stashes = $derived(refs.stashes);
+  // Nothing is shown while the repository has a single worktree (the plain case).
+  const worktrees = $derived(refs.hasLinkedWorktrees ? refs.worktrees : []);
 
   /** Remotes displayed: those of `remote_list`, plus those that only have tracking branches. */
   const remoteNames = $derived.by(() => {
@@ -49,6 +54,8 @@
   const shownLocals = $derived(filterItems(locals, terms, (b) => b.name));
   const shownTags = $derived(filterItems(tags, terms, (tag) => tag.name));
   const shownStashes = $derived(filterItems(stashes, terms, stashText));
+  const worktreeText = (w: WorktreeInfo): string => `${w.name} ${w.head.branch ?? ''}`;
+  const shownWorktrees = $derived(filterItems(worktrees, terms, worktreeText));
 
   // ── Open / closed state. A section, a remote or a folder is open according to its own state; while filtering it is
   // open unless the user closed it since the last keystroke, so that every match is visible without extra clicks.
@@ -100,7 +107,7 @@
     });
   });
 
-  const matchCount = $derived(shownLocals.length + remoteGroups.reduce((n, g) => n + g.shown, 0) + shownTags.length + shownStashes.length);
+  const matchCount = $derived(shownLocals.length + shownWorktrees.length + remoteGroups.reduce((n, g) => n + g.shown, 0) + shownTags.length + shownStashes.length);
   const filterText = $derived(ui.sidebarFilter.trim());
   const filterStatus = $derived(!filtering ? '' : matchCount === 0 ? t('sidebar.filter.empty', { query: filterText }) : tp('sidebar.filter.summary', matchCount));
 
@@ -110,10 +117,47 @@
   // ── Actions
   const selectOid = (oid: string) => void graph.reveal(oid);
 
+  /** A tab for that worktree: opens it, or brings its tab forward. A missing folder has nothing to open. */
+  function openWorktree(w: WorktreeInfo): void {
+    if (w.isCurrent || w.missing) return;
+    void tabs.open(w.path);
+  }
+
+  function onWorktreeKey(e: KeyboardEvent, w: WorktreeInfo): void {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openWorktree(w);
+    }
+  }
+
+  // Git keeps a branch in one worktree only: checking out one that is out elsewhere goes to that worktree instead.
   function checkoutLocal(b: BranchInfo): void {
-    if (b.isHead || writeBlocked) return;
+    if (b.isHead) return;
+    const elsewhere = refs.worktreeOfBranch(b.name);
+    // A worktree whose folder is gone has nothing to open: git's own refusal (it names the folder) is the answer.
+    if (elsewhere && !elsewhere.missing) return openWorktree(elsewhere);
+    if (writeBlocked) return;
     void checkoutTarget({ kind: "local", name: b.name });
   }
+
+  const OP_LABEL: Record<NonNullable<WorktreeInfo['op']>, string> = {
+    rebase: 'sidebar.worktree.op.rebase', merge: 'sidebar.worktree.op.merge', 'cherry-pick': 'sidebar.worktree.op.cherry-pick',
+    revert: 'sidebar.worktree.op.revert', am: 'sidebar.worktree.op.am',
+  };
+
+  /** Changed files of a worktree, known only when it is open in a tab (its status is already kept up to date). */
+  function changeCount(w: WorktreeInfo): number | null {
+    if (w.isCurrent) return null;
+    const tab = tabs.tabs.find((owner) => owner.info?.workdir === w.path);
+    if (!tab) return null;
+    const n = statusFor(tab).files.length;
+    return n > 0 ? n : null;
+  }
+
+  const lockText = (w: WorktreeInfo): string => (w.locked ? t('sidebar.worktree.lockedReason', { reason: w.locked }) : t('sidebar.worktree.lockedTitle'));
+
+  const branchLabel = (w: WorktreeInfo): string =>
+    w.head.branch ?? (w.head.detached && w.head.oid ? t('sidebar.worktree.detached', { oid: w.head.oid.slice(0, 7) }) : '');
 
   function checkoutRemote(b: RemoteBranchInfo): void {
     if (writeBlocked) return;
@@ -313,6 +357,7 @@
             {:else}
               {@const b = row.item}
               {@const pos = localPos[i]!}
+              {@const elsewhere = refs.worktreeOfBranch(b.name)}
               <li role="none">
                 <!-- svelte-ignore a11y_role_has_required_aria_props -->
                 <button
@@ -340,12 +385,59 @@
                   {#if b.upstream}
                     <span class="badge" class:gone={b.upstream.gone} title={b.upstream.gone ? t('sidebar.goneTitle') : (b.upstream.ref)}>{upstreamText(b)}</span>
                   {/if}
+                  {#if elsewhere}
+                    <span class="badge wt" data-testid="sidebar-branch-worktree" role="img" aria-label={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })} title={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })}>
+                      <Icon name="folder" size={12} />
+                    </span>
+                  {/if}
                   {#if b.isHead}<span class="dot" role="img" aria-label={t('sidebar.current')}></span>{/if}
                 </button>
               </li>
             {/if}
           {:else}
             <li class="empty">{t('sidebar.empty.local')}</li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  <!-- WORKTREES: only once there is a second one -->
+  {#if worktrees.length > 0 && (!filtering || shownWorktrees.length > 0)}
+    <section data-testid="sidebar-worktrees-section" class="section">
+      <div class="section-head">
+        {@render header('worktrees', t('sidebar.worktrees'), countText(shownWorktrees.length, worktrees.length))}
+      </div>
+      {#if sectionOpen('worktrees')}
+        <ul aria-label={t('sidebar.worktrees')}>
+          {#each shownWorktrees as w, i (`${i}:${w.path}`)}
+            {@const changes = changeCount(w)}
+            <li>
+              <button
+                type="button"
+                class="item"
+                class:current={w.isCurrent}
+                class:missing={w.missing}
+                data-roving
+                data-testid="sidebar-worktree-item"
+                data-path={w.path}
+                data-current={w.isCurrent ? 'true' : 'false'}
+                data-main={w.isMain ? 'true' : 'false'}
+                aria-disabled={w.isCurrent || w.missing ? 'true' : undefined}
+                title={w.missing ? `${w.path}\n${t('sidebar.worktree.missingTitle')}` : w.isCurrent ? w.path : `${w.path}\n${t('sidebar.worktree.openHint', { name: w.name })}`}
+                onclick={() => openWorktree(w)}
+                onkeydown={(e) => onWorktreeKey(e, w)}
+              >
+                <Icon name="folder" size={14} />
+                <span class="name truncate">{worktreeLabel(w, worktrees)}</span>
+                {#if branchLabel(w)}<span class="badge branch" class:detached={w.head.detached}>{branchLabel(w)}</span>{/if}
+                {#if w.op}<span class="badge busy">{t(OP_LABEL[w.op])}</span>{/if}
+                {#if changes !== null}<span class="badge">{tp('sidebar.worktree.changes', changes)}</span>{/if}
+                {#if w.locked !== null}<span class="badge state" role="img" aria-label={lockText(w)} title={lockText(w)}><Icon name="lock" size={12} /></span>{/if}
+                {#if w.missing}<span class="badge state gone" role="img" aria-label={t('sidebar.worktree.missing')} title={t('sidebar.worktree.missingTitle')}><Icon name="alert" size={12} /></span>{/if}
+                {#if w.isCurrent}<span class="dot" role="img" aria-label={t('sidebar.worktree.current')}></span>{/if}
+              </button>
+            </li>
           {/each}
         </ul>
       {/if}
@@ -655,6 +747,33 @@
   .badge.gone {
     color: var(--warn);
     font-family: inherit;
+  }
+  .badge.busy {
+    color: var(--accent);
+    font-family: inherit;
+  }
+  .badge.wt, .badge.state {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 2px;
+  }
+  /* The folder name takes what is left; the branch shrinks first, ahead of the state marks. */
+  .badge.branch {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 50%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .badge.branch.detached {
+    font-style: italic;
+  }
+  .item.missing {
+    color: var(--fg-muted);
+  }
+  .item[aria-disabled='true']:not(.current) {
+    cursor: default;
   }
   .dot {
     flex: none;

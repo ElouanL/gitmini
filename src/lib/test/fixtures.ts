@@ -1,7 +1,7 @@
 // Data plausible for unit tests and transport dummy `?mock=1`. No backend dependency.
 import type {
   AppInfo, BranchInfo, GraphRow, LogPage, RecentRepo, RefsSnapshot, RemoteInfo, RepoInfo, RepoOpState, StashEntry,
-  StatusSnapshot, UndoStatus,
+  StatusSnapshot, UndoStatus, WorktreeInfo,
 } from '../ipc/types';
 
 /** 40 hex deterministic target: `oid(1)` = `0000…0001`. */
@@ -21,6 +21,23 @@ export function makeRepoInfo(over: Partial<RepoInfo> = {}): RepoInfo {
     name: 'gitmini-demo', head: { branch: 'main', oid: oid(60), detached: false, unborn: false }, opState: null,
     identity: { name: 'Demo', email: 'demo@example.org', scope: "global" }, hasCommitGraph: true, isShallow: false, lfs: false, ...over,
   };
+}
+
+/** A linked worktree of `makeRepoInfo()` (`/Users/demo/dev/gitmini-demo`) with `feature/login` checked out. */
+export function makeWorktree(over: Partial<WorktreeInfo> = {}): WorktreeInfo {
+  return {
+    path: '/Users/demo/dev/gitmini-demo-login', name: 'gitmini-demo-login', isMain: false, isCurrent: false,
+    head: { branch: 'feature/login', oid: oid(55), detached: false, unborn: false },
+    locked: null, missing: false, op: null, ...over,
+  };
+}
+
+/** The main worktree (the one `makeRepoInfo()` opens), alone: the plain case. */
+export function makeMainWorktree(over: Partial<WorktreeInfo> = {}): WorktreeInfo {
+  return makeWorktree({
+    path: '/Users/demo/dev/gitmini-demo', name: 'gitmini-demo', isMain: true, isCurrent: true,
+    head: { branch: 'main', oid: oid(60), detached: false, unborn: false }, ...over,
+  });
 }
 
 export function makeBranch(name: string, n: number, over: Partial<BranchInfo> = {}): BranchInfo {

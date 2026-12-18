@@ -17,6 +17,7 @@ import { statusFor } from './status.svelte';
 import { uiFor } from './ui.svelte';
 import { undoFor } from './undo.svelte';
 import { toast } from './toast.svelte';
+import { insertionIndex } from './worktree-tabs';
 
 export interface OpenError {
   code: ErrorCode;
@@ -149,7 +150,9 @@ class RepoStore extends RepoView {
     const owner = new Session();
     const gen = owner.begin(info.id);
     owner.info = info;
-    this.tabs = [...this.tabs, owner];
+    // Next to the other worktrees of the same repository, when there are any.
+    const at = insertionIndex(this.tabs.map((tab) => tab.info), info);
+    this.tabs = [...this.tabs.slice(0, at), owner, ...this.tabs.slice(at)];
     opFor(owner).setState(info.opState);
     graphFor(owner).onIndexComplete(() => {
       if (!owner.isCurrent(gen)) return;
@@ -162,6 +165,7 @@ class RepoStore extends RepoView {
     void refsFor(owner).reloadRefs();
     void refsFor(owner).reloadRemotes();
     void refsFor(owner).reloadStashes();
+    void refsFor(owner).reloadWorktrees();
     void statusFor(owner).refresh().then(() => {
       if (owner.isCurrent(gen) && graph.selection.kind === 'none' && statusFor(owner).files.length > 0) graph.selectWip();
     });

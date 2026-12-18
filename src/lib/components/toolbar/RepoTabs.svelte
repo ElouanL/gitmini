@@ -2,6 +2,8 @@
   import { tick } from 'svelte';
   import { runAction } from '$lib/actions/registry';
   import { repo } from '$lib/stores/repo.svelte';
+  import { refsFor } from '$lib/stores/refs.svelte';
+  import { headLabel, sameRepository } from '$lib/stores/worktree-tabs';
   import { opFor } from '$lib/stores/op.svelte';
   import { activeSession, type Session } from '$lib/stores/session.svelte';
   import { t } from '$i18n/index';
@@ -13,6 +15,11 @@
   let menuOpen = $state(false);
   let menuPosition = $state({ left: 8, top: 36 });
   const active = $derived(activeSession.current);
+  // Worktrees of one repository each have a tab: those say which branch they are on, since the folder alone tells little.
+  const worktreeBranch = (owner: Session): string | null =>
+    repo.tabs.some((other) => sameRepository(owner.info, other.info))
+      ? headLabel(refsFor(owner).head ?? owner.info?.head, (oid) => t('sidebar.worktree.detached', { oid }))
+      : null;
   const items = $derived.by<MenuListItem[]>(() => [
     ...repo.recents.map((recent) => ({
       key: recent.path, label: recent.name, hint: recent.path, testid: 'repo-tabs-recent-item',
@@ -81,6 +88,7 @@
   <div class="tabs" role="tablist" tabindex="-1" aria-label={t('tabs.label')} onkeydown={onkey}>
     {#each repo.tabs as owner (owner)}
       {@const operation = opFor(owner).inflight}
+      {@const branch = worktreeBranch(owner)}
       <div class="tab" class:active={owner === active} role="presentation">
         <button type="button" role="tab" class="select" id={`repo-tab-${owner.repoId}`}
           data-testid="repo-tab" data-repo-id={owner.repoId} data-path={owner.info?.workdir}
@@ -88,6 +96,7 @@
           title={owner.info?.workdir} onclick={() => void select(owner)}>
           <Icon name="branch" size={13} />
           <span class="name">{owner.info?.name}</span>
+          {#if branch}<span class="wt-branch" data-testid="repo-tab-branch" title={branch}>{branch}</span>{/if}
           {#if operation}
             <span class="activity" data-testid="repo-tab-progress" title={operation.progressLabel ?? operation.label}>
               {operation.percent !== null ? `${Math.round(operation.percent)} %` : '…'}
@@ -127,6 +136,7 @@
   .close { width: 26px; height: 26px; margin-right: 5px; border-radius: 4px; }
   .close:hover, .add-button:hover { background: var(--row-selected); color: var(--fg); }
   .close:disabled { opacity: .35; cursor: default; }
+  .wt-branch { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--fg-muted); }
   .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
   .add { position: relative; flex: none; }

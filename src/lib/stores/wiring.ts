@@ -1,6 +1,7 @@
 // Connect backend events to stores (03 "Refreshment"). Any refresh is targeted:
 //
-//   Kind refs/head → refs_list, then visible page of the graph (roundOid, retained selection); remote_list if refs
+//   Kind refs/head → refs_list, then visible page of the graph (roundOid, retained selection); remote_list if refs;
+//   worktree_list (what is checked out where)
 //   kind index/worktree → status_get
 //   Kind stash → stash_list, then visible page of the graph
 //   all → undo_peek (falls 50 ms)
@@ -34,6 +35,8 @@ export function handleRepoChanged(ev: RepoChanged): void {
     const reloads: Promise<void>[] = [];
     if (refsChanged) reloads.push(refs.reloadRefs());
     if (kinds.has('refs')) void refs.reloadRemotes();
+    // Another worktree appearing, going, being locked or moving onto a branch is reported as `refs`.
+    if (refsChanged) void refs.reloadWorktrees();
     if (stashChanged) reloads.push(refs.reloadStashes());
     void Promise.all(reloads).then(() => {
       if (owner.isCurrent(gen)) void graph.refreshVisible();

@@ -1,6 +1,6 @@
 // Transport in memory to see the IU without backend: `pnpm dev` then http://localhost:1420/?mock=1 (development SEULEMENT:
 // never included in the production build, `bootstrap.ts` is just behind `import.meta.env.DEV`).
-// Scenarios: `?mock=1&scenario=`  `default` - I'm sorry. `conflict` - I'm sorry. `detached` - I'm sorry. `empty` - I'm sorry. `gitold` - I'm sorry. `gitmissing` - I'm sorry. `slow` - I'm sorry. `degraded` - I'm sorry. `recovered` .
+// Scenarios: `?mock=1&scenario=`  `default` - I'm sorry. `conflict` - I'm sorry. `detached` - I'm sorry. `empty` - I'm sorry. `gitold` - I'm sorry. `gitmissing` - I'm sorry. `slow` - I'm sorry. `degraded` - I'm sorry. `recovered` . `worktrees` - several worktrees, in every state.
 //   `folders`: many prefixed branches and tags, to try the sidebar folders and filter.
 //   `conflict` also lists two conflicted files with their conflict diff (markers, ours, theirs; see ./conflict-sim.ts): "Take ours / theirs"
 //   and "Mark as resolved" resolve them.
@@ -22,7 +22,7 @@ import { dispatchEvent, type EventMap } from '../ipc/events';
 import type { EventName, Transport, Unlisten } from '../ipc/transport';
 import type { AppError, BranchCompare, ConflictKind, ConflictView, DiscardedFile, DiscardSource, FileStatus, LogPage, MergePreview, RefsSnapshot, RepoInfo, RepoOpState, TagInfo, TodoItem, UndoStatus } from '../ipc/types';
 import {
-  makeAppInfo, makeBranch, makeConflictState, makeLogPage, makeRecents, makeRefs, makeRemotes, makeRepoInfo, makeStashes, makeStatus, makeUndo, oid,
+  makeAppInfo, makeBranch, makeConflictState, makeLogPage, makeMainWorktree, makeRecents, makeRefs, makeRemotes, makeRepoInfo, makeStashes, makeStatus, makeUndo, makeWorktree, oid,
 } from '../test/fixtures';
 import { DEFAULT_SETTINGS, DIFF_CONTEXT_CHOICES, FETCH_AUTO_CHOICES, type DiffContextSetting, type FetchAutoSetting } from '../ipc/settings-types';
 import { autoFetch } from '../stores/auto-fetch';
@@ -255,6 +255,14 @@ export function createMockTransport(): Transport {
     },
     refs_list: () => refs,
     remote_list: () => makeRemotes(),
+    // One worktree is the plain case (the sidebar shows nothing); `?scenario=worktrees` has several, in every state.
+    worktree_list: () => scenario === 'worktrees' ? [
+      makeMainWorktree(),
+      makeWorktree(),
+      makeWorktree({ path: '/Users/demo/dev/gitmini-demo-spike', name: 'gitmini-demo-spike', head: { branch: null, oid: oid(48), detached: true, unborn: false }, locked: 'agent session' }),
+      makeWorktree({ path: '/Users/demo/dev/gitmini-demo-fix', name: 'gitmini-demo-fix', head: { branch: 'fix/typo', oid: oid(42), detached: false, unborn: false }, op: 'rebase' }),
+      makeWorktree({ path: '/Volumes/usb/gitmini-demo-old', name: 'gitmini-demo-old', head: { branch: 'topic', oid: oid(30), detached: false, unborn: false }, missing: true }),
+    ] : [makeMainWorktree()],
     // Merge dialog: how many commits each side has, then the dry run of the merge.
     branch_compare: (a): BranchCompare => {
       const m = MERGES[String(a.target)] ?? MERGED;

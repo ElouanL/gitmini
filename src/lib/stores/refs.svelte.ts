@@ -1,6 +1,6 @@
 // Store `refs`: `RefsSnapshot`, remotes and stashes (sidebar, toolbar, menus).
 import { commands } from '../ipc/commands';
-import type { BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry } from '../ipc/types';
+import type { BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry, WorktreeInfo } from '../ipc/types';
 import { reportError } from '../errors/report';
 import { createCoalescer } from './schedule';
 import { scopedStore, type Session } from './session.svelte';
@@ -21,6 +21,8 @@ export class RefsStore {
   snapshot = $state.raw<RefsSnapshot | null>(null);
   remotes = $state.raw<RemoteInfo[]>([]);
   stashes = $state.raw<StashEntry[]>([]);
+  /** The main worktree, then the linked ones; the sidebar shows them once there is more than one. */
+  worktrees = $state.raw<WorktreeInfo[]>([]);
 
   readonly #refs = createCoalescer(async () => {
     const repoId = this.owner.repoId;
@@ -61,6 +63,19 @@ export class RefsStore {
     }
   });
 
+  readonly #worktrees = createCoalescer(async () => {
+    const repoId = this.owner.repoId;
+    if (repoId === null) return;
+    const gen = this.owner.gen;
+    try {
+      const w = await commands.worktreeList({ repoId });
+      if (this.owner.isCurrent(gen)) this.worktrees = w;
+    } catch (e) {
+      if (!this.owner.isCurrent(gen)) return;
+      reportError(e, { repoId: this.owner.repoId, command: 'worktree_list', quiet: true });
+    }
+  });
+
   reloadRefs(): Promise<void> {
     return this.#refs.trigger();
   }
@@ -69,6 +84,9 @@ export class RefsStore {
   }
   reloadStashes(): Promise<void> {
     return this.#stashes.trigger();
+  }
+  reloadWorktrees(): Promise<void> {
+    return this.#worktrees.trigger();
   }
 
   /** Branch commands return the new `RefsSnapshot`: to apply as is. */
@@ -84,6 +102,7 @@ export class RefsStore {
     this.snapshot = null;
     this.remotes = [];
     this.stashes = [];
+    this.worktrees = [];
   }
 
   get head(): HeadInfo | null {
@@ -91,6 +110,14 @@ export class RefsStore {
   }
   get currentBranch(): BranchInfo | null {
     return this.snapshot?.local.find((b) => b.isHead) ?? null;
+  }
+  /** Another worktree exists: the sidebar section and the "checked out in" marks only appear then. */
+  get hasLinkedWorktrees(): boolean {
+    return this.worktrees.length > 1;
+  }
+  /** The other worktree that has local branch `name` checked out (git allows each branch in one worktree only). */
+  worktreeOfBranch(name: string): WorktreeInfo | null {
+    return this.worktrees.find((w) => !w.isCurrent && w.head.branch === name && !w.head.detached) ?? null;
   }
   get hasGithubRemote(): boolean {
     return this.remotes.some((r) => r.isGithub);

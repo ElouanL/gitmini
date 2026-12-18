@@ -637,6 +637,25 @@ export type UndoStatus = {
 	head: string | null,
 };
 
+/**  One worktree of the repository (`worktree_list`): the main one, then the linked ones. */
+export type WorktreeInfo = {
+	/**  Root of the working tree. */
+	path: string,
+	/**  Last component of `path`. */
+	name: string,
+	isMain: boolean,
+	/**  The worktree the repository was opened on. */
+	isCurrent: boolean,
+	/**  Its own HEAD (a branch being rebased there counts as its branch). */
+	head: HeadInfo,
+	/**  `git worktree lock` reason; empty when none was given, `null` when not locked. */
+	locked: string | null,
+	/**  The folder is gone (git calls it prunable). */
+	missing: boolean,
+	/**  Merge, rebase, cherry-pick... in progress there. */
+	op: OpKind | null,
+};
+
 export type WriteResult = {
 	head: HeadInfo,
 	/**

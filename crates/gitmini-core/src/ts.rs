@@ -33,6 +33,7 @@ pub fn contract_types() -> Types {
         .register::<TodoPreview>()
         .register::<TodoItem>()
         .register::<StashEntry>()
+        .register::<WorktreeInfo>()
         .register::<StashFiles>()
         .register::<RemoteInfo>()
         .register::<GithubStatus>()

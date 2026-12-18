@@ -118,6 +118,7 @@ async function mount(backend: Backend, size = { w: 1000, h: 560 }, extra: Record
     }),
     refs_list: () => makeRefs(),
     stash_list: () => makeStashes(),
+    worktree_list: () => [],
     status_get: () => makeStatus({ files: [] }),
     remote_list: () => [],
     undo_peek: () => ({ entry: null, available: false, reason: null }),

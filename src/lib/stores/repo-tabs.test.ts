@@ -51,6 +51,7 @@ beforeEach(() => {
     refs_list: () => makeRefs(),
     remote_list: () => [],
     stash_list: () => [],
+    worktree_list: () => [],
     status_get: () => makeStatus({ files: [] }),
     undo_peek: () => makeUndo(false),
   }).install();

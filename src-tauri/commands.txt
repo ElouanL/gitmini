@@ -20,6 +20,7 @@ rebase_todo_preview
 stash_list
 stash_show
 remote_list
+worktree_list
 undo_peek
 stage_paths
 stage_all

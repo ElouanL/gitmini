@@ -23,6 +23,7 @@ export const ICONS = {
   'panel-left': 'M3 5h18v14H3z M9 5v14',
   'panel-right': 'M3 5h18v14H3z M15 5v14',
   alert: 'M12 3l10 18H2z M12 10v5 M12 18h.01',
+  lock: 'M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v10H5z',
   info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 11v5 M12 8h.01',
   copy: 'M9 9h11v11H9z M5 15V4h11',
   stop: 'M7 7h10v10H7z',

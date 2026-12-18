@@ -437,6 +437,27 @@ pub struct RefsSnapshot {
     pub tags: Vec<TagInfo>,
 }
 
+/// One worktree of the repository (`worktree_list`): the main one, then the linked ones.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    /// Root of the working tree.
+    pub path: String,
+    /// Last component of `path`.
+    pub name: String,
+    pub is_main: bool,
+    /// The worktree the repository was opened on.
+    pub is_current: bool,
+    /// Its own HEAD (a branch being rebased there counts as its branch).
+    pub head: HeadInfo,
+    /// `git worktree lock` reason; empty when none was given, `null` when not locked.
+    pub locked: Option<String>,
+    /// The folder is gone (git calls it prunable).
+    pub missing: bool,
+    /// Merge, rebase, cherry-pick... in progress there.
+    pub op: Option<OpKind>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchUpstream {

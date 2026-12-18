@@ -29,7 +29,7 @@ const GRAPH: CenterView = { id: 'graph', props: {} };
 
 export class UiStore {
   constructor(readonly owner: Session) {}
-  sidebarOpen = $state({ local: true, remote: true, tags: true, stashes: true });
+  sidebarOpen = $state({ local: true, worktrees: true, remote: true, tags: true, stashes: true });
   sidebarRemotesOpen = $state<Record<string, boolean>>({});
   /** Prefix folders of the sidebar lists, by `<scope>:<path>` (`local:feature`); absent = open. */
   sidebarFoldersOpen = $state<Record<string, boolean>>({});
@@ -116,7 +116,7 @@ export class UiStore {
 
   /** Closing the repository: everything that is unique to the repository is zero (the hidden tricks also: "until the repository is closed"). */
   resetForRepo(): void {
-    this.sidebarOpen = { local: true, remote: true, tags: true, stashes: true };
+    this.sidebarOpen = { local: true, worktrees: true, remote: true, tags: true, stashes: true };
     this.sidebarRemotesOpen = {};
     this.sidebarFoldersOpen = {};
     this.sidebarFilter = '';

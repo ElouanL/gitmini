@@ -1,4 +1,4 @@
-// A wrapper typed by common IPC command (79 of ). The desktop adds updater.ts .
+// A wrapper typed by common IPC command (80 of ). The desktop adds updater.ts .
 //
 // Conventions :
 // - `commands.<camelCase>` for the `snake_case` command of the contract (`stage_paths` → `commands.stagePaths`);
@@ -12,7 +12,7 @@ import { getTransport } from './transport';
 import type {
   AppInfo, BranchCompare, CommitDetails, DiffFileReply, DiffSource, DiscardedFile, FileBlame, FileLogPage, GithubLoginPoll, GithubLoginStart,
   GithubRepo, GithubStatus, Identity, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
-  RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus,
+  RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus, WorktreeInfo,
   WriteResult,
 } from './types';
 import type { Settings } from './settings-types';
@@ -93,7 +93,7 @@ async function call<T>(command: string, args: object = {}): Promise<T> {
   }
 }
 
-// "The 79 joint orders
+// "The 80 joint orders
 export const commands = {
   // Application, repository, settings
   appInfo: () => call<AppInfo>('app_info'),
@@ -141,6 +141,8 @@ export const commands = {
   stashList: (a: { repoId: RepoId }) => call<StashEntry[]>('stash_list', a),
   stashShow: (a: { repoId: RepoId; oid: Oid }) => call<StashFiles>('stash_show', a),
   remoteList: (a: { repoId: RepoId }) => call<RemoteInfo[]>('remote_list', a),
+  /** The main worktree, then the linked ones (read from files; the current one is flagged). */
+  worktreeList: (a: { repoId: RepoId }) => call<WorktreeInfo[]>('worktree_list', a),
   undoPeek: (a: { repoId: RepoId }) => call<UndoStatus>('undo_peek', a),
   /** Files thrown away by a discard or a conflict resolution that can still be restored, newest first. */
   discardList: (a: { repoId: RepoId }) => call<DiscardedFile[]>('discard_list', a),
@@ -252,7 +254,7 @@ export const COMMAND_NAMES = {
   logPage: 'log_page', logSearch: 'log_search', commitDetails: 'commit_details', statusGet: 'status_get',
   fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list', branchCompare: 'branch_compare',
   rebaseTodoPreview: 'rebase_todo_preview', stashList: 'stash_list', stashShow: 'stash_show',
-  remoteList: 'remote_list', undoPeek: 'undo_peek', discardList: 'discard_list',
+  remoteList: 'remote_list', worktreeList: 'worktree_list', undoPeek: 'undo_peek', discardList: 'discard_list',
   stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths', discardRestore: 'discard_restore', resolvePaths: 'resolve_paths',
   stageHunk: 'stage_hunk', unstageHunk: 'unstage_hunk', discardHunk: 'discard_hunk',
   commitCreate: 'commit_create', configSetIdentity: 'config_set_identity',
