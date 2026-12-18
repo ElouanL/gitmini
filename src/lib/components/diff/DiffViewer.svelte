@@ -379,18 +379,18 @@
       </label>
     {/if}
     {#if !embedded && sourceKind !== 'stash' && historyPath !== null}
-      <button type="button" class="hbtn" data-testid="diff-history-btn" title={t('history.diff.history.title')} onclick={() => history('changes')}>
-        <Icon name="history" size={12} />{t('history.diff.history')}
+      <button type="button" class="hbtn nav" data-testid="diff-history-btn" title={t('history.diff.history.title')} aria-label={t('history.diff.history')} onclick={() => history('changes')}>
+        <Icon name="history" size={12} /><span class="lbl">{t('history.diff.history')}</span>
       </button>
       {#if diff && !diff.binary && !diff.submodule}
-        <button type="button" class="hbtn" data-testid="diff-blame-btn" title={t('history.diff.blame.title')} onclick={() => history('blame')}>
-          {t('history.diff.blame')}
+        <button type="button" class="hbtn nav" data-testid="diff-blame-btn" title={t('history.diff.blame.title')} aria-label={t('history.diff.blame')} onclick={() => history('blame')}>
+          <span class="ico"><Icon name="user" size={12} /></span><span class="lbl">{t('history.diff.blame')}</span>
         </button>
       {/if}
     {/if}
     {#if canOpenEditor}
-      <button type="button" class="hbtn" data-testid="diff-open-external-btn" onclick={editor}>
-        <RowIcon name="external" size={12} />{t('diff.openExternal')}
+      <button type="button" class="hbtn" data-testid="diff-open-external-btn" title={t('diff.openExternal')} aria-label={t('diff.openExternal')} onclick={editor}>
+        <RowIcon name="external" size={12} /><span class="lbl">{t('diff.openExternal')}</span>
       </button>
     {/if}
     {#if !embedded}
@@ -516,6 +516,7 @@
     padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
+    container-type: inline-size;
   }
   .chip {
     flex: none;
@@ -585,6 +586,41 @@
   }
   .hbtn:hover:not(:disabled) {
     background: var(--row-hover);
+  }
+  /* As the pane narrows, the buttons first lose their label (the name stays in aria-label and title), then the two that open
+     another view go: they are in the file's context menu as well. Only a very narrow pane drops the word "Context" (the select
+     keeps its title), then the source chip. */
+  /* Blame has no icon while it shows its label: the one it has is only for the icon-only buttons. */
+  .ico {
+    display: none;
+  }
+  @container (max-width: 760px) {
+    .head .ico {
+      display: inline-flex;
+    }
+    .head .hbtn {
+      width: 24px;
+      padding: 0;
+      justify-content: center;
+    }
+    .head .hbtn .lbl {
+      display: none;
+    }
+  }
+  @container (max-width: 520px) {
+    .head .nav {
+      display: none;
+    }
+  }
+  @container (max-width: 420px) {
+    .head .ctx > .muted {
+      display: none;
+    }
+  }
+  @container (max-width: 340px) {
+    .head .chip {
+      display: none;
+    }
   }
   .banner {
     flex: none;
