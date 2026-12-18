@@ -36,6 +36,7 @@ pub mod tag;
 pub mod trash;
 pub mod undo;
 pub mod updater;
+pub mod worktree;
 
 /// `AppState` gitmini-core, managed by Tauri (built in `setup`).
 pub type Core<'r> = State<'r, Arc<AppState>>;
@@ -128,7 +129,7 @@ pub(crate) async fn call<T>(
 /// tests) and the manager `invoke_handler`.
 macro_rules! registry {
     ($($module:ident => [$($cmd:ident),+ $(,)?]),+ $(,)?; desktop $desktop:ident => [$($extra:ident),+ $(,)?]) => {
-        /// Common controls at the office and the HTTP bridge (: 83).
+        /// Common controls at the office and the HTTP bridge (: 88).
         pub const COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+];
         pub const DESKTOP_COMMAND_NAMES: &[&str] = &[$(stringify!($extra)),+];
         pub const ALL_COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+, $(stringify!($extra)),+];
@@ -158,6 +159,7 @@ registry! {
     pick => [cherry_pick, revert_commit, sequencer_continue, sequencer_skip, sequencer_abort],
     remote => [remote_list, remote_fetch, remote_pull, remote_push, remote_add, remote_remove],
     github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, gitlab_open_mr, github_pr_defaults, github_create_pr, github_orgs, github_create_repo],
+    worktree => [worktree_list, worktree_changes, worktree_add, worktree_remove, worktree_prune],
     undo => [undo_peek, undo_last],
     op => [op_cancel],
     ; desktop updater => [app_update_status, app_update_check, app_update_download, app_update_install]

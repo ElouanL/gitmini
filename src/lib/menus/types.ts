@@ -1,9 +1,9 @@
 // Targets of context menus and closed identifiers .
-import type { BranchInfo, FileChange, FileStatus, RemoteBranchInfo, RemoteInfo, StashEntry, TagInfo } from '../ipc/types';
+import type { BranchInfo, FileChange, FileStatus, RemoteBranchInfo, RemoteInfo, StashEntry, TagInfo, WorktreeInfo } from '../ipc/types';
 
-export type MenuId = 'commit' | 'branch' | 'remote-branch' | 'remote' | 'tag' | 'stash' | 'wip' | 'wt-file' | 'commit-file';
+export type MenuId = 'commit' | 'branch' | 'remote-branch' | 'remote' | 'tag' | 'stash' | 'wip' | 'wt-file' | 'commit-file' | 'worktree';
 
-export const MENU_IDS: readonly MenuId[] = ['commit', 'branch', 'remote-branch', 'remote', 'tag', 'stash', 'wip', 'wt-file', 'commit-file'];
+export const MENU_IDS: readonly MenuId[] = ['commit', 'branch', 'remote-branch', 'remote', 'tag', 'stash', 'wip', 'wt-file', 'commit-file', 'worktree'];
 
 /** Closed list of `<action>` `context-menu-item-<action>` . */
 export const MENU_ITEM_IDS = [
@@ -12,6 +12,7 @@ export const MENU_ITEM_IDS = [
   'copy-message', 'copy-name', 'copy-url', 'copy-path', 'stash-apply', 'stash-pop', 'stash-drop', 'stash-branch',
   'stash-show', 'stash-save', 'stash-paths', 'open-external', 'stage-tracked', 'stage-all', 'discard-all', 'squash', 'reset', 'resolve-ours', 'resolve-theirs',
   'create-tag', 'file-history', 'file-blame', 'delete-remote', 'reword', 'create-pr',
+  'worktree-open', 'worktree-add', 'worktree-remove', 'worktree-prune',
 ] as const;
 
 export type MenuItemId = (typeof MENU_ITEM_IDS)[number];
@@ -30,6 +31,7 @@ export type MenuTarget =
   | { menu: 'remote'; remote: RemoteInfo }
   | { menu: 'tag'; tag: TagInfo }
   | { menu: 'stash'; stash: StashEntry }
+  | { menu: 'worktree'; worktree: WorktreeInfo }
   | { menu: 'wip' }
   /** `files` = selected files (contains `file`). */
   | { menu: 'wt-file'; file: FileStatus; files?: FileStatus[] }

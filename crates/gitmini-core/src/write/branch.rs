@@ -371,7 +371,7 @@ fn stash_opts(allow_failure: bool) -> RunOpts {
     }
 }
 
-async fn stash_oid(repo: &Arc<RepoHandle>) -> Option<gix::ObjectId> {
+pub(crate) async fn stash_oid(repo: &Arc<RepoHandle>) -> Option<gix::ObjectId> {
     let repo = repo.clone();
     tokio::task::spawn_blocking(move || ref_oid(&repo.thread_repo(), "refs/stash"))
         .await
@@ -551,42 +551,13 @@ pub(crate) fn local_branches(repo: &gix::Repository) -> AppResult<Vec<(String, g
 }
 
 /// Path of the worktree (main or related, other than that of the open repository) in which `branch` is extracted.
-/// Read in `HEAD` `<common_dir>` and `<common_dir>/worktrees/*`: the git formulation for this refusal a
-/// changed between its versions ("checked out at" / "used by worktree at"), gix does not depend on stderr.
+/// Read from the files of `<common_dir>` (see `read::worktrees`): the git formulation of this refusal changed between
+/// its versions ("checked out at" / "used by worktree at"), and gix does not depend on stderr.
 pub(crate) fn checked_out_elsewhere(
     repo: &gix::Repository,
     branch: &str,
 ) -> Option<std::path::PathBuf> {
-    let wanted = format!("ref: refs/heads/{branch}");
-    let here = repo
-        .git_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| repo.git_dir().to_path_buf());
-    let common = repo.common_dir().to_path_buf();
-    let uses = |git_dir: &std::path::Path| {
-        std::fs::read_to_string(git_dir.join("HEAD")).is_ok_and(|h| h.trim() == wanted)
-    };
-    let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-
-    if canon(&common) != here && uses(&common) {
-        return common.parent().map(std::path::Path::to_path_buf);
-    }
-    for entry in std::fs::read_dir(common.join("worktrees")).ok()?.flatten() {
-        let git_dir = entry.path();
-        if canon(&git_dir) == here || !uses(&git_dir) {
-            continue;
-        }
-        // `gitdir` contient `<worktree>/.git`.
-        let wt = std::fs::read_to_string(git_dir.join("gitdir"))
-            .ok()
-            .and_then(|g| {
-                std::path::Path::new(g.trim())
-                    .parent()
-                    .map(std::path::Path::to_path_buf)
-            });
-        return Some(wt.unwrap_or(git_dir));
-    }
-    None
+    crate::read::worktrees::checked_out_elsewhere(repo, branch)
 }
 
 /// Short name of the branch to which HEAD points (`None` if detached).

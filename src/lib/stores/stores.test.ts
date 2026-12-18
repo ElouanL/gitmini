@@ -33,6 +33,7 @@ function backend(): FakeTransport {
     refs_list: () => makeRefs(),
     remote_list: () => makeRemotes(),
     stash_list: () => makeStashes(),
+    worktree_list: () => [],
     status_get: () => makeStatus(),
     undo_peek: () => makeUndo(),
     settings_set: () => null,

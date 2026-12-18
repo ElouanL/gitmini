@@ -166,6 +166,8 @@ pub fn git_dir_kinds(rel: &Path) -> KindSet {
         ["index"] => kinds(&[Index]),
         ["MERGE_HEAD"] | ["CHERRY_PICK_HEAD"] | ["REVERT_HEAD"] => kinds(&[Head, Index]),
         ["rebase-merge", ..] | ["rebase-apply", ..] | ["sequencer", ..] => kinds(&[Head, Index]),
+        // `git worktree lock` / `move` on the worktree that is open: its own line in the list changes.
+        ["locked"] | ["gitdir"] => kinds(&[Refs]),
         _ => KindSet::new(),
     }
 }
@@ -180,6 +182,18 @@ pub fn common_dir_kinds(rel: &Path) -> KindSet {
         ["packed-refs"] => kinds(&[Refs]),
         ["refs", "stash"] | ["logs", "refs", "stash"] => kinds(&[Stash]),
         ["refs", _, ..] => kinds(&[Refs]),
+        // The other worktrees (`worktree_list`): one appears or goes (`worktrees/<id>`), is locked or moved, or checks
+        // another branch out (its `HEAD`; the main worktree's is `<common_dir>/HEAD`). Their index and operation
+        // files are not ours. Reported as `refs`: what the list changes is which branch is checked out where.
+        ["HEAD"] | ["worktrees"] | ["worktrees", _] => kinds(&[Refs]),
+        ["worktrees", _, "HEAD" | "locked" | "gitdir"] => kinds(&[Refs]),
+        // An operation starting or ending there (the list flags it): its marker file or folder, not what is inside.
+        [
+            "worktrees",
+            _,
+            "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply"
+            | "sequencer",
+        ] => kinds(&[Refs]),
         _ => KindSet::new(),
     }
 }
@@ -693,6 +707,7 @@ impl Worker {
                         self.on_index_changed();
                     }
                     self.on_git_path(path, &ev.kind);
+                    self.on_worktrees_path(path, &ev.kind);
                     if !echo(path, &k) {
                         found.extend(k);
                     }
@@ -768,6 +783,28 @@ impl Worker {
             Some("rebase-merge" | "rebase-apply" | "sequencer")
         ) && path.is_dir()
         {
+            let _ = self.watcher.watch(path, RecursiveMode::NonRecursive);
+        }
+    }
+
+    /// A linked worktree appeared under `<common_dir>/worktrees/` (or the folder itself did): its admin folder is
+    /// monitored as soon as it exists (Linux), then listed again once the watch is set so none slips by.
+    fn on_worktrees_path(&mut self, path: &Path, kind: &EventKind) {
+        if !self.per_dir
+            || !matches!(
+                kind,
+                EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+            )
+        {
+            return;
+        }
+        let root = self.layout.common_dir.join("worktrees");
+        if path == root && path.is_dir() {
+            let _ = self.watcher.watch(path, RecursiveMode::NonRecursive);
+            for dir in worktree_admin_dirs(path) {
+                let _ = self.watcher.watch(&dir, RecursiveMode::NonRecursive);
+            }
+        } else if path.parent() == Some(root.as_path()) && path.is_dir() {
             let _ = self.watcher.watch(path, RecursiveMode::NonRecursive);
         }
     }
@@ -972,6 +1009,17 @@ fn recursive_roots(layout: &Layout) -> Vec<PathBuf> {
     roots
 }
 
+/// `<common_dir>/worktrees/<id>` folders.
+fn worktree_admin_dirs(worktrees: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(worktrees)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 /// Sets the watches of the repository itself (immediately: a few calls, no tree path).
 /// limit goes into gradient mode; others are ignored (dossier absent: `logs/` of a new resistory).
 fn install_core(
@@ -1004,6 +1052,14 @@ fn install_core(
         RecursiveMode::NonRecursive,
     );
     watch(&layout.common_dir.join("info"), RecursiveMode::NonRecursive);
+    // Each linked worktree has a folder here whose `HEAD`, `locked` and `gitdir` the list shows.
+    let worktrees = layout.common_dir.join("worktrees");
+    if worktrees.is_dir() {
+        watch(&worktrees, RecursiveMode::NonRecursive);
+        for dir in worktree_admin_dirs(&worktrees) {
+            watch(&dir, RecursiveMode::NonRecursive);
+        }
+    }
     for dir in ["rebase-merge", "rebase-apply", "sequencer"] {
         let path = layout.git_dir.join(dir);
         if path.is_dir() {
@@ -1219,6 +1275,10 @@ mod tests {
             ("/w/.git/HEAD.lock", &[]),
             ("/w/.git/refs/heads/main.lock", &[]),
             ("/w/.git/packed-refs.lock", &[]),
+            // a repository that has linked worktrees: they come and go under `worktrees/`
+            ("/w/.git/worktrees/wt", &[Refs]),
+            ("/w/.git/worktrees/wt/HEAD", &[Refs]),
+            ("/w/.git/worktrees/wt/index", &[]),
             ("/w/.git/FETCH_HEAD", &[]),
             ("/w/.git/ORIG_HEAD", &[]),
             ("/w/.git/config", &[]),
@@ -1251,11 +1311,25 @@ mod tests {
             ("/main/.git/logs/refs/stash", &[Stash]),
             ("/main/.git/packed-refs", &[Refs]),
             ("/linked/src/lib.rs", &[Worktree]),
-            // the HEAD and the index of the main worktree are not ours
-            ("/main/.git/HEAD", &[]),
+            // the index of the main worktree is not ours; its HEAD (which branch it has out) is shown by the list
+            ("/main/.git/HEAD", &[Refs]),
             ("/main/.git/index", &[]),
             ("/main/.git/worktrees/linked/logs/HEAD", &[]),
-            ("/main/.git/worktrees/other/HEAD", &[]),
+            // the other worktrees: one appears, goes, is locked, or checks another branch out
+            ("/main/.git/worktrees", &[Refs]),
+            ("/main/.git/worktrees/other", &[Refs]),
+            ("/main/.git/worktrees/other/HEAD", &[Refs]),
+            ("/main/.git/worktrees/other/locked", &[Refs]),
+            ("/main/.git/worktrees/other/gitdir", &[Refs]),
+            ("/main/.git/worktrees/other/MERGE_HEAD", &[Refs]),
+            ("/main/.git/worktrees/other/rebase-merge", &[Refs]),
+            ("/main/.git/worktrees/other/rebase-merge/done", &[]),
+            // its own: the lock and the move of the worktree that is open
+            ("/main/.git/worktrees/linked/locked", &[Refs]),
+            ("/main/.git/worktrees/linked/gitdir", &[Refs]),
+            ("/main/.git/worktrees/other/index", &[]),
+            ("/main/.git/worktrees/other/rebase-merge/done", &[]),
+            ("/main/.git/worktrees/other/HEAD.lock", &[]),
             ("/main/.git/objects/ab/cd", &[]),
             // the `.git` file of the related worktree
             ("/linked/.git", &[]),

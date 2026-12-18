@@ -1,15 +1,15 @@
 //! Generic IPC command splitter: `invoke(state, "stage_paths", json)`.
 //!
 //! Serves at the HTTP (`gitmini-bridge`) and contract tests. `src-tauri` displays the same
-//! 83 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
+//! 88 commands via `#[tauri::command]`. The list [`COMMANDS`] is that of
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The 83 orders in the contract.
-pub const COMMANDS: [&str; 83] = [
+/// The 88 orders in the contract.
+pub const COMMANDS: [&str; 88] = [
     "app_info",
     "repo_open",
     "repo_close",
@@ -32,6 +32,8 @@ pub const COMMANDS: [&str; 83] = [
     "stash_list",
     "stash_show",
     "remote_list",
+    "worktree_list",
+    "worktree_changes",
     "undo_peek",
     "stage_paths",
     "stage_all",
@@ -51,6 +53,9 @@ pub const COMMANDS: [&str; 83] = [
     "branch_rename",
     "branch_delete",
     "branch_reset",
+    "worktree_add",
+    "worktree_remove",
+    "worktree_prune",
     "tag_create",
     "tag_delete",
     "tag_push",
@@ -138,6 +143,10 @@ pub async fn invoke(state: &AppState, command: &str, args: Value) -> AppResult<V
         "stash_list" => ser(crate::read::refs::stash_list(state, de(args)?).await?),
         "stash_show" => ser(crate::read::refs::stash_show(state, de(args)?).await?),
         "remote_list" => ser(crate::read::refs::remote_list(state, de(args)?).await?),
+        "worktree_list" => ser(crate::read::worktrees::worktree_list(state, de(args)?).await?),
+        "worktree_changes" => {
+            ser(crate::read::worktrees::worktree_changes(state, de(args)?).await?)
+        }
         "undo_peek" => ser(crate::undo::undo_peek(state, de(args)?).await?),
         "stage_paths" => ser(crate::write::index::stage_paths(state, de(args)?).await?),
         "stage_all" => ser(crate::write::index::stage_all(state, de(args)?).await?),
@@ -159,6 +168,9 @@ pub async fn invoke(state: &AppState, command: &str, args: Value) -> AppResult<V
         "branch_rename" => ser(crate::write::branch::branch_rename(state, de(args)?).await?),
         "branch_delete" => ser(crate::write::branch::branch_delete(state, de(args)?).await?),
         "branch_reset" => ser(crate::write::reset::branch_reset(state, de(args)?).await?),
+        "worktree_add" => ser(crate::write::worktree::worktree_add(state, de(args)?).await?),
+        "worktree_remove" => ser(crate::write::worktree::worktree_remove(state, de(args)?).await?),
+        "worktree_prune" => ser(crate::write::worktree::worktree_prune(state, de(args)?).await?),
         "tag_create" => ser(crate::write::tag::tag_create(state, de(args)?).await?),
         "tag_delete" => ser(crate::write::tag::tag_delete(state, de(args)?).await?),
         "tag_push" => ser(crate::write::tag::tag_push(state, de(args)?).await?),
@@ -217,10 +229,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eighty_three_unique_commands() {
+    fn eighty_eight_unique_commands() {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), 83);
+        assert_eq!(v.len(), 88);
     }
 }

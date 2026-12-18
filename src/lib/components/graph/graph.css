@@ -42,7 +42,9 @@
 .gr-row[data-filtered='true'] .gr-c-author,
 .gr-row[data-filtered='true'] .gr-c-date,
 .gr-row[data-filtered='true'] .gr-c-sha { opacity: 0.35; }
-.gr-row[data-kind='wip'] .gr-msg { font-style: italic; color: var(--fg-muted); }
+.gr-row[data-kind='wip'] .gr-msg,
+.gr-row[data-kind='worktree-wip'] .gr-msg { font-style: italic; color: var(--fg-muted); }
+.gr-row[data-kind='worktree-wip'] { cursor: pointer; }
 .gr-row[data-kind='stash'] .gr-msg { color: var(--fg-muted); }
 .gr-row[data-loaded='false'] .gr-c-msg::before,
 .gr-row[data-loaded='false'] .gr-c-author::before {

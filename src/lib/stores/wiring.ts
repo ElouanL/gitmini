@@ -1,6 +1,7 @@
 // Connect backend events to stores (03 "Refreshment"). Any refresh is targeted:
 //
-//   Kind refs/head → refs_list, then visible page of the graph (roundOid, retained selection); remote_list if refs
+//   Kind refs/head → refs_list, then visible page of the graph (roundOid, retained selection); remote_list if refs;
+//   worktree_list (what is checked out where), then worktree_changes (focus, 15 s: nothing watches the other worktrees)
 //   kind index/worktree → status_get
 //   Kind stash → stash_list, then visible page of the graph
 //   all → undo_peek (falls 50 ms)
@@ -34,6 +35,8 @@ export function handleRepoChanged(ev: RepoChanged): void {
     const reloads: Promise<void>[] = [];
     if (refsChanged) reloads.push(refs.reloadRefs());
     if (kinds.has('refs')) void refs.reloadRemotes();
+    // Another worktree appearing, going, being locked or moving onto a branch is reported as `refs`.
+    if (refsChanged) void refs.reloadWorktrees();
     if (stashChanged) reloads.push(refs.reloadStashes());
     void Promise.all(reloads).then(() => {
       if (owner.isCurrent(gen)) void graph.refreshVisible();
@@ -41,6 +44,21 @@ export function handleRepoChanged(ev: RepoChanged): void {
   }
   if (kinds.has('index') || kinds.has('worktree') || kinds.has('head') || kinds.has('refs')) void status.refresh();
   undo.peekSoon();
+}
+
+/**
+ * How often the changed-file counters of the other worktrees are reread while the window is visible: nothing watches
+ * their folders (an editor or an agent working there raises no event here), so this and the window focus are what keep
+ * the Worktrees list and the graph's WIP lines honest.
+ */
+export const WORKTREE_CHANGES_POLL_MS = 15_000;
+
+function pollWorktreeChanges(): void {
+  if (lifecycle.updating || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+  const owner = activeSession.current;
+  if (owner.missing || owner.repoId === null) return;
+  const { refs } = captureStores(owner);
+  if (refs.hasLinkedWorktrees) void refs.reloadWorktreeChanges();
 }
 
 let unsubscribe: (() => void)[] = [];
@@ -67,6 +85,14 @@ export function wireEvents(): void {
       undo.peekSoon();
     }),
   ];
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', pollWorktreeChanges);
+    const timer = setInterval(pollWorktreeChanges, WORKTREE_CHANGES_POLL_MS);
+    unsubscribe.push(() => {
+      window.removeEventListener('focus', pollWorktreeChanges);
+      clearInterval(timer);
+    });
+  }
 }
 export function unwireEvents(): void {
   for (const off of unsubscribe) off();

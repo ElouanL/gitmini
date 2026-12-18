@@ -670,6 +670,45 @@ export type UndoStatus = {
 	head: string | null,
 };
 
+/**  What `worktree_changes` says about one worktree that has no tab open: the counters of its status. */
+export type WorktreeChanges = {
+	/**  Root of the working tree, as `worktree_list` gives it. */
+	path: string,
+	/**  Files with any change (staged, unstaged, untracked or in conflict). */
+	files: number,
+	staged: number,
+	unstaged: number,
+	conflicts: number,
+	/**  More files than the status reports (`files` is then a floor). */
+	truncated: boolean,
+	/**  The first 20 paths, for a message. */
+	paths: string[],
+	/**
+	 *  Files in this worktree's Recovery list (`discard_list`). That list lives in the worktree's own git folder and
+	 *  is deleted with it.
+	 */
+	discarded: number,
+};
+
+/**  One worktree of the repository (`worktree_list`): the main one, then the linked ones. */
+export type WorktreeInfo = {
+	/**  Root of the working tree. */
+	path: string,
+	/**  Last component of `path`. */
+	name: string,
+	isMain: boolean,
+	/**  The worktree the repository was opened on. */
+	isCurrent: boolean,
+	/**  Its own HEAD (a branch being rebased there counts as its branch). */
+	head: HeadInfo,
+	/**  `git worktree lock` reason; empty when none was given, `null` when not locked. */
+	locked: string | null,
+	/**  The folder is gone (git calls it prunable). */
+	missing: boolean,
+	/**  Merge, rebase, cherry-pick... in progress there. */
+	op: OpKind | null,
+};
+
 export type WriteResult = {
 	head: HeadInfo,
 	/**

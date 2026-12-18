@@ -7,7 +7,7 @@ import { whenIdle } from '$lib/activity';
 import { setErrorSink } from '$lib/errors/report';
 import type { AppError, GraphRow, LogPage } from '$lib/ipc/types';
 import { createFakeTransport, type FakeTransport } from '$lib/test/fake-transport';
-import { makeRefs, makeRepoInfo, makeStashes, makeStatus } from '$lib/test/fixtures';
+import { makeMainWorktree, makeRefs, makeRepoInfo, makeStashes, makeStatus, makeWorktree, makeWorktreeChanges } from '$lib/test/fixtures';
 import { resetAll } from '$lib/test/reset';
 import { registerMenuItems } from '$lib/menus/registry';
 import { app } from '$lib/stores/app.svelte';
@@ -118,6 +118,7 @@ async function mount(backend: Backend, size = { w: 1000, h: 560 }, extra: Record
     }),
     refs_list: () => makeRefs(),
     stash_list: () => makeStashes(),
+    worktree_list: () => [],
     status_get: () => makeStatus({ files: [] }),
     remote_list: () => [],
     undo_peek: () => ({ entry: null, available: false, reason: null }),
@@ -979,5 +980,127 @@ describe('filtre (graph filter)', () => {
     await type('author', '   ');
     expect(graph.filter).toBeNull();
     expect(fake.callsOf('log_page')).toHaveLength(0);
+  });
+});
+
+describe("WIP lines of the other worktrees", () => {
+  const LOGIN = '/Users/demo/dev/gitmini-demo-login';
+  const wtRows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="graph-worktree-wip-row"]')].map((m) => m.closest<HTMLElement>('.gr-row')!);
+  /** A linked worktree `login` hanging from commit 3, with `files` changes (2 unstaged, 1 staged when 3). */
+  const seed = (changes: Partial<ReturnType<typeof makeWorktreeChanges>> | null = {}, extra: ReturnType<typeof makeWorktree>[] = []): void => {
+    const head = { branch: 'feature/login', oid: be.oidAt(3), detached: false, unborn: false };
+    refs.worktrees = [makeMainWorktree(), makeWorktree({ head }), ...extra];
+    refs.worktreeChanges = changes ? { [LOGIN]: makeWorktreeChanges(changes) } : {};
+  };
+
+  it("a line above the commits, named after the worktree, with its counters; a worktree without changes has none", async () => {
+    await mount(new Backend(50));
+    seed(null);
+    await settle();
+    expect(wtRows()).toHaveLength(0);
+    expect(rowAt(0).getAttribute('style')).toContain('translateY(0px)');
+    seed();
+    await settle();
+    const rows = wtRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.dataset).toMatchObject({ kind: 'worktree-wip', index: '-1', worktree: LOGIN });
+    expect(rows[0]!.textContent).toContain('// WIP in login');
+    expect(rows[0]!.textContent).toContain('✎ 2');
+    expect(rows[0]!.textContent).toContain('+ 1');
+    expect(document.querySelector('[data-testid="graph-wip-row"]')).toBeNull();
+    expect(rowAt(0).getAttribute('style')).toContain('translateY(28px)'); // pushed down by one line
+    expect(activeGraph()!.wipRows).toBe(1);
+    // it goes away with its changes, and the commits come back up
+    seed({ files: 0, staged: 0, unstaged: 0, paths: [] });
+    await settle();
+    expect(wtRows()).toHaveLength(0);
+    expect(rowAt(0).getAttribute('style')).toContain('translateY(0px)');
+  });
+
+  it("this worktree's own WIP line stays right above the commits, below the others' lines, and is the only one to be selected", async () => {
+    await mount(new Backend(50));
+    seed();
+    status.apply(makeStatus());
+    await settle();
+    expect(indexes().slice(0, 3)).toEqual([-2, -1, 0]);
+    expect(rowAt(-2).dataset.kind).toBe('worktree-wip');
+    expect(rowAt(-1).dataset.kind).toBe('wip');
+    expect(rowAt(0).getAttribute('style')).toContain('translateY(56px)');
+    await click(rowAt(-1));
+    expect(graph.selection).toEqual({ kind: 'wip' });
+    expect(selectedIdx()).toEqual([-1]);
+    // its own line goes away: the other worktree's line moves down into row −1 and nothing becomes selected
+    status.apply(makeStatus({ files: [] }));
+    await settle();
+    expect(graph.selection.kind).toBe('none');
+    expect(indexes().slice(0, 2)).toEqual([-1, 0]);
+    expect(rowAt(-1).dataset.kind).toBe('worktree-wip');
+    expect(selectedIdx()).toEqual([]);
+  });
+
+  it("a click opens that worktree and changes neither the selection nor the keyboard cursor", async () => {
+    await mount(new Backend(50));
+    seed();
+    await settle();
+    const open = vi.spyOn(repo, 'open').mockResolvedValue(true);
+    await click(rowAt(2));
+    expect(graph.selection.kind).toBe('commits');
+    const before = graph.selection;
+    await click(wtRows()[0]!);
+    expect(open).toHaveBeenCalledWith(LOGIN);
+    expect(graph.selection).toBe(before);
+    expect(activeGraph()!.cursorRow).toBe(2);
+    open.mockRestore();
+  });
+
+  it("the context menu is the worktree's own", async () => {
+    await mount(new Backend(50));
+    registerMenuItems('worktree', [{ id: 'worktree-open', label: 'Open', run: () => undefined }]);
+    seed();
+    await settle();
+    await fireEvent.contextMenu(wtRows()[0]!);
+    const t = ui.contextMenu?.target;
+    expect(t?.menu).toBe('worktree');
+    if (t?.menu === 'worktree') expect(t.worktree.path).toBe(LOGIN);
+    expect(graph.selection.kind).toBe('none');
+  });
+
+  it("the keyboard never lands on those lines: Up from the first commit stays there, Home goes to it", async () => {
+    await mount(new Backend(50));
+    seed();
+    await settle();
+    viewport().focus();
+    await click(rowAt(0));
+    await fireEvent.keyDown(viewport(), { key: 'ArrowUp' });
+    await settle();
+    expect(graph.selection).toMatchObject({ kind: 'commits', oids: [be.oidAt(0)] });
+    await click(rowAt(5));
+    await fireEvent.keyDown(viewport(), { key: 'Home' });
+    await settle();
+    expect(graph.selection).toMatchObject({ kind: 'commits', oids: [be.oidAt(0)] });
+  });
+
+  it("when a line appears above, the commits keep their place on the screen", async () => {
+    await mount(new Backend(500));
+    viewport().scrollTop = 28 * 40;
+    await fireEvent.scroll(viewport());
+    await settle();
+    const first = activeGraph()!.visibleRange().first;
+    seed();
+    await settle();
+    expect(viewport().scrollTop).toBe(28 * 41);
+    expect(activeGraph()!.visibleRange().first).toBe(first);
+    seed(null);
+    await settle();
+    expect(viewport().scrollTop).toBe(28 * 40);
+  });
+
+  it("an empty repository: the empty-state message goes under every WIP line", async () => {
+    await mount(new Backend(0));
+    refs.worktrees = [makeMainWorktree(), makeWorktree({ head: { branch: null, oid: null, detached: false, unborn: true } })];
+    refs.worktreeChanges = { [LOGIN]: makeWorktreeChanges() };
+    await settle();
+    expect(wtRows()).toHaveLength(1);
+    expect(document.querySelector<HTMLElement>('[data-testid="graph-empty-state"]')!.style.top).toBe('28px');
   });
 });
