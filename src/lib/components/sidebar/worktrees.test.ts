@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whenIdle } from '$lib/activity';
 import Sidebar from '$lib/components/sidebar/Sidebar.svelte';
+import { ICONS } from '$lib/components/ui/icons';
 import { refs } from '$lib/stores/refs.svelte';
 import { ui } from '$lib/stores/ui.svelte';
 import { unwireEvents, wireEvents } from '$lib/stores/wiring';
@@ -32,7 +33,7 @@ describe('section', () => {
     render(Sidebar);
     const [main, other] = items();
     expect(within(main!).getByText('gitmini-demo')).toBeInTheDocument();
-    expect(within(other!).getByText('login', { selector: '.name' })).toBeInTheDocument();
+    expect(within(other!).getByText('login', { selector: '.folder *' })).toBeInTheDocument();
     expect(other).toHaveAttribute('title', expect.stringContaining(login.path));
   });
 
@@ -43,10 +44,57 @@ describe('section', () => {
     const [main, other] = items();
     expect(main).toHaveAttribute('data-current', 'true');
     expect(main).toHaveAttribute('data-main', 'true');
-    expect(within(main!).getByText('main', { selector: '.branch' })).toBeInTheDocument();
+    expect(within(main!).getByText('main', { selector: '.branch-name' })).toBeInTheDocument();
     expect(other).toHaveAttribute('data-current', 'false');
     expect(other).toHaveAttribute('data-path', login.path);
     expect(within(other!).getByText('feature/login')).toBeInTheDocument();
+  });
+
+  it('puts the branch first and the folder, in grey, after it; a row without a branch shows the folder alone', async () => {
+    await openTestRepo({
+      worktree_list: () => [makeMainWorktree(), login, makeWorktree({ path: '/w/new', name: 'new', head: { branch: null, oid: null, detached: false, unborn: true } })],
+    });
+    render(Sidebar);
+    const [main, other, unborn] = items();
+    for (const [row, branch, folder] of [[main!, 'main', 'gitmini-demo'], [other!, 'feature/login', 'login']] as const) {
+      const b = row.querySelector('.branch-name')!;
+      const f = row.querySelector('.folder')!;
+      expect(b).toHaveTextContent(branch);
+      expect(f).toHaveTextContent(folder);
+      expect(b.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(f).not.toHaveClass('only');
+    }
+    expect(unborn!.querySelector('.branch-name')).toBeNull();
+    expect(unborn!.querySelector('.folder')).toHaveClass('only');
+  });
+
+  it('draws a house for the main worktree and a tree for the others', async () => {
+    await openTestRepo({ worktree_list: () => [makeMainWorktree(), login] });
+    render(Sidebar);
+    const [main, other] = items();
+    const icon = (row: HTMLElement) => row.querySelector('svg path')?.getAttribute('d');
+    expect(icon(main!)).toBe(ICONS['worktree-main']);
+    expect(icon(other!)).toBe(ICONS.worktree);
+  });
+
+  it("says how far the branch is from its upstream like the branch list does, and nothing when it is level, detached or missing", async () => {
+    await openTestRepo({
+      worktree_list: () => [
+        makeMainWorktree(),
+        login,
+        makeWorktree({ path: '/w/x', name: 'scratch', head: { branch: 'topic', oid: oid(30), detached: false, unborn: false } }),
+        makeWorktree({ path: '/w/det', name: 'det', head: { branch: null, oid: oid(0xabcdef), detached: true, unborn: false } }),
+        // its folder is gone: that mark speaks first, the word "missing" of a gone upstream would be read as the same thing
+        makeWorktree({ path: '/w/gone', name: 'gone', missing: true, head: { branch: 'topic', oid: oid(30), detached: false, unborn: false } }),
+      ],
+    });
+    render(Sidebar);
+    const [main, other, topic, det, gone] = items();
+    expect(within(main!).getByTestId('sidebar-worktree-sync')).toHaveTextContent('↑1 ↓2');
+    expect(within(other!).queryByTestId('sidebar-worktree-sync')).toBeNull(); // 0 ahead, 0 behind
+    expect(within(topic!).getByTestId('sidebar-worktree-sync')).toHaveTextContent('missing'); // its remote branch is gone
+    expect(within(det!).queryByTestId('sidebar-worktree-sync')).toBeNull();
+    expect(within(gone!).queryByTestId('sidebar-worktree-sync')).toBeNull();
   });
 
   it('says detached, locked, missing and the operation in progress', async () => {

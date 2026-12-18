@@ -413,10 +413,11 @@
         <ul aria-label={t('sidebar.worktrees')}>
           {#each shownWorktrees as w, i (`${i}:${w.path}`)}
             {@const changes = changeCount(w)}
+            {@const tip = w.head.branch ? locals.find((b) => b.name === w.head.branch) : undefined}
             <li>
               <button
                 type="button"
-                class="item"
+                class="item worktree"
                 class:current={w.isCurrent}
                 class:missing={w.missing}
                 data-roving
@@ -430,13 +431,24 @@
                 onkeydown={(e) => onWorktreeKey(e, w)}
                 use:contextMenu={() => ({ menu: 'worktree', worktree: w })}
               >
-                <Icon name="folder" size={14} />
-                <span class="name truncate">{worktreeLabel(w, worktrees)}</span>
-                {#if branchLabel(w)}<span class="badge branch" class:detached={w.head.detached}>{branchLabel(w)}</span>{/if}
+                <Icon name={w.isMain ? 'worktree-main' : 'worktree'} size={14} />
+                {#if branchLabel(w)}
+                  <Icon name="branch" size={13} />
+                  <span class="name branch-name truncate" class:detached={w.head.detached}>{branchLabel(w)}</span>
+                {/if}
+                <span class="folder" class:only={!branchLabel(w)}>
+                  <span class="folder-name">
+                    <Icon name="folder" size={13} />
+                    <span class="truncate">{worktreeLabel(w, worktrees)}</span>
+                  </span>
+                </span>
                 {#if w.op}<span class="badge busy">{t(OP_LABEL[w.op])}</span>{/if}
                 {#if changes !== null}<span class="badge">{tp('sidebar.worktree.changes', changes)}</span>{/if}
                 {#if w.locked !== null}<span class="badge state" role="img" aria-label={lockText(w)} title={lockText(w)}><Icon name="lock" size={12} /></span>{/if}
                 {#if w.missing}<span class="badge state gone" role="img" aria-label={t('sidebar.worktree.missing')} title={t('sidebar.worktree.missingTitle')}><Icon name="alert" size={12} /></span>{/if}
+                {#if !w.missing && tip?.upstream && upstreamText(tip)}
+                  <span class="badge" class:gone={tip.upstream.gone} data-testid="sidebar-worktree-sync" title={tip.upstream.gone ? t('sidebar.goneTitle') : tip.upstream.ref}>{upstreamText(tip)}</span>
+                {/if}
                 {#if w.isCurrent}<span class="dot" role="img" aria-label={t('sidebar.worktree.current')}></span>{/if}
               </button>
             </li>
@@ -767,17 +779,43 @@
     align-items: center;
     padding: 0 2px;
   }
-  /* The folder name takes what is left; the branch shrinks first, ahead of the state marks. */
-  .badge.branch {
+  /* A worktree row: the branch is what you look for, so it leads; the folder, in grey, takes what is left and shrinks
+     first, ahead of the branch and of the state marks that follow it. */
+  .item.worktree .branch-name {
     flex: 0 1 auto;
-    min-width: 0;
-    max-width: 50%;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
-  .badge.branch.detached {
+  .branch-name.detached {
     font-style: italic;
+  }
+  .folder {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    min-width: 0;
+    height: var(--row-height);
+    overflow: hidden;
+    color: var(--fg-muted);
+    font-weight: 400;
+  }
+  /* A folder cut down to "l…" says nothing, so it goes whole instead: the empty strut takes the first line, and the name,
+     which cannot shrink under `min-width`, is pushed to a second line that the clipped row never shows. */
+  .folder::before {
+    content: '';
+    flex: none;
+    width: 0;
+    height: var(--row-height);
+  }
+  .folder-name {
+    display: flex;
+    flex: 1 1 11ch;
+    align-items: center;
+    gap: 4px;
+    min-width: 11ch;
+    height: var(--row-height);
+  }
+  .folder.only {
+    color: inherit;
+    font-weight: inherit;
   }
   .item.missing {
     color: var(--fg-muted);

@@ -16,6 +16,9 @@ export const ICONS = {
   'chevron-down': 'M6 9l6 6 6-6',
   'chevron-right': 'M9 6l6 6-6 6',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  // A worktree is a tree of the repository; the main one is the house it grew from.
+  worktree: 'M12 3l-4 5h2.5L7 13h3l-4 5h12l-4-5h3l-3.5-5H16z M12 18v3',
+  'worktree-main': 'M3 11l9-8 9 8 M5 9.5V21h14V9.5 M10 21v-6h4v6',
   plus: 'M12 5v14 M5 12h14',
   x: 'M6 6l12 12 M18 6L6 18',
   check: 'M5 12l5 5 9-10',
