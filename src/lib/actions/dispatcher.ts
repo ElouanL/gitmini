@@ -34,6 +34,10 @@ export function closeTopLayer(): boolean {
     graph.searchOpen = false;
     return true;
   }
+  if (graph.filterOpen) {
+    graph.closeFilter();
+    return true;
+  }
   if (!ui.centerIsGraph) {
     ui.closeCenter();
     return true;

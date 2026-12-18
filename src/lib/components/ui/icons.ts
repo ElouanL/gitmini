@@ -6,6 +6,7 @@ export const ICONS = {
   branch: 'M6 3v12 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M18 9a9 9 0 0 1-9 9',
   stash: 'M3 8l9-5 9 5v9l-9 5-9-5z M3 8l9 5 9-5 M12 13v9',
   pop: 'M4 14h16v6H4z M12 3v8 M8.5 6.5L12 3l3.5 3.5',
+  filter: 'M3 5h18l-7 8v6l-4 2v-8z',
   search: 'M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14z M16 16l5 5',
   palette: 'M4 5h16v14H4z M7 10l3 2-3 2 M12 15h5',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21a8 8 0 0 1 16 0',

@@ -84,7 +84,8 @@ async fn sec_01_no_read_command_spawns_git() {
                 start_row: None,
                 around_oid: None,
                 limit: None,
-                max_visible_lane: None
+                max_visible_lane: None,
+                filter: None,
             }
         )
         .await
@@ -102,7 +103,8 @@ async fn sec_01_no_read_command_spawns_git() {
                 start_row: None,
                 around_oid: Some(head.clone()),
                 limit: Some(50),
-                max_visible_lane: None
+                max_visible_lane: None,
+                filter: None,
             }
         )
         .await

@@ -31,6 +31,8 @@ export interface RowDesc {
   wip: { unstaged: number; staged: number; conflicts: number } | null;
   /** Off line HEAD (opacity 0.75 if `graph.dimUnreachable`). */
   dim: boolean;
+  /** A filter is in force and this row does not match it (text much lighter; the graph fades on the canvas). */
+  filtered?: boolean;
   /** Accessible text of the line. */
   label: string;
   /** Root of a superficial repository (shallow): `⋯` under the node (`graph-shallow-marker`), in the `lane` lane. */
@@ -239,6 +241,7 @@ export function bindRow(s: Slot, d: RowDesc): void {
   setAttr(row, 'data-kind', d.kind === 'skeleton' ? 'commit' : d.kind);
   setAttr(row, 'data-loaded', d.kind === 'skeleton' ? 'false' : 'true');
   setAttr(row, 'data-dim', d.dim ? 'true' : 'false');
+  setAttr(row, 'data-filtered', d.filtered ? 'true' : 'false');
   setAttr(row, 'aria-label', d.label);
 
   // Marqueur WIP / stash.

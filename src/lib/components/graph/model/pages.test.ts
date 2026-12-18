@@ -120,3 +120,20 @@ describe('PageView', () => {
     expect(v.rowOf('ffff')).toBe(-1);
   });
 });
+
+describe('PageView.isUnmatched (graph filter)', () => {
+  const withMatched = (matched: number[] | null) => ({ ...page(10, 3), matched });
+  it('is false everywhere when the page was asked without a filter', () => {
+    const v = new PageView([page(10, 3)]);
+    expect([10, 11, 12].map((r) => v.isUnmatched(r))).toEqual([false, false, false]);
+  });
+  it('is true for the rows of a filtered page that it does not report, by rank in the whole graph', () => {
+    const v = new PageView([withMatched([11])]);
+    expect([10, 11, 12].map((r) => v.isUnmatched(r))).toEqual([true, false, true]);
+  });
+  it('an empty report matches nothing; a row that is not loaded is not unmatched', () => {
+    const v = new PageView([withMatched([])]);
+    expect([10, 11, 12].map((r) => v.isUnmatched(r))).toEqual([true, true, true]);
+    expect(v.isUnmatched(500)).toBe(false);
+  });
+});

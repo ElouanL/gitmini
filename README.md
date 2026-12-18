@@ -43,7 +43,7 @@
 
 **History**
 
-- Commit graph, history search and diffs.
+- Commit graph, history search and diffs. Filter the history by author, committer, message, sha, branch or tag, date and merges: the commits that do not match are dimmed, not hidden.
 - File history and blame: the commits that changed a file (across renames) with what each one changed, and every line of the file annotated with the commit behind it; open them from a diff, a file's context menu or the palette.
 
 **Changes**

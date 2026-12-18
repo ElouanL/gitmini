@@ -156,6 +156,14 @@ describe("row pool", () => {
     expect(s.el.dataset.selected).toBe('false');
   });
 
+  it("filtered: data-filtered on the rows a filter does not match, off by default", () => {
+    const { pool } = setup();
+    bindRow(pool.slots[0]!, desc());
+    expect(pool.slots[0]!.el.dataset.filtered).toBe('false');
+    bindRow(pool.slots[0]!, desc({ filtered: true }));
+    expect(pool.slots[0]!.el.dataset.filtered).toBe('true');
+  });
+
   it("dim: data-dim for the opacity of commits off-line HEAD", () => {
     const { pool } = setup();
     bindRow(pool.slots[0]!, desc({ dim: true }));

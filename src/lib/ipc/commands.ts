@@ -11,7 +11,7 @@ import { lifecycle } from '../lifecycle.svelte';
 import { getTransport } from './transport';
 import type {
   AppInfo, BranchCompare, CommitDetails, DiffFileReply, DiffSource, DiscardedFile, FileBlame, FileLogPage, GithubLoginPoll, GithubLoginStart,
-  GithubRepo, GithubStatus, Identity, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
+  GithubRepo, GithubStatus, Identity, LogFilter, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
   RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus,
   WriteResult,
 } from './types';
@@ -110,7 +110,7 @@ export const commands = {
   openExternal: (a: { repoId?: RepoId; target: OpenTarget }) => call<null>('open_external', a),
 
   // Reading [R]
-  logPage: (a: { repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number }) =>
+  logPage: (a: { repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number; filter?: LogFilter }) =>
     call<LogPage>('log_page', a),
   logSearch: (a: { repoId: RepoId; query: string; fields?: SearchField[]; limit?: number }) =>
     call<LogSearchResult>('log_search', a),

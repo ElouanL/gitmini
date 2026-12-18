@@ -890,3 +890,94 @@ describe("repository empty with files and keyboard resynchronization", () => {
     expect(activeGraph()!.anchorRow).toBeNull();
   });
 });
+
+describe('filtre (graph filter)', () => {
+  /** The backend the way the real one answers a filter: the page as it is, plus the ranks of the rows that match (here: by subject). */
+  const filtering = (extra: Record<string, (a: Record<string, unknown>) => unknown> = {}): Record<string, (a: Record<string, unknown>) => unknown> => ({
+    log_page: (a) => {
+      const page = be.logPage(a);
+      const f = a.filter as { message?: string } | undefined;
+      if (!f) return page;
+      return { ...page, matched: page.rows.flatMap((r, i) => (r.summary.includes(f.message ?? '') ? [page.start + i] : [])) };
+    },
+    ...extra,
+  });
+  const field = (id: string): HTMLInputElement => document.querySelector<HTMLInputElement>(`[data-testid="graph-filter-${id}"]`)!;
+  const type = async (id: string, value: string): Promise<void> => {
+    await fireEvent.input(field(id), { target: { value } });
+    await new Promise((r) => setTimeout(r, 320)); // the bar waits 250 ms of calm
+    await settle();
+  };
+  const dimmed = (): number[] => rowEls().filter((r) => r.dataset.filtered === 'true').map((r) => Number(r.dataset.index)).sort((a, b) => a - b);
+  const open = async (): Promise<void> => {
+    graph.filterOpen = true;
+    await settle();
+  };
+
+  it("typing asks the pages again with the criteria and dims the rows that do not match; none is removed", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    expect(document.activeElement).toBe(field('author'));
+    expect(dimmed()).toEqual([]);
+    fake.calls.length = 0;
+    await type('message', 'commit 9');
+    expect(graph.filter).toEqual({ message: 'commit 9' });
+    expect(fake.callsOf('log_page').at(-1)!.args).toMatchObject({ filter: { message: 'commit 9' } });
+    // commits 9 and 90..99 match; they are rows 91 and 1..10 of a history of 100.
+    const matching = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 91]);
+    expect(rowEls().filter((r) => matching.has(Number(r.dataset.index))).every((r) => r.dataset.filtered === 'false')).toBe(true);
+    expect(dimmed().length).toBe(rowEls().length - rowEls().filter((r) => matching.has(Number(r.dataset.index))).length);
+    expect(graph.pages[0]!.rows).toHaveLength(100); // dimmed, not hidden
+    expect(document.querySelector('[data-testid="graph-filter-status"]')!.textContent).toContain('1 criterion');
+  });
+
+  it("the pages loaded afterwards carry the filter too", async () => {
+    await mount(new Backend(5000, false), undefined, filtering());
+    await open();
+    await type('message', 'commit 4');
+    fake.calls.length = 0;
+    viewport().scrollTop = 28 * 300;
+    await fireEvent.scroll(viewport());
+    await settle();
+    const next = fake.callsOf('log_page').filter((c) => typeof (c.args as { cursor?: unknown }).cursor === 'string');
+    expect(next).toHaveLength(1);
+    expect(next[0]!.args).toMatchObject({ cursor: '1:500', filter: { message: 'commit 4' } });
+  });
+
+  it("Clear drops the criteria and asks again without any: nothing is dimmed", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    await type('message', 'commit 9');
+    expect(dimmed().length).toBeGreaterThan(0);
+    fake.calls.length = 0;
+    await fireEvent.click(document.querySelector('[data-testid="graph-filter-clear-btn"]')!);
+    await settle();
+    expect(graph.filter).toBeNull();
+    expect(field('message').value).toBe('');
+    expect('filter' in (fake.callsOf('log_page').at(-1)!.args as object)).toBe(false);
+    expect(dimmed()).toEqual([]);
+  });
+
+  it("closing the bar drops the filter; the merge choice applies at once", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    const merges = document.querySelector<HTMLSelectElement>('[data-testid="graph-filter-merges"]')!;
+    await fireEvent.change(merges, { target: { value: 'exclude' } });
+    await settle();
+    expect(graph.filter).toEqual({ merges: 'exclude' });
+    await fireEvent.click(document.querySelector('[data-testid="graph-filter-close-btn"]')!);
+    await settle();
+    expect(document.querySelector('[data-testid="graph-filter"]')).toBeNull();
+    expect(graph.filter).toBeNull();
+    expect(dimmed()).toEqual([]);
+  });
+
+  it("blank fields are no filter: nothing is asked again", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    fake.calls.length = 0;
+    await type('author', '   ');
+    expect(graph.filter).toBeNull();
+    expect(fake.callsOf('log_page')).toHaveLength(0);
+  });
+});

@@ -2,7 +2,7 @@
 // Shared state (the selection controls the right panel); the logic of pagination / viewport / search / rendered lives in
 // src/lib/components/graph/** (graph agent), which publishes its pages here and records `registerRefresher` / `registerRevealer`.
 import { commands } from '../ipc/commands';
-import type { LogPage } from '../ipc/types';
+import type { LogFilter, LogPage } from '../ipc/types';
 import { reportError } from '../errors/report';
 import { isAppError } from '../ipc/transport';
 import { perfMark } from '../perf';
@@ -52,6 +52,10 @@ export class GraphStore {
   selection = $state.raw<Selection>({ kind: 'none' });
   searchOpen = $state(false);
   searchQuery = $state('');
+  /** The filter bar is shown. Closing it drops the filter. */
+  filterOpen = $state(false);
+  /** The criteria in force, or `null`: pages are then asked with them and the rows that do not match are dimmed. */
+  filter = $state.raw<LogFilter | null>(null);
   loading = $state(false);
   /** Scroll request up to a commit (graph view looks at it). */
   revealRequest = $state.raw<{ oid: Oid; nonce: number } | null>(null);
@@ -76,7 +80,18 @@ export class GraphStore {
     this.#onIndexComplete = fn;
   }
 
+  /** Closes the filter bar and drops the filter with it: every row is back to normal. */
+  closeFilter(): void {
+    this.filterOpen = false;
+    this.filter = null;
+  }
+
   // ── Pages
+
+  /** The filter as an argument of `log_page`: absent when there is none, so that the pages come back without a report. */
+  #filterArg(): { filter?: LogFilter } {
+    return this.filter ? { filter: this.filter } : {};
+  }
 
   /** Replaces the loaded pages (6 max, `epoch` of the first) and the metadata (total, lanes) is removed from these pages. */
   setPages(pages: LogPage[]): void {
@@ -137,7 +152,7 @@ export class GraphStore {
     const gen = this.owner.gen;
     this.loading = true;
     try {
-      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS });
+      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
       if (this.owner.isCurrent(gen)) this.setPages([page]);
     } catch (e) {
       if (!this.owner.isCurrent(gen)) return;
@@ -167,7 +182,7 @@ export class GraphStore {
     const sel = this.selection;
     const aroundOid = sel.kind === 'commits' ? sel.anchor : sel.kind === 'stash' ? sel.oid : undefined;
     try {
-      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(aroundOid ? { aroundOid } : {}) });
+      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(aroundOid ? { aroundOid } : {}), ...this.#filterArg() });
       if (this.owner.isCurrent(gen)) this.setPages([page]);
     } catch (e) {
       if (!this.owner.isCurrent(gen)) return;
@@ -255,7 +270,7 @@ export class GraphStore {
       if (repoId === null) return;
       const gen = this.owner.gen;
       try {
-        const page = await commands.logPage({ repoId, cursor: null, aroundOid: oid, maxVisibleLane: MAX_LANE_COLS });
+        const page = await commands.logPage({ repoId, cursor: null, aroundOid: oid, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
         if (!this.owner.isCurrent(gen)) return;
         this.setPages([page]);
       } catch (e) {
@@ -284,6 +299,8 @@ export class GraphStore {
     this.selection = { kind: 'none' };
     this.searchOpen = false;
     this.searchQuery = '';
+    this.filterOpen = false;
+    this.filter = null;
     this.loading = false;
     this.revealRequest = null;
     this.rowHints = {};

@@ -61,7 +61,7 @@ beforeEach(() => {
 function params(rows: GraphRow[], over: Partial<DrawParams> = {}): DrawParams {
   return {
     w: 900, h: 280, dpr: 2, vTop: 0, first: 0, last: 29, wip: false, graphX: 180, graphW: 80, maxLanes: 4, rows: new PageView([page(0, 0, { rows })]),
-    rowCount: rows.length, selected: new Set(), stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, headOid: null, wipLane: 0, wipColor: 0, headRow: -2,
+    rowCount: rows.length, selected: new Set(), stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, filterActive: false, headOid: null, wipLane: 0, wipColor: 0, headRow: -2,
     palette: FALLBACK_PALETTE, ...over,
   };
 }
@@ -206,6 +206,21 @@ describe('draw : bandes de fond', () => {
     const warn = bands(calls).find((b) => b.style === FALLBACK_PALETTE.warn)!;
     expect(warn.alpha).toBe(0.25);
     expect(warn.args).toEqual([0, 4 * ROW_H, 900, ROW_H]);
+  });
+
+  it("Filter: the lanes of the rows a filtered page does not report fade (destination-out), before the backgrounds", () => {
+    const filtered = [row(0), row(1), row(2), row(3)];
+    const view = new PageView([{ ...page(0, 0, { rows: filtered }), matched: [1, 3] }]);
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(filtered, { rows: view, filterActive: true, selected: new Set([hex(0)]) }), mk);
+    const faded = calls.filter((c) => c.op === 'fillRect' && c.mode === 'destination-out');
+    expect(faded.map((c) => (c.args as number[])[1])).toEqual([0, 2 * ROW_H]); // rows 0 and 2, not 1 and 3
+    expect(faded.every((c) => (c.args as number[])[0] === 180 && (c.args as number[])[2] === 80)).toBe(true); // the Graph column only
+    // The selection band of an unmatched row is still drawn, over what faded.
+    expect(bands(calls)[0]).toMatchObject({ style: FALLBACK_PALETTE.selected, args: [0, 0, 900, ROW_H] });
+    const none = fakeCtx();
+    draw(none.ctx, params(filtered, { rows: view, filterActive: false }), mk);
+    expect(none.calls.filter((c) => c.mode === 'destination-out')).toEqual([]);
   });
 
   it("line WIP (vrow 0) shifts the actual rows of a line and can be selected", () => {

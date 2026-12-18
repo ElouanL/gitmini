@@ -38,11 +38,12 @@ use serde::Deserialize;
 use specta::Type;
 
 use super::graph::{self, CHECKPOINT_INTERVAL, Key, LaneState, NONE};
+use super::log_filter::{RowFacts, RowFilter};
 use crate::error::{AppError, AppResult, gix_err};
 use crate::state::{AppState, RepoHandle};
 use crate::types::{
-    AuthorRef, GraphRow, LogMatch, LogPage, LogSearchResult, Oid, RefLabel, RefLabelKind, RepoId,
-    RowKind,
+    AuthorRef, GraphRow, LogFilter, LogMatch, LogPage, LogSearchResult, Oid, RefLabel,
+    RefLabelKind, RepoId, RowKind,
 };
 
 /// Lines published with their lanes before serving the first page.
@@ -1733,6 +1734,9 @@ pub struct LogPageArgs {
     /// Inclusive last rendered lane; omit to return every edge. Crossings into
     /// the visible region remain present, and row/width metadata is unchanged.
     pub max_visible_lane: Option<u32>,
+    /// Ask which rows of the page satisfy these criteria (`LogPage.matched`); the rows returned do not change.
+    #[serde(default)]
+    pub filter: Option<LogFilter>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Type, PartialEq, Eq)]
@@ -1946,20 +1950,21 @@ struct Meta {
     time: i64,
 }
 
-fn read_meta(
+/// Raw bytes of a commit object; `None` if the object is missing, unreadable or not a commit.
+fn commit_bytes<'b>(
     objects: &impl gix::objs::Find,
-    hash_kind: gix::hash::Kind,
     oid: &ObjectId,
-    buf: &mut Vec<u8>,
-) -> Meta {
+    buf: &'b mut Vec<u8>,
+) -> Option<&'b [u8]> {
     let Ok(Some(data)) = objects.try_find(oid, buf) else {
-        return Meta::default();
+        return None;
     };
-    if data.kind != gix::object::Kind::Commit {
-        return Meta::default();
-    }
+    (data.kind == gix::object::Kind::Commit).then_some(data.data)
+}
+
+fn meta_of(data: &[u8], hash_kind: gix::hash::Kind) -> Meta {
     let mut meta = Meta::default();
-    for tok in gix::objs::CommitRefIter::from_bytes(data.data, hash_kind) {
+    for tok in gix::objs::CommitRefIter::from_bytes(data, hash_kind) {
         match tok {
             Ok(gix::objs::commit::ref_iter::Token::Author { signature }) => {
                 meta.name = String::from_utf8_lossy(signature.name).into_owned();
@@ -2024,8 +2029,23 @@ pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResul
     let mut authors: Vec<AuthorRef> = Vec::new();
     let mut author_ix: HashMap<(String, String), u32> = HashMap::new();
     let mut rows = Vec::with_capacity(snap.rows.len());
-    for d in snap.rows {
-        let meta = read_meta(&grepo.objects, hash_kind, &d.oid, &mut buf);
+    let filter = args.filter.as_ref().and_then(RowFilter::new);
+    let mut matched: Option<Vec<u32>> = filter.as_ref().map(|_| Vec::new());
+    for (i, d) in snap.rows.into_iter().enumerate() {
+        let commit = commit_bytes(&grepo.objects, &d.oid, &mut buf);
+        let meta = commit.map(|c| meta_of(c, hash_kind)).unwrap_or_default();
+        if let (Some(f), Some(hits)) = (&filter, matched.as_mut()) {
+            let facts = RowFacts {
+                oid: &d.oid,
+                commit,
+                parents: d.parents.len(),
+                stash: d.stash.is_some(),
+                labels: &d.labels,
+            };
+            if f.matches(&facts, hash_kind) {
+                hits.push((snap.start + i) as u32);
+            }
+        }
         let key = (meta.name.clone(), meta.email.clone());
         let author = *author_ix.entry(key).or_insert_with(|| {
             authors.push(AuthorRef {
@@ -2063,6 +2083,7 @@ pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResul
         epoch: snap.epoch as u32,
         max_lanes: snap.max_lanes,
         missing: snap.missing.iter().map(|o| o.to_string()).collect(),
+        matched,
     })
 }
 
@@ -2075,14 +2096,14 @@ pub async fn log_page(state: &AppState, args: LogPageArgs) -> AppResult<LogPage>
 // ── log_search
 
 /// SHA prefix in bytes, with a possible demi-octet final.
-struct ShaPrefix {
+pub(super) struct ShaPrefix {
     bytes: Vec<u8>,
     /// High byte quartet (prefix of odd length).
     nibble: Option<u8>,
 }
 
 impl ShaPrefix {
-    fn parse(hex: &str) -> Option<Self> {
+    pub(super) fn parse(hex: &str) -> Option<Self> {
         if hex.is_empty() || hex.len() > 40 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
@@ -2098,7 +2119,7 @@ impl ShaPrefix {
         Some(Self { bytes, nibble })
     }
 
-    fn matches(&self, oid: &ObjectId) -> bool {
+    pub(super) fn matches(&self, oid: &ObjectId) -> bool {
         let b = oid.as_bytes();
         if b[..self.bytes.len()] != self.bytes[..] {
             return false;
@@ -2111,19 +2132,19 @@ impl ShaPrefix {
 }
 
 /// Broken-out substrike.
-struct Needle {
+pub(super) struct Needle {
     lower: String,
     ascii: bool,
 }
 
 impl Needle {
-    fn new(s: &str) -> Self {
+    pub(super) fn new(s: &str) -> Self {
         let lower = s.to_lowercase();
         let ascii = lower.is_ascii();
         Self { lower, ascii }
     }
 
-    fn found_in(&self, hay: &[u8]) -> bool {
+    pub(super) fn found_in(&self, hay: &[u8]) -> bool {
         let n = self.lower.as_bytes();
         if n.is_empty() {
             return true;

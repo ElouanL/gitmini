@@ -9,9 +9,10 @@ import { beginActivity } from '$lib/activity';
 import { perfMark } from '$lib/perf';
 import { app } from '$lib/stores/app.svelte';
 import { createCoalescer, type Coalescer } from '$lib/stores/schedule';
-import type { GraphRow, LogMatch, LogPage } from '$lib/ipc/types';
+import type { GraphRow, LogFilter, LogMatch, LogPage } from '$lib/ipc/types';
 import { t } from '$i18n/index';
 import { captureAnchor, restoreAnchor, type Anchor } from './model/anchor';
+import { sameFilter } from './model/filter';
 import { formatGraphDate, avatarColor, initials } from './model/format';
 import {
   MAX_LANE_COLS, PAGE_LIMIT, ROW_H, columnLayout, estimateRowCount, hiddenLanes, pageStep, poolSize, rowWindow, scrollMapping, scrollToVrow,
@@ -99,6 +100,8 @@ export class GraphController {
   #stashSel: string | null = null;
   #wipSel = false;
   #matchRows: Set<number> | null = null;
+  /** The filter the pages in the store were asked with (a different one in the store means asking again). */
+  #askedFilter: LogFilter | null = null;
   #hover: number | null = null;
   /** Reagent: `graph-empty-state` is placed under the line WIP when it appears or disappears after mounting. */
   #wip = $state(false);
@@ -138,7 +141,7 @@ export class GraphController {
   constructor() {
     this.#params = {
       w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, graphX: 0, graphW: 0, maxLanes: 0,
-      rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null,
+      rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, filterActive: false,
       headOid: null, wipLane: 0, wipColor: 0, headRow: -3, palette: this.#palette,
     };
     this.search = new SearchEngine({
@@ -203,6 +206,7 @@ export class GraphController {
     this.#off = this.#wip ? 1 : 0;
     this.search.query = this.#scope.graph.searchQuery;
     if (this.#scope.graph.searchOpen && this.search.query) this.search.restart();
+    this.#askedFilter = this.#scope.graph.filter;
     setActive(this);
     try {
       // jsdom does not implement the Canvas (`getContext` journal "Not implemented") : we do not draw there.
@@ -361,6 +365,23 @@ export class GraphController {
       if (els && this.#scrollTop > 0) this.#setScrollTop(Math.max(0, this.#scrollTop + (wip ? ROW_H : -ROW_H)));
     }
     this.touch();
+  }
+
+  /**
+   * The filter in the store changed: the pages loaded so far were asked without it, so they are asked again (around the
+   * first visible row; the old ones stay on screen until the new ones are there). Nothing is hidden: rows that do not match are dimmed.
+   */
+  onFilter(): void {
+    const f = this.#scope.graph.filter;
+    if (sameFilter(f, this.#askedFilter)) return;
+    this.#askedFilter = f;
+    void this.refresh();
+  }
+
+  /** The `filter` argument of a `log_page` request: the one in the store, absent when there is none. */
+  #filterArg(): { filter?: LogFilter } {
+    const f = this.#scope.graph.filter;
+    return f ? { filter: f } : {};
   }
 
   /** Search results → highlighted bands. */
@@ -534,7 +555,7 @@ export class GraphController {
           : req.kind === 'startRow'
             ? { repoId, cursor: null, startRow: req.startRow, limit: req.limit }
             : { repoId, cursor: req.cursor };
-      const page = await commands.logPage({ ...args, maxVisibleLane: MAX_LANE_COLS });
+      const page = await commands.logPage({ ...args, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
       if (!this.#scope.session.isCurrent(gen) || !this.#mounted) return false;
       if (page.rows.length === 0) {
         this.#scope.graph.noteMeta(page);
@@ -651,13 +672,13 @@ export class GraphController {
     this.#requests.refresh++;
     try {
       try {
-        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(anchor.oid && !anchor.top ? { aroundOid: anchor.oid } : {}) });
+        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(anchor.oid && !anchor.top ? { aroundOid: anchor.oid } : {}), ...this.#filterArg() });
       } catch (e) {
         if (!(isAppError(e) && e.code === 'NOT_FOUND' && anchor.oid)) throw e;
         // The commit can no longer be reached: first page, empty selection (04 "In error cases").
         this.#scope.graph.clearSelection();
         anchor = { oid: null, offset: 0, top: true };
-        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS });
+        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
       }
     } catch (e) {
       // A failed rereading keeps the old page displayed; the error is reported (NOT_FOUND workdir → dedicated screen, without toast).
@@ -696,8 +717,8 @@ export class GraphController {
     if (repoId === null) throw new Error("No repository open");
     this.#requests[req.kind === 'cursor' ? 'cursor' : 'startRow']++;
     return req.kind === 'cursor'
-      ? commands.logPage({ repoId, cursor: req.cursor, maxVisibleLane: MAX_LANE_COLS })
-      : commands.logPage({ repoId, cursor: null, startRow: req.startRow, limit: req.limit, maxVisibleLane: MAX_LANE_COLS });
+      ? commands.logPage({ repoId, cursor: req.cursor, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() })
+      : commands.logPage({ repoId, cursor: null, startRow: req.startRow, limit: req.limit, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
   }
 
   #centerRow(): number {
@@ -773,7 +794,7 @@ export class GraphController {
       kind: stash ? 'stash' : 'commit', index: real, oid: r.oid, stashIndex: r.stashIndex, summary, author,
       avatar: avatarColor(email || author), initials: initials(author), date: formatGraphDate(r.time, this.#now), sha: r.oid.slice(0, 7),
       color: r.color, labels: r.refs.length ? layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null) : null, wip: null,
-      dim: this.#dim && !this.#reach.isReachable(r), label: `${summary} — ${author} — ${r.oid.slice(0, 7)}`,
+      dim: this.#dim && !this.#reach.isReachable(r), filtered: this.#view.isUnmatched(real), label: `${summary} — ${author} — ${r.oid.slice(0, 7)}`,
       shallow: this.#shallow && r.parents.length === 0 && !stash, lane: r.lane,
     };
   }
@@ -889,6 +910,7 @@ export class GraphController {
       p.wipSelected = this.#wipSel;
       p.hoverRow = this.#hover;
       p.matchRows = this.#matchRows;
+      p.filterActive = this.#scope.graph.filter !== null;
       p.headOid = head;
       p.wipLane = this.#headLane;
       p.wipColor = this.#headColor;

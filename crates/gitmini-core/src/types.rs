@@ -131,6 +131,43 @@ pub struct LogPage {
     /// when the history is complete. Each is a root of the graph; the front displays "Incomplete History:
     /// objet <sha7> illisible ».
     pub missing: Vec<Oid>,
+    /// Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
+    /// rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
+    /// `null` (or absent) when no filter was asked for, which is the usual page.
+    #[serde(default)]
+    pub matched: Option<Vec<u32>>,
+}
+
+/// Criteria of the graph filter, all optional and combined with AND; blank text counts as absent and a filter with no
+/// criterion at all is no filter. Text is searched without regard to case. `log_page` reports which rows satisfy it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogFilter {
+    /// Name or e-mail of the author contains this text.
+    pub author: Option<String>,
+    /// Name or e-mail of the committer contains this text.
+    pub committer: Option<String>,
+    /// The whole message (subject and body) contains this text.
+    pub message: Option<String>,
+    /// The commit id starts with these hexadecimal digits (a text that is not hexadecimal matches nothing).
+    pub sha: Option<String>,
+    /// The row carries a branch, tag or HEAD label whose name contains this text.
+    pub reference: Option<String>,
+    /// Author date, from this instant on (seconds since the epoch, inclusive).
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub since: Option<i64>,
+    /// Author date, up to this instant (seconds since the epoch, inclusive).
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub until: Option<i64>,
+    /// Keep only merge commits, or leave them out (a stash is never a merge).
+    pub merges: Option<MergeFilter>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeFilter {
+    Only,
+    Exclude,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]

@@ -17,6 +17,7 @@ pub fn contract_types() -> Types {
         .register::<OpenTarget>()
         .register::<LogPage>()
         .register::<LogSearchResult>()
+        .register::<LogFilter>()
         .register::<CommitDetails>()
         .register::<StatusSnapshot>()
         .register::<DiffSource>()

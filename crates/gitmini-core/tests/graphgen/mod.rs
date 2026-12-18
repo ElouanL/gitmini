@@ -462,6 +462,7 @@ pub fn page_args(repo: &RepoHandle) -> LogPageArgs {
         around_oid: None,
         limit: None,
         max_visible_lane: None,
+        filter: None,
     }
 }
 

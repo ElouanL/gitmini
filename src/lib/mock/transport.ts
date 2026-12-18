@@ -20,7 +20,7 @@
 // `__mock.advanceAutoFetch(5 * 60_000)` (after choosing an interval in Settings: each background fetch finds one more upstream commit).
 import { dispatchEvent, type EventMap } from '../ipc/events';
 import type { EventName, Transport, Unlisten } from '../ipc/transport';
-import type { AppError, BranchCompare, ConflictKind, ConflictView, DiscardedFile, DiscardSource, FileStatus, LogPage, MergePreview, RefsSnapshot, RepoInfo, RepoOpState, TagInfo, TodoItem, UndoStatus } from '../ipc/types';
+import type { AppError, BranchCompare, ConflictKind, ConflictView, DiscardedFile, DiscardSource, FileStatus, LogFilter, LogPage, MergePreview, RefsSnapshot, RepoInfo, RepoOpState, TagInfo, TodoItem, UndoStatus } from '../ipc/types';
 import {
   makeAppInfo, makeBranch, makeConflictState, makeLogPage, makeRecents, makeRefs, makeRemotes, makeRepoInfo, makeStashes, makeStatus, makeUndo, oid,
 } from '../test/fixtures';
@@ -30,6 +30,7 @@ import type { ConflictSide } from '../ipc/commands';
 import { createConflictSim } from './conflict-sim';
 import { createDefaultDiffSim, type HunkRequest, type SimOp } from './diff-sim';
 import { createHistorySim } from './history-sim';
+import { matchedRows } from './log-filter';
 
 const err = (code: AppError['code'], message: string, details: Record<string, unknown> = {}): AppError => ({ code, message, details });
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -244,7 +245,9 @@ export function createMockTransport(): Transport {
     repo_activate: () => null,
     log_page: async (a) => {
       await sleep(40);
-      return withRewords(makeLogPage(a.aroundOid ? 60 : 60, 60, 0, 60));
+      const page = withRewords(makeLogPage(a.aroundOid ? 60 : 60, 60, 0, 60));
+      const filter = a.filter as LogFilter | undefined;
+      return filter ? { ...page, matched: matchedRows(page, filter) } : page;
     },
     // Same rule as the backend for plain text: a sha prefix (4 characters or more) or a piece of the subject.
     log_search: async (a) => {

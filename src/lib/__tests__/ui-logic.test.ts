@@ -274,6 +274,16 @@ describe('dispatcheur clavier global', () => {
     expect(order).toEqual(['0111111', '0011111', '0001111', '0000111', '0000011', '0000001', '0000000']);
   });
 
+  it("Escape closes the filter bar after the search bar, and drops the filter with it", () => {
+    graph.searchOpen = true;
+    graph.filterOpen = true;
+    graph.filter = { author: 'alice' };
+    handleGlobalKeydown(key('Escape'));
+    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, true, { author: 'alice' }]);
+    handleGlobalKeydown(key('Escape'));
+    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, false, null]);
+  });
+
   it("an event already consumed (preventDefault) is ignored", () => {
     ui.paletteOpen = true;
     const e = key('Escape');

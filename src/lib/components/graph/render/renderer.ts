@@ -46,6 +46,8 @@ export interface DrawParams {
   hoverRow: number | null;
   /** Actual scores of research results. */
   matchRows: ReadonlySet<number> | null;
+  /** A filter is in force: the rows its pages report as not matching fade (lanes and knots; the text is the row's own business). */
+  filterActive: boolean;
   headOid: string | null;
   /** WIP node (present if `wip`): the lane and color of the HEAD line, and its actual rank (−2 = not loaded, -3 = no HEAD). */
   wipLane: number;
@@ -201,6 +203,9 @@ function paintChunk(ctx: CanvasRenderingContext2D, ch: Chunk, p: DrawParams, y0:
   }
 }
 
+/** How much of the lanes and knots of a row the filter erases. */
+const FILTER_FADE = 0.7;
+
 export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFactory): DrawStats {
   const { w, h, dpr, vTop, first, last, graphX, graphW, palette } = p;
   const off = p.wip ? 1 : 0;
@@ -266,6 +271,19 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     ctx.globalCompositeOperation = 'destination-out';
     ctx.fillStyle = g;
     ctx.fillRect(graphX + graphW - FADE_W, 0, FADE_W, h);
+  }
+
+  // Rows the filter does not match: what was drawn on them fades (destination-out); the backgrounds come after, untouched.
+  if (p.filterActive) {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = `rgba(0, 0, 0, ${FILTER_FADE})`;
+    for (let v = first; v <= last; v++) {
+      const y = v * ROW_H - vTop;
+      const row = v - off;
+      if (y + ROW_H < 0 || y > h || row < 0 || row >= p.rowCount) continue;
+      if (p.rows.isUnmatched(row)) ctx.fillRect(graphX, y, graphW, ROW_H);
+    }
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   // Background SOUS the Lanes (destination-over): selection, overview, search results (--warn at 25%).

@@ -14,6 +14,7 @@
   import { GraphController } from './controller.svelte';
   import { handleClick, handleContextMenu, handleDblClick, handleKeyDown, handlePointerMove } from './interactions';
   import DropMenu from './DropMenu.svelte';
+  import GraphFilter from './GraphFilter.svelte';
   import GraphSearch from './GraphSearch.svelte';
 
   const ctrl = new GraphController();
@@ -64,6 +65,11 @@
     void ctrl.search.matches;
     untrack(() => ctrl.onMatches());
   });
+  // The filter bar changed the criteria: ask the pages again, with them.
+  $effect(() => {
+    void graph.filter;
+    untrack(() => ctrl.onFilter());
+  });
   // `graph.requestReveal(oid)`: Scroll to a commit without touching the selection.
   $effect(() => {
     const r = graph.revealRequest;
@@ -82,6 +88,9 @@
 <div class="gr-root" data-testid="graph" bind:this={root}>
   {#if graph.searchOpen}
     <GraphSearch {ctrl} />
+  {/if}
+  {#if graph.filterOpen}
+    <GraphFilter />
   {/if}
   <div class="gr-head" aria-hidden="true">
     <span>{t('graph.col.refs')}</span>
