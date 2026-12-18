@@ -16,10 +16,10 @@ test.describe('UI-12 — Sidebar: prefix folders and filter', () => {
     const tagRefs = () => refsOf('sidebar-tag-item');
     const branch = (ref: string, extra: Record<string, string | boolean> = {}) => app.byTid('sidebar-branch-item', { ref, ...extra });
 
-    // 1. Folders: backend order is kept (current first, then by name), a folder sits where its first member is.
+    // 1. Folders: branches are by name (the current one is only highlighted), a folder sits where its first member is.
     await app.waitFor('sidebar-folder-item', folder('local', 'epic'));
     await expect.poll(localRefs).toEqual([
-      'refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/epic/login', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature',
+      'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/epic/login', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature', 'refs/heads/main',
     ]);
     await expect(branch('refs/heads/epic/ui/button')).toHaveText('button'); // last segment; the full name is the tooltip
     await expect(app.byTid('sidebar-folder-item', { scope: 'local' })).toHaveCount(3); // bugfix, epic, epic/ui
@@ -31,7 +31,7 @@ test.describe('UI-12 — Sidebar: prefix folders and filter', () => {
     // 2. Folding: click, then ← / → on the focused folder. The other lists are untouched.
     await app.click('sidebar-folder-item', folder('local', 'epic'));
     await app.waitGone('sidebar-branch-item', { ref: 'refs/heads/epic/login' });
-    await expect.poll(localRefs).toEqual(['refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature']);
+    await expect.poll(localRefs).toEqual(['refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature', 'refs/heads/main']);
     expect(await remoteRefs()).toContain('refs/remotes/origin/epic/login');
     await app.press('ArrowRight');
     await app.waitFor('sidebar-branch-item', { ref: 'refs/heads/epic/login' });
@@ -65,7 +65,7 @@ test.describe('UI-12 — Sidebar: prefix folders and filter', () => {
     await expect(app.byTid('sidebar-filter-input')).toHaveValue('');
     await expect.poll(() => app.activeTestId()).toBe('sidebar-filter-input');
     // The folder closed before filtering is closed again; the rest is back.
-    await expect.poll(localRefs).toEqual(['refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature']);
+    await expect.poll(localRefs).toEqual(['refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature', 'refs/heads/main']);
     await expect(app.byTid('sidebar-local-count')).toHaveText('(7)');
     await app.click('sidebar-folder-item', folder('local', 'epic'));
     await app.waitFor('sidebar-branch-item', { ref: 'refs/heads/epic/login' });

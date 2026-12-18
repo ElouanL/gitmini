@@ -50,16 +50,11 @@ export interface LeafRow<T> {
 export type RefRow<T> = FolderRow | LeafRow<T>;
 
 /**
- * Copy of `items` sorted by name (case-insensitive `localeCompare`); the items that satisfy `first` (the current branch)
- * come before the others. Used for branches only: tags and stashes keep their backend order.
+ * Copy of `items` sorted by name (case-insensitive `localeCompare`). Used for branches only: tags and stashes keep their
+ * backend order. The current branch is not moved: it stays at its alphabetical place and is only highlighted.
  */
-export function sortByName<T>(items: readonly T[], nameOf: (item: T) => string, first?: (item: T) => boolean): T[] {
-  return [...items].sort((a, b) => {
-    const fa = first?.(a) ?? false;
-    const fb = first?.(b) ?? false;
-    if (fa !== fb) return fa ? -1 : 1;
-    return nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' });
-  });
+export function sortByName<T>(items: readonly T[], nameOf: (item: T) => string): T[] {
+  return [...items].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' }));
 }
 
 /**

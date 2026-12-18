@@ -403,7 +403,7 @@ describe('sidebar : interactions', () => {
     expect(fake.callsOf('branch_checkout')).toHaveLength(0);
   });
 
-  it("sidebar sorts branches by name (current first) and keeps the backend order of tags (decreasing version)", async () => {
+  it("sidebar sorts branches by name (the current one is only highlighted) and keeps the backend order of tags (decreasing version)", async () => {
     const refsData = makeRefs();
     const reordered = {
       ...refsData,
@@ -412,22 +412,35 @@ describe('sidebar : interactions', () => {
     };
     await openShell({ refs_list: () => reordered });
     expect(screen.getAllByTestId('sidebar-branch-item').map((e) => e.dataset.ref)).toEqual([
-      'refs/heads/main', 'refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/topic',
+      'refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/main', 'refs/heads/topic',
     ]);
+    expect(screen.getAllByTestId('sidebar-branch-item').filter((e) => e.dataset.current === 'true').map((e) => e.dataset.ref)).toEqual(['refs/heads/main']);
     expect(screen.getAllByTestId('sidebar-tag-item').map((e) => e.dataset.ref)).toEqual(['refs/tags/v10.0', 'refs/tags/v2.0', 'refs/tags/v1.0']);
     expect(tid('sidebar-tags-section')).toBeInTheDocument();
     expect(screen.getAllByTestId('sidebar-tag-item').length).toBe(3); // the Tags section is unfolded by default
   });
 
+  it("checking out a branch moves the highlight, not the branch: the list keeps its alphabetical order", async () => {
+    const names = ['main', 'feature/login', 'fix/typo', 'topic'];
+    await openShell({ branch_checkout: () => refsWith('topic', names) });
+    const order = () => screen.getAllByTestId('sidebar-branch-item').map((e) => e.dataset.ref);
+    const alphabetical = ['refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/main', 'refs/heads/topic'];
+    expect(order()).toEqual(alphabetical);
+    await userEvent.dblClick(screen.getAllByTestId('sidebar-branch-item').find((e) => e.dataset.ref === 'refs/heads/topic')!);
+    await whenIdle();
+    await waitFor(() => expect(screen.getAllByTestId('sidebar-branch-item').find((e) => e.dataset.current === 'true')?.dataset.ref).toBe('refs/heads/topic'));
+    expect(order()).toEqual(alphabetical);
+  });
+
   it("arrows ↑/▼ : moving tabindex in sidebar (folders are stops of the list)", async () => {
     await openShell();
     const items = [...document.querySelectorAll<HTMLElement>('[data-zone="sidebar"] [data-roving]')];
-    expect(items[1]).toHaveAttribute('data-testid', 'sidebar-folder-item'); // main, then the `feature` folder
+    expect(items[0]).toHaveAttribute('data-testid', 'sidebar-folder-item'); // the `feature` folder comes first, by name
     items[0]!.focus();
     await userEvent.keyboard('{ArrowDown}');
-    expect(document.activeElement).toBe(items[1]);
+    expect(document.activeElement).toBe(items[1]); // feature/login, inside the folder
     await userEvent.keyboard('{ArrowDown}');
-    expect(document.activeElement).toBe(items[2]); // feature/login, inside the folder
+    expect(document.activeElement).toBe(items[2]); // the `fix` folder
     await userEvent.keyboard('{ArrowUp}{ArrowUp}');
     expect(document.activeElement).toBe(items[0]);
     expect(items.filter((i) => i.getAttribute('tabindex') === '0')).toHaveLength(1);
@@ -452,8 +465,8 @@ describe('sidebar : prefix folders', () => {
     const login = () => screen.queryAllByTestId('sidebar-branch-item').find((e) => e.dataset.ref === 'refs/heads/feature/login');
     expect(login()!.querySelector('.name')!.textContent).toBe('login');
     expect(login()).toHaveAttribute('title', 'feature/login');
-    // Root-level branches stay at the root, the remote list has its own `main` and no folder for it.
-    expect(branchRefs()).toEqual(['refs/heads/main', 'refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/topic']);
+    // Everything is by name, the current `main` included; the remote list has its own `main` and no folder for it.
+    expect(branchRefs()).toEqual(['refs/heads/feature/login', 'refs/heads/fix/typo', 'refs/heads/main', 'refs/heads/topic']);
 
     await userEvent.click(folderEl('local', 'feature'));
     expect(folderEl('local', 'feature')).toHaveAttribute('aria-expanded', 'false');
@@ -497,9 +510,9 @@ describe('sidebar : prefix folders', () => {
     const place = (el: HTMLElement) => `${el.getAttribute('aria-level')}:${el.getAttribute('aria-posinset')}/${el.getAttribute('aria-setsize')}`;
     const [local, remote, tags] = screen.getAllByRole('tree');
     expect(screen.getAllByRole('tree').map((e) => e.getAttribute('aria-label'))).toEqual(['Local', 'Remote', 'Tags']);
-    // main, feature (login), fix (typo), topic: four at the top; the branch of a folder is level 2, alone in it.
-    expect(within(local!).getAllByRole('treeitem').map(place)).toEqual(['1:1/4', '1:2/4', '2:1/1', '1:3/4', '2:1/1', '1:4/4']);
-    expect(within(local!).getAllByRole('treeitem').map((e) => e.getAttribute('aria-expanded'))).toEqual([null, 'true', null, 'true', null, null]);
+    // feature (login), fix (typo), main, topic: four at the top; the branch of a folder is level 2, alone in it.
+    expect(within(local!).getAllByRole('treeitem').map(place)).toEqual(['1:1/4', '2:1/1', '1:2/4', '2:1/1', '1:3/4', '1:4/4']);
+    expect(within(local!).getAllByRole('treeitem').map((e) => e.getAttribute('aria-expanded'))).toEqual(['true', null, 'true', null, null, null]);
     // The branches of a remote hang under it: they start at level 2.
     const origin = within(remote!).getByTestId('sidebar-remote-item');
     expect(origin).toHaveAttribute('role', 'treeitem');
@@ -509,7 +522,7 @@ describe('sidebar : prefix folders', () => {
 
     // Folding a folder changes what is listed, and the rest is numbered again.
     await userEvent.click(folderEl('local', 'feature'));
-    expect(within(local!).getAllByRole('treeitem').map(place)).toEqual(['1:1/4', '1:2/4', '1:3/4', '2:1/1', '1:4/4']);
+    expect(within(local!).getAllByRole('treeitem').map(place)).toEqual(['1:1/4', '1:2/4', '2:1/1', '1:3/4', '1:4/4']);
     expect(folderEl('local', 'feature')).toHaveAttribute('aria-expanded', 'false');
     // The keyboard model is unchanged: one stop in the tab order, ↓ walks the items.
     const stops = [...document.querySelectorAll<HTMLElement>('[data-zone="sidebar"] [data-roving]')];

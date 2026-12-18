@@ -2,8 +2,8 @@
   import { captureStores } from '$lib/stores/context';
   const { graph, op, refs, repo, ui } = captureStores();
   // Left sidebar (03): LOCAL, REMOTE, TAGS, STASHES. Data: `refs_list`, `remote_list`, `stash_list`.
-  // Branches (local and remote) are sorted by name in the front, the current branch first; tags (decreasing version) and
-  // stashes keep the backend order. Names are
+  // Branches (local and remote) are sorted by name in the front, the current branch is only highlighted (it keeps its
+  // place, so checking out never reshuffles the list); tags (decreasing version) and stashes keep the backend order. Names are
   // grouped in folders by `/` prefix (`feature/login` under `feature`), and the filter box narrows all four lists.
   import { checkoutTarget } from '$lib/actions/checkout';
   import { contextMenu } from '$lib/actions/context-menu';
@@ -21,8 +21,8 @@
   type SectionKey = 'local' | 'remote' | 'tags' | 'stashes';
 
   const snapshot = $derived(refs.snapshot);
-  // Branches are sorted by name (local: current first); tags keep the backend order (decreasing version, 06).
-  const locals = $derived(sortByName(snapshot?.local ?? [], (b) => b.name, (b) => b.isHead));
+  // Branches are sorted by name; tags keep the backend order (decreasing version, 06).
+  const locals = $derived(sortByName(snapshot?.local ?? [], (b) => b.name));
   const remoteBranches = $derived(sortByName(snapshot?.remote ?? [], (b) => b.name));
   const tags = $derived(snapshot?.tags ?? []);
   const stashes = $derived(refs.stashes);
@@ -633,8 +633,16 @@
     box-shadow: inset 0 0 0 2px var(--accent);
     border-radius: 0;
   }
+  /* The checked-out branch keeps its alphabetical place: it is told apart by weight, tint and an accent bar. */
   .item.current {
     font-weight: 600;
+    background: var(--row-selected);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .item.current:hover {
+    background: var(--row-selected);
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
   }
   .item.remote {
     --base: 8px;
