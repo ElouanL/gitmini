@@ -127,7 +127,6 @@ export default {
 
   // ── Toolbar
   'toolbar.label': 'Toolbar',
-  'toolbar.noRepo': 'No repository open',
   'toolbar.repoSwitcher': 'Repository: {name}',
   'toolbar.recent': 'Recent',
   'toolbar.noRecent': "No recent repositories",

@@ -160,11 +160,6 @@
 {/snippet}
 
 <header class="toolbar" data-testid="toolbar" aria-label={t('toolbar.label')}>
-  <div class="tb repo" data-testid="toolbar-repo-name" title={repo.info?.workdir}>
-    <Icon name="folder" />
-    <span class="lbl-always truncate">{repo.name || t('toolbar.noRepo')}</span>
-  </div>
-
   <!-- Branche courante -->
   <button type="button" class="tb branch-current" data-testid="toolbar-current-branch" disabled={!hasRepo} title={t('toolbar.currentBranch')} onclick={() => void selectCurrentBranch()}>
     <Icon name="branch" />
@@ -338,10 +333,6 @@
     width: 30px;
     padding: 0;
     justify-content: center;
-  }
-  .repo {
-    max-width: 200px;
-    font-weight: 600;
   }
   .branch-current {
     max-width: 220px;

@@ -104,7 +104,10 @@ describe('accueil', () => {
     fake = backend({ app_info: () => makeAppInfo({ initialPath: '/Users/demo/dev/gitmini-demo' }) });
     render(App);
     await bootstrap();
-    expect(await screen.findByTestId('toolbar-repo-name')).toBeInTheDocument();
+    expect(await screen.findByTestId('toolbar-current-branch')).toBeInTheDocument();
+    // The repository name is in its tab only: the toolbar no longer repeats it.
+    expect(screen.getByTestId('repo-tab')).toHaveTextContent('gitmini-demo');
+    expect(screen.queryByTestId('toolbar-repo-name')).toBeNull();
     expect(screen.queryByTestId('welcome-open-btn')).toBeNull();
   });
 });
@@ -125,14 +128,14 @@ describe("3-panel interface", () => {
     fake = backend({ app_info: () => makeAppInfo({ initialPath: '/r' }), ...over });
     render(App);
     await bootstrap();
-    await screen.findByTestId('toolbar-repo-name');
+    await screen.findByTestId('toolbar-current-branch');
     await whenIdle();
   }
 
   it("toolbar: all 03 data-testid, current branch, ahead/behind", async () => {
     await openShell();
     for (const id of [
-      'toolbar-repo-name', 'toolbar-current-branch', 'toolbar-undo-btn', 'reflog-panel-btn', 'toolbar-fetch-btn', 'toolbar-pull-btn',
+      'toolbar-current-branch', 'toolbar-undo-btn', 'reflog-panel-btn', 'toolbar-fetch-btn', 'toolbar-pull-btn',
       'toolbar-pull-menu-btn', 'toolbar-push-btn', 'toolbar-ahead-behind', 'toolbar-branch-btn', 'toolbar-stash-btn', 'toolbar-pop-btn',
       'toolbar-search-btn', 'toolbar-palette-btn', 'toolbar-settings-btn',
     ]) expect(tid(id), id).toBeInTheDocument();

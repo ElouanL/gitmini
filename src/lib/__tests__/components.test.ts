@@ -37,7 +37,7 @@ async function openShell(over: Record<string, () => unknown> = {}) {
   }).install();
   render(App);
   await bootstrap();
-  await screen.findByTestId('toolbar-repo-name');
+  await screen.findByTestId('toolbar-current-branch');
   await whenIdle();
 }
 
