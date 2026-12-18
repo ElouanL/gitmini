@@ -5,6 +5,7 @@ import { copyText } from '$lib/clipboard';
 import { registerDialog, openDialog } from '$lib/dialogs/registry';
 import { registerMenuItems } from '$lib/menus/registry';
 import { repo as tabs } from '$lib/stores/repo.svelte';
+import { headBranchName, headOnBranch } from '../branches/common';
 import { staleWorktrees } from './worktree-logic';
 
 registerDialog('worktree-add-dialog', () => import('./WorktreeAddDialog.svelte'));
@@ -46,6 +47,23 @@ registerMenuItems('worktree', [
     order: 10,
     visible: (ctx) => !ctx.target.worktree.isCurrent && !ctx.target.worktree.missing,
     run: (ctx) => void tabs.open(ctx.target.worktree.path),
+  },
+  {
+    id: 'worktree-merge',
+    // The merge dialog of a branch, opened on the branch this worktree has out: what it has not committed is not part of it
+    // (the dialog says so). Nothing to merge from a detached or unborn HEAD, a folder that is gone, or this very worktree.
+    label: (ctx) => t('merge.menu.merge', { name: ctx.target.worktree.head.branch ?? '', head: headBranchName(ctx.session) ?? 'HEAD' }),
+    order: 20,
+    visible: (ctx) => {
+      const w = ctx.target.worktree;
+      return !w.isCurrent && !w.missing && w.head.branch !== null && !w.head.detached && !w.head.unborn && headOnBranch(ctx.session);
+    },
+    // Its branch is mid-flight while an operation runs there: merging it now would take the tip it has not moved yet.
+    enabled: (ctx) => ctx.op.blockReason('write') === null && ctx.target.worktree.op === null,
+    run: async (ctx) => {
+      const branch = ctx.target.worktree.head.branch;
+      if (branch !== null) await openDialog('merge-dialog', { ref: branch });
+    },
   },
   {
     id: 'copy-path',

@@ -6,14 +6,15 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import DialogHost from '$lib/components/dialogs-base/DialogHost.svelte';
 import '$lib/components/dialogs-base/register';
 import { openDialog, preloadDialog } from '$lib/dialogs/registry';
-import type { AppError } from '$lib/ipc/types';
+import type { AppError, BranchCompare, WorktreeInfo } from '$lib/ipc/types';
 import { resolveMenu } from '$lib/menus/registry';
 import { refs } from '$lib/stores/refs.svelte';
 import { repo } from '$lib/stores/repo.svelte';
 import { toast } from '$lib/stores/toast.svelte';
 import { makeRefs, makeMainWorktree, makeRepoInfo, makeWorktree, makeWorktreeChanges } from '$lib/test/fixtures';
 import { resetAll } from '$lib/test/reset';
-import { openTestRepo } from '../test-support';
+import { openTestRepo, oid } from '../test-support';
+import '../merge/register';
 import './register';
 
 const tid = (id: string) => screen.getByTestId(id);
@@ -25,7 +26,7 @@ const login = makeWorktree();
 const created = makeWorktree({ path: '/Users/demo/dev/gitmini-demo-topic', name: 'gitmini-demo-topic', head: { branch: 'topic2', oid: 'a'.repeat(40), detached: false, unborn: false } });
 
 beforeAll(async () => {
-  await Promise.all(['worktree-add-dialog', 'worktree-remove-dialog', 'worktree-prune-dialog'].map((id) => preloadDialog(id)));
+  await Promise.all(['worktree-add-dialog', 'worktree-remove-dialog', 'worktree-prune-dialog', 'merge-dialog'].map((id) => preloadDialog(id)));
 }, 30_000);
 
 beforeEach(() => resetAll({ keepRegistrations: true }));
@@ -284,13 +285,40 @@ describe('menus', () => {
   it('a worktree: open and remove only where they apply, prune only on a stale entry', async () => {
     await openTestRepo({ worktree_list: () => [main, login] });
     await refs.reloadWorktrees();
-    expect(ids({ menu: 'worktree', worktree: login })).toEqual(['worktree-open', 'copy-path', 'worktree-remove']);
+    expect(ids({ menu: 'worktree', worktree: login })).toEqual(['worktree-open', 'worktree-merge', 'copy-path', 'worktree-remove']);
     expect(ids({ menu: 'worktree', worktree: main })).toEqual(['copy-path']);
     const stale = makeWorktree({ missing: true });
     expect(ids({ menu: 'worktree', worktree: stale })).toEqual(['copy-path', 'worktree-prune']);
     // a locked one is shown but greyed: git needs it unlocked first
     const locked = resolveMenu({ menu: 'worktree', worktree: makeWorktree({ locked: '' }) }).find((i) => i.id === 'worktree-remove');
     expect(locked?.disabled).toBe(true);
+  });
+
+  it('Merge is offered where the worktree has a branch to merge, and greyed while an operation runs there', async () => {
+    await openTestRepo({ worktree_list: () => [main, login] });
+    await refs.reloadWorktrees();
+    const merge = (w: WorktreeInfo) => resolveMenu({ menu: 'worktree', worktree: w }).find((i) => i.id === 'worktree-merge');
+    expect(merge(login)?.label).toBe('Merge "feature/login" in "main"');
+    expect(merge(login)?.disabled).toBe(false);
+    expect(merge(main)).toBeUndefined(); // this worktree: nothing to merge into itself
+    expect(merge(makeWorktree({ head: { branch: null, oid: oid('1'), detached: true, unborn: false } }))).toBeUndefined();
+    expect(merge(makeWorktree({ head: { branch: 'fresh', oid: null, detached: false, unborn: true } }))).toBeUndefined();
+    expect(merge(makeWorktree({ missing: true }))).toBeUndefined();
+    expect(merge(makeWorktree({ op: 'rebase' }))?.disabled).toBe(true);
+  });
+
+  it('Merge opens the merge dialog on the branch of the worktree', async () => {
+    const compare: BranchCompare = {
+      branchOid: oid('1'), targetOid: oid('2'), mergeBase: oid('3'), ahead: 0, behind: 2, commits: [], merges: 0, pushed: 0, dirty: false,
+      defaultMergeMessage: "Merge branch 'feature/login' into main",
+    };
+    const fake = await openTestRepo({ worktree_list: () => [main, login], branch_compare: () => compare });
+    await refs.reloadWorktrees();
+    render(DialogHost);
+    void resolveMenu({ menu: 'worktree', worktree: login }).find((i) => i.id === 'worktree-merge')!.run(); // settles when the dialog closes
+    expect(await screen.findByTestId('merge-summary')).toHaveTextContent('Merge "feature/login" (2 commits) in "main"');
+    expect(fake.callsOf('branch_compare')[0]!.args).toEqual({ repoId: 1, branch: null, target: 'feature/login' });
+    expect(maybe('merge-worktree-note')).toBeNull(); // nothing uncommitted there
   });
 
   it('a branch can be checked out in a new worktree unless one already holds it', async () => {
