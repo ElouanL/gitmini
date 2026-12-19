@@ -11,9 +11,14 @@
   import MenuList, { type MenuListItem } from '../menu/MenuList.svelte';
 
   let root: HTMLElement;
+  let strip: HTMLElement;
   let addButton: HTMLButtonElement;
-  let menuOpen = $state(false);
+  let listButton: HTMLButtonElement | undefined = $state();
+  let menu = $state<'add' | 'list' | null>(null);
   let menuPosition = $state({ left: 8, top: 36 });
+  let overflowing = $state(false);
+  let fadeStart = $state(false);
+  let fadeEnd = $state(false);
   const active = $derived(activeSession.current);
   // Worktrees of one repository each have a tab: those say which branch they are on, since the folder alone tells little.
   const worktreeBranch = (owner: Session): string | null =>
@@ -24,20 +29,51 @@
     ...repo.recents.map((recent) => ({
       key: recent.path, label: recent.name, hint: recent.path, testid: 'repo-tabs-recent-item',
       disabled: repo.opening,
-      onselect: () => { menuOpen = false; void repo.open(recent.path); },
+      onselect: () => { menu = null; void repo.open(recent.path); },
     })),
     { key: 'open', label: t('toolbar.openRepo'), testid: 'repo-tabs-open-btn', separatorBefore: repo.recents.length > 0,
-      disabled: repo.opening, onselect: () => { menuOpen = false; void runAction('repo.open'); } },
+      disabled: repo.opening, onselect: () => { menu = null; void runAction('repo.open'); } },
     { key: 'init', label: t('toolbar.initRepo'), testid: 'repo-tabs-init-btn',
-      onselect: () => { menuOpen = false; void runAction('repo.init'); } },
+      onselect: () => { menu = null; void runAction('repo.init'); } },
     { key: 'clone', label: t('toolbar.cloneRepo'), testid: 'repo-tabs-clone-btn',
-      onselect: () => { menuOpen = false; void runAction('repo.clone'); } },
+      onselect: () => { menu = null; void runAction('repo.clone'); } },
   ]);
+  const needsAttention = (owner: Session) => owner.attention || owner.missing;
+  // Every open tab, reachable even when scrolled out of the strip.
+  const tabItems = $derived.by<MenuListItem[]>(() => repo.tabs.map((owner) => ({
+    key: String(owner.repoId), label: `${owner.info?.name ?? ''}${needsAttention(owner) ? ' •' : ''}`,
+    hint: owner.info?.workdir, testid: 'repo-tabs-list-item', current: owner === active,
+    onselect: () => { menu = null; void select(owner); },
+  })));
+  const hiddenAttention = $derived(overflowing && repo.tabs.some((owner) => owner !== active && needsAttention(owner)));
 
   $effect(() => {
     const id = active.repoId;
     void tick().then(() => root?.querySelector<HTMLElement>(`[data-repo-id="${id}"][role="tab"]`)
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
+  });
+
+  function measure(): void {
+    if (!strip) return;
+    const max = strip.scrollWidth - strip.clientWidth;
+    overflowing = max > 1;
+    fadeStart = strip.scrollLeft > 1;
+    fadeEnd = strip.scrollLeft < max - 1;
+  }
+
+  $effect(() => {
+    void repo.tabs;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(strip);
+    void tick().then(measure);
+    // A mouse wheel only reports deltaY; trackpads already scroll sideways natively.
+    const wheel = (event: WheelEvent) => {
+      if (!overflowing || event.deltaX !== 0 || event.ctrlKey) return;
+      event.preventDefault();
+      strip.scrollLeft += event.deltaY;
+    };
+    strip.addEventListener('wheel', wheel, { passive: false });
+    return () => { observer?.disconnect(); strip.removeEventListener('wheel', wheel); };
   });
 
   async function select(owner: Session): Promise<void> {
@@ -60,10 +96,12 @@
     void select(repo.tabs[next]!);
   }
 
-  function toggleMenu(): void {
-    const rect = addButton.getBoundingClientRect();
-    menuPosition = { left: Math.max(8, Math.min(rect.left, window.innerWidth - 328)), top: rect.bottom };
-    menuOpen = !menuOpen;
+  function toggleMenu(kind: 'add' | 'list'): void {
+    const rect = (kind === 'add' ? addButton : listButton!).getBoundingClientRect();
+    // The list sits left of "+", so its panel hangs from the button's right edge.
+    const left = kind === 'add' ? rect.left : rect.right - 320;
+    menuPosition = { left: Math.max(8, Math.min(left, window.innerWidth - 328)), top: rect.bottom };
+    menu = menu === kind ? null : kind;
   }
 
   async function close(owner: Session): Promise<void> {
@@ -73,19 +111,21 @@
   }
 
   function closeMenu(refocus = true): void {
-    menuOpen = false;
-    if (refocus) addButton?.focus();
+    const kind = menu;
+    menu = null;
+    if (refocus) (kind === 'list' ? listButton : addButton)?.focus();
   }
 </script>
 
 <svelte:window onpointerdown={(event) => {
-  if (!(event.target as Element)?.closest('[data-repo-tabs-add]')) closeMenu(false);
+  if (!(event.target as Element)?.closest('[data-repo-tabs-add], [data-repo-tabs-list]')) closeMenu(false);
 }} onkeydown={(event) => {
-  if (menuOpen && event.key === 'Escape') { event.preventDefault(); closeMenu(); }
+  if (menu && event.key === 'Escape') { event.preventDefault(); closeMenu(); }
 }} />
 
 <header class="tabs-bar" data-testid="repo-tabs" bind:this={root}>
-  <div class="tabs" role="tablist" tabindex="-1" aria-label={t('tabs.label')} onkeydown={onkey}>
+  <div class="tabs" class:fade-start={fadeStart} class:fade-end={fadeEnd} role="tablist" tabindex="-1"
+    aria-label={t('tabs.label')} bind:this={strip} onkeydown={onkey} onscroll={measure}>
     {#each repo.tabs as owner (owner)}
       {@const operation = opFor(owner).inflight}
       {@const branch = worktreeBranch(owner)}
@@ -112,11 +152,26 @@
       </div>
     {/each}
   </div>
+  {#if overflowing}
+    <div class="list" data-repo-tabs-list>
+      <button type="button" class="add-button" data-testid="repo-tabs-list-btn" bind:this={listButton}
+        aria-label={t('tabs.list')} title={t('tabs.list')} aria-haspopup="menu" aria-expanded={menu === 'list'}
+        onclick={() => toggleMenu('list')}>
+        <Icon name="chevron-down" size={14} />
+        {#if hiddenAttention}<span class="list-dot" data-testid="repo-tabs-list-attention" aria-hidden="true"></span>{/if}
+      </button>
+      {#if menu === 'list'}
+        <div class="menu-panel" style:left="{menuPosition.left}px" style:top="{menuPosition.top}px">
+          <MenuList items={tabItems} testid="repo-tabs-list-menu" label={t('tabs.list')} onclose={() => closeMenu()} />
+        </div>
+      {/if}
+    </div>
+  {/if}
   <div class="add" data-repo-tabs-add>
     <button type="button" class="add-button" data-testid="repo-tabs-add-btn" bind:this={addButton}
-      aria-label={t('tabs.add')} title={t('tabs.add')} aria-haspopup="menu" aria-expanded={menuOpen}
-      onclick={toggleMenu}><Icon name="plus" size={17} /></button>
-    {#if menuOpen}
+      aria-label={t('tabs.add')} title={t('tabs.add')} aria-haspopup="menu" aria-expanded={menu === 'add'}
+      onclick={() => toggleMenu('add')}><Icon name="plus" size={17} /></button>
+    {#if menu === 'add'}
       <div class="menu-panel" style:left="{menuPosition.left}px" style:top="{menuPosition.top}px">
         <MenuList {items} testid="repo-tabs-menu" label={t('tabs.add')} onclose={() => closeMenu()} />
       </div>
@@ -126,8 +181,17 @@
 
 <style>
   .tabs-bar { display: flex; flex: none; height: 36px; align-items: stretch; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
-  .tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
-  .tab { display: flex; flex: none; align-items: center; max-width: 250px; border-right: 1px solid var(--border); border-top: 2px solid transparent; color: var(--fg-muted); }
+  /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
+  .tabs { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
+  .tabs.fade-end { -webkit-mask-image: linear-gradient(to left, transparent, #000 24px); mask-image: linear-gradient(to left, transparent, #000 24px); }
+  .tabs.fade-start.fade-end {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  }
+  /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
+  .tab { display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; border-right: 1px solid var(--border); border-top: 2px solid transparent; color: var(--fg-muted); }
   .tab.active { color: var(--fg); background: var(--bg); border-top-color: var(--accent); }
   .tab:hover { background: var(--row-hover); }
   .select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 14px; height: 100%; background: transparent; color: inherit; border: 0; cursor: pointer; }
@@ -139,8 +203,10 @@
   .wt-branch { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--fg-muted); }
   .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
-  .add { position: relative; flex: none; }
-  .add-button { width: 38px; height: 100%; }
+  .add, .list { position: relative; flex: none; }
+  .add-button { position: relative; width: 38px; height: 100%; }
+  .list .add-button { width: 28px; border-left: 1px solid var(--border); }
+  .list-dot { position: absolute; top: 9px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
   .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 </style>

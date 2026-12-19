@@ -3,6 +3,7 @@
 export default {
   "tabs.label": "Open projects",
   "tabs.add": "Open a project",
+  "tabs.list": "All open projects",
   "tabs.close": "Close {name}",
   "tabs.busy": "An operation is under way on this project",
   "tabs.attention": "This project requires your attention",

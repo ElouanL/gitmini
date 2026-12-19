@@ -5,6 +5,8 @@
     testid: string;
     disabled?: boolean;
     danger?: boolean;
+    /** Marks the entry that reflects the current state (e.g. the active tab). */
+    current?: boolean;
     separatorBefore?: boolean;
     hint?: string;
     onselect: () => void;
@@ -63,6 +65,8 @@
       role="menuitem"
       class="item"
       class:danger={item.danger}
+      class:current={item.current}
+      aria-current={item.current ? 'true' : undefined}
       data-testid={item.testid}
       disabled={item.disabled}
       onclick={() => item.onselect()}
@@ -112,6 +116,10 @@
   }
   .item.danger {
     color: var(--danger);
+  }
+  .item.current {
+    color: var(--accent);
+    font-weight: 600;
   }
   .label {
     overflow: hidden;
