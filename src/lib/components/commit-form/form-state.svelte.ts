@@ -5,6 +5,7 @@ import { scopedStore, type Session } from '$lib/stores/session.svelte';
 import { commands } from '$lib/ipc/commands';
 import type { CommitCreateResult } from '$lib/ipc/commands';
 import { t } from '$i18n/index';
+import { closeGoneDiff } from '../diff/open-diff';
 import { offerUndo } from '../flows/undo/offer-undo';
 import { buildMessage, joinMessage, mergeSummary, splitMessage } from './commit-logic';
 
@@ -184,6 +185,8 @@ export class CommitFormState {
         status.apply(r.status);
         this.#committed();
         graph.selectCommit(r.oid);
+        // The diff of what was just committed has nothing left to show: back to the graph, with the new commit selected.
+        closeGoneDiff(this.owner);
         // Toast of cancellation (`toast-undo-btn`) instead of a success toast; re-read `undo_peek`, without holding the writing lock.
         void offerUndo(t(amend ? 'wt.amended' : 'wt.committed', { summary: msg.summary }), amend ? 'amend' : 'commit', this.owner);
         return r;
