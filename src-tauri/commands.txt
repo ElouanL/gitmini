@@ -3,6 +3,7 @@ repo_open
 repo_close
 repo_activate
 repo_recent_list
+repo_icon
 settings_get
 settings_set
 open_external

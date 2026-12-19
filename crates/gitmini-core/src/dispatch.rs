@@ -8,13 +8,14 @@ use serde_json::Value;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-/// The 88 orders in the contract.
-pub const COMMANDS: [&str; 88] = [
+/// The 89 orders in the contract.
+pub const COMMANDS: [&str; 89] = [
     "app_info",
     "repo_open",
     "repo_close",
     "repo_activate",
     "repo_recent_list",
+    "repo_icon",
     "settings_get",
     "settings_set",
     "open_external",
@@ -124,6 +125,7 @@ pub async fn invoke(state: &AppState, command: &str, args: Value) -> AppResult<V
         "repo_activate" => ser(crate::repo::repo_activate(state, de(args)?).await?),
         "repo_close" => ser(crate::repo::repo_close(state, de(args)?).await?),
         "repo_recent_list" => ser(crate::repo::repo_recent_list(state).await?),
+        "repo_icon" => ser(crate::read::icon::repo_icon(state, de(args)?).await?),
         "settings_get" => ser(crate::settings::settings_get(state).await?),
         "settings_set" => ser(crate::settings::settings_set(state, de(args)?).await?),
         "open_external" => ser(crate::repo::open_external(state, de(args)?).await?),
@@ -229,10 +231,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eighty_eight_unique_commands() {
+    fn eighty_nine_unique_commands() {
         let mut v = COMMANDS.to_vec();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), 88);
+        assert_eq!(v.len(), 89);
     }
 }

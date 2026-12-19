@@ -17,6 +17,7 @@
     "allow-repo-close",
     "allow-repo-activate",
     "allow-repo-recent-list",
+    "allow-repo-icon",
     "allow-settings-get",
     "allow-settings-set",
     "allow-open-external",
