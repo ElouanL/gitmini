@@ -4,8 +4,9 @@ export const ICONS = {
   pull: 'M12 4v12 M7 11l5 5 5-5 M5 20h14',
   push: 'M12 20V8 M7 13l5-5 5 5 M5 4h14',
   branch: 'M6 3v12 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M18 9a9 9 0 0 1-9 9',
-  stash: 'M3 8l9-5 9 5v9l-9 5-9-5z M3 8l9 5 9-5 M12 13v9',
-  pop: 'M4 14h16v6H4z M12 3v8 M8.5 6.5L12 3l3.5 3.5',
+  // Stash and pop are one inbox tray: the changes go down into it, and come back up out of it.
+  stash: 'M4 13h4l1 2h6l1-2h4 M4 13v6h16v-6 M12 3v8 M8.5 7.5L12 11l3.5-3.5',
+  pop: 'M4 13h4l1 2h6l1-2h4 M4 13v6h16v-6 M12 11V3 M8.5 6.5L12 3l3.5 3.5',
   filter: 'M3 5h18l-7 8v6l-4 2v-8z',
   search: 'M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14z M16 16l5 5',
   palette: 'M4 5h16v14H4z M7 10l3 2-3 2 M12 15h5',
