@@ -1,4 +1,4 @@
-//! Consistency of the contract IPC (, §5.4 §10): the orders recorded are exactly the 83 of the contract,
+//! Consistency of the contract IPC (, §5.4 §10): the orders recorded are exactly the 89 of the contract,
 //! `commands.txt` and `capabilities/default.json` take them back in the same way, the security of the WebView is that of
 //! of , and the commands actually pass through the ACL and the deserialization flat arguments.
 use std::collections::BTreeSet;
@@ -27,8 +27,8 @@ fn registered() -> BTreeSet<String> {
 }
 
 #[test]
-fn registered_commands_are_exactly_the_83_of_the_contract() {
-    assert_eq!(COMMAND_NAMES.len(), 83, "01 §5.3 : 83 commandes");
+fn registered_commands_are_exactly_the_88_of_the_contract() {
+    assert_eq!(COMMAND_NAMES.len(), 89, "01 §5.3 : 89 commandes");
     assert_eq!(registered().len(), COMMAND_NAMES.len(), "no duplicate");
     let contract = contract_commands();
     let all: BTreeSet<String> = ALL_COMMAND_NAMES
@@ -92,7 +92,7 @@ fn desktop_commands_are_exactly_the_updater_contract() {
 }
 
 #[test]
-fn capability_grants_the_app_commands_and_only_core_event_and_dialog_open() {
+fn capability_grants_the_app_commands_and_only_core_event_window_drag_and_dialog_open() {
     let capability: Value = serde_json::from_str(&read("capabilities/default.json")).unwrap();
     assert_eq!(capability["windows"], json!(["main"]));
     let granted: BTreeSet<String> = capability["permissions"]
@@ -106,6 +106,8 @@ fn capability_grants_the_app_commands_and_only_core_event_and_dialog_open() {
         "core:event:allow-listen",
         "core:event:allow-unlisten",
         "core:event:allow-emit",
+        "core:window:allow-start-dragging",
+        "core:window:allow-internal-toggle-maximize",
         "dialog:allow-open",
     ]
     .map(String::from)

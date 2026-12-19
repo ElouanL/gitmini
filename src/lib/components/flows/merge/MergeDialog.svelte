@@ -42,6 +42,9 @@
   const preview = new MergePreviewLoader();
 
   const head = $derived(headBranchName() ?? 'HEAD');
+  /** Another worktree has this branch out: what it has not committed yet is not part of the merge. */
+  const holder = $derived(refs.worktreeOfBranch(ref));
+  const heldChanges = $derived(holder ? (refs.worktreeChanges[holder.path]?.files ?? 0) : 0);
   const kind = $derived(compare ? mergeKind(compare) : null);
   const mode = $derived(kind ? effectiveMode(kind, chosen) : chosen);
   const showMessage = $derived(kind ? willCreateMergeCommit(kind, mode) : false);
@@ -163,6 +166,9 @@
   {:else}
     <p class="summary" data-testid="merge-summary">{summary}</p>
     <p class="hint" data-testid="merge-ff-hint" data-kind={kind ?? undefined}>{hint}</p>
+    {#if holder && heldChanges > 0}
+      <p class="hint" data-testid="merge-worktree-note">{tp('merge.worktree.uncommitted', heldChanges, { name: holder.name })}</p>
+    {/if}
     <MergePreviewNote value={preview.state} testid="merge-preview" />
 
     <fieldset class="modes" disabled={!compare}>

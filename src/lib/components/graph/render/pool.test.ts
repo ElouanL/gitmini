@@ -63,15 +63,15 @@ describe("row pool", () => {
     const s = pool.slots[0]!;
     bindRow(s, desc({ labels: layoutLabels([label('main', "local", true), label('origin/main', 'remote'), label('v1', 'tag'), label('w', "local")]) }));
     const refs = q(s.el, 'graph-ref-label') as HTMLElement[];
-    // 3 pellets (hand
-    expect(refs.map((r) => r.dataset.ref)).toEqual(['refs/heads/main', 'refs/remotes/origin/main', 'refs/heads/w']);
-    expect(refs.map((r) => r.dataset.refKind)).toEqual(["local", 'remote', "local"]);
+    // The first label only (main and its remote count as one); the others are behind the badge.
+    expect(refs.map((r) => r.dataset.ref)).toEqual(['refs/heads/main', 'refs/remotes/origin/main']);
+    expect(refs.map((r) => r.dataset.refKind)).toEqual(["local", 'remote']);
     // HTML5 `draggable` never landed; data-drag-source for branches
     expect(refs.every((r) => !r.hasAttribute('draggable'))).toBe(true);
-    expect(refs.map((r) => r.dataset.dragSource)).toEqual(['true', 'true', 'true']);
+    expect(refs.map((r) => r.dataset.dragSource)).toEqual(['true', 'true']);
     expect(q(s.el, 'graph-ref-overflow')[0]).toHaveProperty('hidden', false);
-    expect(q(s.el, 'graph-ref-overflow')[0]!.textContent).toBe('+1');
-    expect((q(s.el, 'graph-ref-overflow')[0] as HTMLElement).title).toContain('v1');
+    expect(q(s.el, 'graph-ref-overflow')[0]!.textContent).toBe('+2');
+    expect((q(s.el, 'graph-ref-overflow')[0] as HTMLElement).getAttribute('aria-label')).toContain('v1');
   });
 
   it("a tag is not a source of drag and drop", () => {
@@ -107,6 +107,23 @@ describe("row pool", () => {
     bindRow(s, desc());
     expect(s.marker.hasAttribute('data-testid')).toBe(false);
     expect(s.marker.hidden).toBe(true);
+  });
+
+  it("another worktree's WIP line has its own marker, carries the worktree and shows the same counters", () => {
+    const { pool } = setup();
+    const s = pool.slots[0]!;
+    bindRow(s, desc({ kind: 'worktree-wip', index: -2, summary: '// WIP in login', worktree: '/w/login', wip: { unstaged: 2, staged: 0, conflicts: 0 } }));
+    expect(s.el.dataset.kind).toBe('worktree-wip');
+    expect(s.el.dataset.worktree).toBe('/w/login');
+    expect(s.marker.getAttribute('data-testid')).toBe('graph-worktree-wip-row');
+    expect(s.marker.dataset.worktree).toBe('/w/login');
+    expect(s.el.textContent).toContain('// WIP in login');
+    expect(s.el.textContent).toContain('✎ 2');
+    // the slot is recycled for a commit: nothing of the worktree stays behind
+    bindRow(s, desc());
+    expect(s.el.hasAttribute('data-worktree')).toBe(false);
+    expect(s.marker.hasAttribute('data-worktree')).toBe(false);
+    expect(s.marker.hasAttribute('data-testid')).toBe(false);
   });
 
   it("Conflict-free WIP: no red badge", () => {
@@ -154,6 +171,14 @@ describe("row pool", () => {
     expect(s.el.getAttribute('aria-selected')).toBe('true');
     setSelected(s, false);
     expect(s.el.dataset.selected).toBe('false');
+  });
+
+  it("filtered: data-filtered on the rows a filter does not match, off by default", () => {
+    const { pool } = setup();
+    bindRow(pool.slots[0]!, desc());
+    expect(pool.slots[0]!.el.dataset.filtered).toBe('false');
+    bindRow(pool.slots[0]!, desc({ filtered: true }));
+    expect(pool.slots[0]!.el.dataset.filtered).toBe('true');
   });
 
   it("dim: data-dim for the opacity of commits off-line HEAD", () => {

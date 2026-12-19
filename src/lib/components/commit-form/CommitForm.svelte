@@ -215,13 +215,13 @@
     margin: 0;
     padding: 6px 8px;
     border: 1px solid var(--warn);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     font-size: 12px;
     color: var(--warn);
   }
   .hook {
     border: 1px solid var(--danger);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg);
     font-size: 12px;
   }

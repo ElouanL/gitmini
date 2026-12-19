@@ -103,7 +103,7 @@ describe("derived texts", () => {
     expect(remoteTrackingCount(null, 'origin')).toBe(0);
     expect(remoteRemoveMessage('upstream', 12)).toBe("Remove the upstream remote and its 12 tracking branches?");
     expect(remoteRemoveMessage('upstream', 1)).toBe("Delete the upstream remote and its tracking branch?");
-    expect(remoteRemoveMessage('upstream', 0)).toBe("Remove the upstream Remote?");
+    expect(remoteRemoveMessage('upstream', 0)).toBe("Remove the upstream remote?");
   });
   it("githubRemoteFor: remote from the upstream, otherwise origin", () => {
     const remotes = [remote('origin', true), remote('fork', false), remote('gh2', true)];

@@ -62,16 +62,15 @@
     gap: 10px;
     min-height: 40px;
     padding: 6px 12px;
-    background: var(--bg-elev);
+    background: var(--warn-soft);
     border-bottom: 1px solid var(--border);
-    border-left: 4px solid var(--warn);
     z-index: var(--z-banner);
   }
   .banner[data-phase='conflict'] {
-    border-left-color: var(--danger);
+    background: var(--danger-soft);
   }
   .banner[data-phase='running'] {
-    border-left-color: var(--accent);
+    background: var(--info-soft);
   }
   .dot {
     width: 8px;

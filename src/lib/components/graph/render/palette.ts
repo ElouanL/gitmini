@@ -9,7 +9,6 @@ export interface Palette {
   selected: string;
   hover: string;
   accent: string;
-  warn: string;
 }
 
 /** Folding values (clear theme of 03) when CSS variables are not available (jsdom, tests). */
@@ -20,7 +19,6 @@ export const FALLBACK_PALETTE: Palette = {
   selected: '#dbe7fd',
   hover: '#eef2f8',
   accent: '#2f6fde',
-  warn: '#b7791f',
 };
 
 export function readPalette(el: Element | null = typeof document !== 'undefined' ? document.documentElement : null): Palette {
@@ -34,6 +32,5 @@ export function readPalette(el: Element | null = typeof document !== 'undefined'
     selected: v('--row-selected', FALLBACK_PALETTE.selected),
     hover: v('--row-hover', FALLBACK_PALETTE.hover),
     accent: v('--accent', FALLBACK_PALETTE.accent),
-    warn: v('--warn', FALLBACK_PALETTE.warn),
   };
 }

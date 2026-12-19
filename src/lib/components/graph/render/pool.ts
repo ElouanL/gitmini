@@ -12,8 +12,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const TAG_PATH = 'M3 12V4h8l10 10-8 8z M7.5 8.5h.01';
 
 export interface RowDesc {
-  kind: 'wip' | 'commit' | 'stash' | 'skeleton';
-  /** Real rang (−1 for WIP). */
+  kind: 'wip' | 'worktree-wip' | 'commit' | 'stash' | 'skeleton';
+  /** Real rang (−1 for WIP; `worktree-wip` lines are above it). */
   index: number;
   oid: string;
   stashIndex: number | null;
@@ -29,8 +29,12 @@ export interface RowDesc {
   labels: LabelLayout | null;
   /** WIP line meters. */
   wip: { unstaged: number; staged: number; conflicts: number } | null;
+  /** `worktree-wip` only: the root of the worktree the line stands for. */
+  worktree?: string;
   /** Off line HEAD (opacity 0.75 if `graph.dimUnreachable`). */
   dim: boolean;
+  /** A filter is in force and this row does not match it (text much lighter; the graph fades on the canvas). */
+  filtered?: boolean;
   /** Accessible text of the line. */
   label: string;
   /** Root of a superficial repository (shallow): `⋯` under the node (`graph-shallow-marker`), in the `lane` lane. */
@@ -46,7 +50,7 @@ interface PartEl {
   ref: string;
 }
 
-interface PillEl {
+export interface PillEl {
   root: HTMLSpanElement;
   parts: [PartEl, PartEl];
   sep: HTMLSpanElement;
@@ -107,7 +111,7 @@ function makePart(doc: Document): PartEl {
   return { el: span, icon, text, ref: '' };
 }
 
-function makePill(doc: Document): PillEl {
+export function makePill(doc: Document): PillEl {
   const root = el(doc, 'span', 'gr-pill');
   const a = makePart(doc);
   const sep = el(doc, 'span', 'gr-pill-sep');
@@ -211,7 +215,7 @@ function bindPart(part: PartEl, p: PillPart | null, color: number): void {
   setText(part.text, p.text);
 }
 
-function bindPill(pill: PillEl, p: Pill | null, color: number): void {
+export function bindPill(pill: PillEl, p: Pill | null, color: number): void {
   if (!p) {
     pill.root.hidden = true;
     bindPart(pill.parts[0], null, color);
@@ -236,9 +240,12 @@ export function bindRow(s: Slot, d: RowDesc): void {
   setAttr(row, 'data-testid', 'graph-row');
   setAttr(row, 'data-index', String(d.index));
   setAttr(row, 'data-oid', d.oid);
+  if (d.worktree !== undefined) setAttr(row, 'data-worktree', d.worktree);
+  else row.removeAttribute('data-worktree');
   setAttr(row, 'data-kind', d.kind === 'skeleton' ? 'commit' : d.kind);
   setAttr(row, 'data-loaded', d.kind === 'skeleton' ? 'false' : 'true');
   setAttr(row, 'data-dim', d.dim ? 'true' : 'false');
+  setAttr(row, 'data-filtered', d.filtered ? 'true' : 'false');
   setAttr(row, 'aria-label', d.label);
 
   // Marqueur WIP / stash.
@@ -248,18 +255,28 @@ export function bindRow(s: Slot, d: RowDesc): void {
     setAttr(s.marker, 'data-kind', 'wip');
     s.marker.removeAttribute('data-stash-index');
     s.marker.removeAttribute('data-oid');
+    s.marker.removeAttribute('data-worktree');
+  } else if (d.kind === 'worktree-wip') {
+    s.marker.hidden = false;
+    setAttr(s.marker, 'data-testid', 'graph-worktree-wip-row');
+    setAttr(s.marker, 'data-kind', 'worktree-wip');
+    setAttr(s.marker, 'data-worktree', d.worktree ?? '');
+    s.marker.removeAttribute('data-stash-index');
+    s.marker.removeAttribute('data-oid');
   } else if (d.kind === 'stash') {
     s.marker.hidden = false;
     setAttr(s.marker, 'data-testid', 'graph-stash-row');
     setAttr(s.marker, 'data-stash-index', String(d.stashIndex ?? 0));
     setAttr(s.marker, 'data-oid', d.oid);
     s.marker.removeAttribute('data-kind');
+    s.marker.removeAttribute('data-worktree');
   } else {
     s.marker.hidden = true;
     s.marker.removeAttribute('data-testid');
     s.marker.removeAttribute('data-stash-index');
     s.marker.removeAttribute('data-oid');
     s.marker.removeAttribute('data-kind');
+    s.marker.removeAttribute('data-worktree');
   }
 
   // Tags of refs.
@@ -270,7 +287,8 @@ export function bindRow(s: Slot, d: RowDesc): void {
   if (l && l.hidden > 0) {
     s.overflow.hidden = false;
     setText(s.overflowText, `+${l.hidden}`);
-    setAttr(s.overflow, 'title', l.tooltip);
+    // No native tooltip: the list opens over the line (render/ref-stack.ts); the name of every label stays available to readers.
+    setAttr(s.overflow, 'aria-label', t('graph.refs.more', { n: l.hidden, list: l.tooltip.split('\n').join(', ') }));
   } else s.overflow.hidden = true;
 
   // Root of a superficial repository.
@@ -309,6 +327,7 @@ export function clearRow(s: Slot): void {
   s.kind = '';
   s.oid = '';
   s.index = -2;
+  s.el.removeAttribute('data-worktree');
   s.marker.removeAttribute('data-testid');
   s.shallow.removeAttribute('data-testid');
   s.shallow.hidden = true;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-repo-icon"
+description = "Enables the repo_icon command without any pre-configured scope."
+commands.allow = ["repo_icon"]
+
+[[permission]]
+identifier = "deny-repo-icon"
+description = "Denies the repo_icon command without any pre-configured scope."
+commands.deny = ["repo_icon"]

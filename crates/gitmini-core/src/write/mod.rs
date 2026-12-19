@@ -19,6 +19,7 @@ pub mod stash;
 pub mod tag;
 pub mod todo;
 pub mod undo;
+pub mod worktree;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

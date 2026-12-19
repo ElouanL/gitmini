@@ -272,8 +272,8 @@
     flex-direction: column;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dialog);
     overflow: hidden;
   }
   .search {
@@ -301,7 +301,7 @@
     gap: 12px;
     height: 32px;
     padding: 0 12px;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     cursor: pointer;
   }
   li.active {

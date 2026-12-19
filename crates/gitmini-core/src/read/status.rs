@@ -440,6 +440,16 @@ fn gather_events(
     Ok((events, untracked_dropped))
 }
 
+/// The changed files of `h`, as `compute_status` lists them (and whether that list is cut), without the rest of the
+/// snapshot (HEAD, upstream counts): what the counters of another worktree need.
+pub(crate) fn compute_files(h: &RepoHandle) -> AppResult<(Vec<FileStatus>, bool)> {
+    let _span = tracing::info_span!("status.files").entered();
+    let repo = fresh_repo(h)?;
+    let (events, untracked_dropped) = gather_events(&repo, Some(UNTRACKED_COLLECT_CAP), true)?;
+    let (files, truncated) = assemble(events, STATUS_CAP);
+    Ok((files, truncated || untracked_dropped))
+}
+
 fn compute_status(h: &RepoHandle) -> AppResult<StatusSnapshot> {
     let _span = tracing::info_span!("status").entered();
     let repo = fresh_repo(h)?;

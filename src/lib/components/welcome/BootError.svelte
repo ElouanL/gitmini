@@ -29,7 +29,7 @@
     padding: 32px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
   }
   p {
     margin: 8px 0 16px;

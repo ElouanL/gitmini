@@ -3,6 +3,7 @@ repo_open
 repo_close
 repo_activate
 repo_recent_list
+repo_icon
 settings_get
 settings_set
 open_external
@@ -20,6 +21,8 @@ rebase_todo_preview
 stash_list
 stash_show
 remote_list
+worktree_list
+worktree_changes
 undo_peek
 stage_paths
 stage_all
@@ -39,6 +42,9 @@ branch_checkout
 branch_rename
 branch_delete
 branch_reset
+worktree_add
+worktree_remove
+worktree_prune
 tag_create
 tag_delete
 tag_push

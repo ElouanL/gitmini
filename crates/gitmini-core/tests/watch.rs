@@ -657,6 +657,116 @@ async fn rob_12_linked_worktree_watches_the_common_dir() {
     );
 }
 
+/// The worktree list changes without the opened one doing anything: another worktree is added, locked, moved onto
+/// another branch, runs an operation or is removed from a terminal. Each is reported as `refs`, in both watching modes
+/// (one watch per folder must also see the new `worktrees/<id>` folder come, and what is written in it).
+#[tokio::test]
+async fn other_worktrees_changing_are_reported_as_refs() {
+    for per_dir in [false, true] {
+        init();
+        let (_tmp, root) = tempdir();
+        let main = root.join("main");
+        init_repo(&main, true);
+        // Existing branches: adding a worktree on one, or moving onto one, creates no ref, so only the
+        // worktree files can raise the event.
+        git(&main, &["branch", "a"]);
+        git(&main, &["branch", "b"]);
+        let o = open_quiet(&root, &main).await;
+        if per_dir {
+            restart_watcher(&o.repo, per_dir_config()).await;
+            settle(&o.app.sink, Duration::from_millis(400)).await;
+        }
+        o.app.sink.clear();
+        let linked = root.join("linked");
+        let linked_arg = linked.to_str().unwrap();
+        let expect_refs = |what: &'static str| {
+            let sink = o.app.sink.clone();
+            async move {
+                wait_changed(&sink, 1).await;
+                let kinds = kinds_after_settle(&sink).await;
+                assert!(kinds.contains(&Refs), "per_dir={per_dir} {what}: {kinds:?}");
+                sink.clear();
+            }
+        };
+
+        git(&main, &["worktree", "add", "-q", linked_arg, "a"]);
+        expect_refs("add").await;
+        git(&main, &["worktree", "lock", "--reason", "usb", linked_arg]);
+        expect_refs("lock").await;
+        git(&main, &["worktree", "unlock", linked_arg]);
+        expect_refs("unlock").await;
+        // the linked worktree moves onto another branch: its own HEAD, under `worktrees/linked/`
+        git(&linked, &["checkout", "-q", "b"]);
+        expect_refs("checkout in the other worktree").await;
+        // an operation starts and ends there: its marker file appears and goes
+        let marker = main.join(".git/worktrees/linked/MERGE_HEAD");
+        std::fs::write(&marker, format!("{}\n", git(&main, &["rev-parse", "HEAD"]))).unwrap();
+        expect_refs("operation starts").await;
+        std::fs::remove_file(&marker).unwrap();
+        expect_refs("operation ends").await;
+        git(&main, &["worktree", "remove", "--force", linked_arg]);
+        expect_refs("remove").await;
+    }
+}
+
+/// `git worktree lock` on the worktree that is open changes its own line in the list.
+#[tokio::test]
+async fn locking_the_open_worktree_is_reported() {
+    init();
+    let (_tmp, root) = tempdir();
+    let main = root.join("main");
+    init_repo(&main, true);
+    let linked = root.join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let o = open_quiet(&root, &linked).await;
+    git(&main, &["worktree", "lock", linked.to_str().unwrap()]);
+    wait_changed(&o.app.sink, 1).await;
+    let kinds = kinds_after_settle(&o.app.sink).await;
+    assert!(kinds.contains(&Refs), "{kinds:?}");
+}
+
+/// Seen from a linked worktree, the main worktree's `HEAD` is `<common_dir>/HEAD`.
+#[tokio::test]
+async fn the_main_worktree_changing_branch_is_reported_to_a_linked_one() {
+    init();
+    let (_tmp, root) = tempdir();
+    let main = root.join("main");
+    init_repo(&main, true);
+    let linked = root.join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            linked.to_str().unwrap(),
+        ],
+    );
+    git(&main, &["branch", "main-moves"]);
+    let o = open_quiet(&root, &linked).await;
+    // An existing branch: only `<common_dir>/HEAD` is rewritten, no ref is created.
+    git(&main, &["checkout", "-q", "main-moves"]);
+    wait_changed(&o.app.sink, 1).await;
+    let kinds = kinds_after_settle(&o.app.sink).await;
+    assert!(kinds.contains(&Refs), "{kinds:?}");
+    assert!(
+        !kinds.contains(&Head),
+        "its own HEAD did not move: {kinds:?}"
+    );
+}
+
 //
 /// ROB-11 (I, simulated overflow): all Kinds.
 #[tokio::test]

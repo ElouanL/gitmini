@@ -17,6 +17,7 @@ export async function openTestRepo(handlers: Record<string, Handler> = {}, info:
     refs_list: () => makeRefs(),
     remote_list: () => [],
     stash_list: () => [],
+    worktree_list: () => [],
     status_get: () => makeStatus({ files: [] }),
     undo_peek: () => makeUndo(false),
     ...handlers,

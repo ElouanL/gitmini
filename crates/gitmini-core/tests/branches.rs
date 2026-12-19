@@ -1010,7 +1010,7 @@ async fn br_11_a_branch_checked_out_in_another_worktree_is_refused() {
     );
     let path = detail_str(&e, "path").unwrap();
     assert!(
-        path.ends_with("/repo"),
+        std::path::Path::new(&path).ends_with("repo"),
         "the path of the main worktree : {path}"
     );
 
@@ -1024,7 +1024,7 @@ async fn br_11_a_branch_checked_out_in_another_worktree_is_refused() {
         Some("checked-out-elsewhere")
     );
     let path = detail_str(&e, "path").unwrap();
-    assert!(path.ends_with("/wt"), "{path}");
+    assert!(std::path::Path::new(&path).ends_with("wt"), "{path}");
     assert!(
         e.message.contains("checked out") && e.message.contains(&path),
         "le message nomme le worktree : {}",

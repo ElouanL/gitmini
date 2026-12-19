@@ -3,6 +3,7 @@
   import { bootstrap } from '$lib/bootstrap';
   import { lifecycle } from '$lib/lifecycle.svelte';
   import UpdateBanner from '$lib/components/banner/UpdateBanner.svelte';
+  import { TRAFFIC_LIGHTS_ROOM, overlayTitleBar } from '$lib/window-chrome';
   import { dialogStack } from '$lib/dialogs/stack.svelte';
   import { app } from '$lib/stores/app.svelte';
   import { repo } from '$lib/stores/repo.svelte';
@@ -23,14 +24,15 @@
   const modal = $derived(dialogStack.entries.length > 0);
   // Direct opening (`AppInfo.initialPath`) underway: no open repository or opening error at the moment.
   const opening = $derived(repo.opening || (app.info?.initialPath != null && !repo.openError && !repo.isOpen && !repo.attempted));
+  const overlay = overlayTitleBar();
 </script>
 
 <svelte:window onkeydown={handleGlobalKeydown} onpagehide={() => void app.flush()} onbeforeunload={() => void app.flush()} />
 
-<div class="application">
+<div class="application" class:overlay style:--lights="{TRAFFIC_LIGHTS_ROOM}px">
 <UpdateBanner />
 <div class="root" inert={modal || lifecycle.updating}>
-  {#if app.ready && !app.gitError && !app.bootError}<RepoTabs />{/if}
+  {#if app.ready && !app.gitError && !app.bootError}<RepoTabs />{:else if overlay}<div class="drag-top" data-tauri-drag-region></div>{/if}
   <div class="content" id="repo-panel" role={repo.isOpen ? 'tabpanel' : undefined} aria-labelledby={repo.isOpen ? `repo-tab-${repo.id}` : undefined}>
   {#if app.bootError}
     <BootError error={app.bootError} retry={() => void bootstrap()} />
@@ -68,6 +70,10 @@
   }
   .application { height: 100%; display: flex; flex-direction: column; }
   .content { flex: 1; min-height: 0; }
+  /* macOS: no title bar of its own. The traffic lights sit at the top left: the update banner leaves room, and the screens
+     without tabs keep a strip to drag the window by. */
+  .application.overlay :global(.update-banner) { padding-left: var(--lights); }
+  .drag-top { flex: none; height: var(--size-tabs-bar); }
   .splash {
     height: 100%;
     background: var(--bg);

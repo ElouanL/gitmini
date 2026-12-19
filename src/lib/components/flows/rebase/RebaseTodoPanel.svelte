@@ -438,7 +438,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: var(--row-height);
+    min-height: var(--size-row);
   }
   .handle {
     flex: none;
@@ -449,7 +449,7 @@
     height: 24px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--fg-muted);
     cursor: grab;
@@ -495,7 +495,7 @@
     margin: 0 0 8px;
     padding: 6px 8px;
     border: 1px solid var(--warn);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .warning :global(svg) {
     flex: none;

@@ -93,7 +93,7 @@
     padding: 6px 8px;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
     font-size: 12px;
   }

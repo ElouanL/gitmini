@@ -5,7 +5,7 @@ export default {
   'history.action.noFile': 'Open a file first',
   'history.action.uncommitted': 'This file is not committed yet',
 
-  'menu.item.file-history': 'File History',
+  'menu.item.file-history': 'File history',
   'menu.item.file-blame': 'Blame',
 
   'history.diff.history': 'History',

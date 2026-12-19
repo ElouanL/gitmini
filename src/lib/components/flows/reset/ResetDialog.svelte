@@ -110,7 +110,7 @@
     align-items: flex-start;
     padding: 6px 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     cursor: pointer;
   }
   .mode.selected {
@@ -128,6 +128,6 @@
     margin: 12px 0 0;
     padding: 8px;
     border: 1px solid var(--danger);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
 </style>

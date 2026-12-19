@@ -1,6 +1,6 @@
 // Transport in memory to see the IU without backend: `pnpm dev` then http://localhost:1420/?mock=1 (development SEULEMENT:
 // never included in the production build, `bootstrap.ts` is just behind `import.meta.env.DEV`).
-// Scenarios: `?mock=1&scenario=`  `default` - I'm sorry. `conflict` - I'm sorry. `detached` - I'm sorry. `empty` - I'm sorry. `gitold` - I'm sorry. `gitmissing` - I'm sorry. `slow` - I'm sorry. `degraded` - I'm sorry. `recovered` .
+// Scenarios: `?mock=1&scenario=`  `default` - I'm sorry. `conflict` - I'm sorry. `detached` - I'm sorry. `empty` - I'm sorry. `gitold` - I'm sorry. `gitmissing` - I'm sorry. `slow` - I'm sorry. `degraded` - I'm sorry. `recovered` . `worktrees` - several worktrees, in every state.
 //   `folders`: many prefixed branches and tags, to try the sidebar folders and filter.
 //   `conflict` also lists two conflicted files with their conflict diff (markers, ours, theirs; see ./conflict-sim.ts): "Take ours / theirs"
 //   and "Mark as resolved" resolve them.
@@ -14,15 +14,18 @@
 //   buttons of their diff, or a commit's file list (commits 12, 18, 24, 31, 37, 44, 48, 52), open them; "Follow renames" works.
 //   "Edit message..." on a commit of `main` (menu, or the button next to the commit title) rewords it: the graph and the details show
 //   the new message, and the undo toast puts the previous one back.
+//   `worktrees`: the sidebar lists several worktrees and the graph shows a WIP line for `login` (3 files) and `fix` (1). "New worktree..." adds
+//   one (`feature/login` is refused: held elsewhere), "Remove worktree..." removes one (`login` and `fix` have changes, so they are stashed first)
+//   and "Prune stale worktrees..." forgets `gitmini-demo-old`.
 //   The palette (Mod+K) lists branches (`@`), commits (`#`, searched by subject or sha) and repositories (`/`); the commands
 //   run last come first and are kept as the `palette.recent` setting.
 // Driver from console: `__mock.emit('repo:changed', { repoId: 1, kinds: ['refs'] })`, `__mock.state`,
 // `__mock.advanceAutoFetch(5 * 60_000)` (after choosing an interval in Settings: each background fetch finds one more upstream commit).
 import { dispatchEvent, type EventMap } from '../ipc/events';
 import type { EventName, Transport, Unlisten } from '../ipc/transport';
-import type { AppError, BranchCompare, ConflictKind, ConflictView, DiscardedFile, DiscardSource, FileStatus, LogPage, MergePreview, RefsSnapshot, RepoInfo, RepoOpState, TagInfo, TodoItem, UndoStatus } from '../ipc/types';
+import type { AppError, BranchCompare, ConflictKind, ConflictView, DiscardedFile, DiscardSource, FileStatus, LogFilter, LogPage, MergePreview, RefsSnapshot, RepoInfo, RepoOpState, TagInfo, TodoItem, UndoStatus, WorktreeInfo } from '../ipc/types';
 import {
-  makeAppInfo, makeBranch, makeConflictState, makeLogPage, makeRecents, makeRefs, makeRemotes, makeRepoInfo, makeStashes, makeStatus, makeUndo, oid,
+  makeAppInfo, makeBranch, makeConflictState, makeLogPage, makeMainWorktree, makeRecents, makeRefs, makeRemotes, makeRepoInfo, makeStashes, makeStatus, makeUndo, makeWorktree, makeWorktreeChanges, oid,
 } from '../test/fixtures';
 import { DEFAULT_SETTINGS, DIFF_CONTEXT_CHOICES, FETCH_AUTO_CHOICES, type DiffContextSetting, type FetchAutoSetting } from '../ipc/settings-types';
 import { autoFetch } from '../stores/auto-fetch';
@@ -30,7 +33,9 @@ import type { ConflictSide } from '../ipc/commands';
 import { createConflictSim } from './conflict-sim';
 import { createDefaultDiffSim, type HunkRequest, type SimOp } from './diff-sim';
 import { createHistorySim } from './history-sim';
+import { matchedRows } from './log-filter';
 
+const DEMO_ICON = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2a63c7"/><path d="M8 6v8M8 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM16 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM16 8c0 4-8 3-8 6" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>')}`;
 const err = (code: AppError['code'], message: string, details: Record<string, unknown> = {}): AppError => ({ code, message, details });
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -101,6 +106,14 @@ export function createMockTransport(): Transport {
   const listeners = new Map<EventName, Set<(p: unknown) => void>>();
   const settings: Record<string, unknown> = { ...DEFAULT_SETTINGS };
   let opState: RepoOpState | null = scenario === 'conflict' ? makeConflictState() : null;
+  // One worktree is the plain case (the sidebar shows nothing); `?scenario=worktrees` has several, in every state.
+  let worktrees: WorktreeInfo[] = scenario === 'worktrees' ? [
+    makeMainWorktree(),
+    makeWorktree(),
+    makeWorktree({ path: '/Users/demo/dev/gitmini-demo-spike', name: 'gitmini-demo-spike', head: { branch: null, oid: oid(48), detached: true, unborn: false }, locked: 'agent session' }),
+    makeWorktree({ path: '/Users/demo/dev/gitmini-demo-fix', name: 'gitmini-demo-fix', head: { branch: 'fix/typo', oid: oid(42), detached: false, unborn: false }, op: 'rebase' }),
+    makeWorktree({ path: '/Volumes/usb/gitmini-demo-old', name: 'gitmini-demo-old', head: { branch: 'topic', oid: oid(30), detached: false, unborn: false }, missing: true }),
+  ] : [makeMainWorktree()];
   let refs = makeRefs();
   if (scenario === 'detached') refs = { ...refs, head: { kind: 'detached', oid: oid(42) }, local: refs.local.map((b) => ({ ...b, isHead: false })) };
   if (scenario === 'folders') refs = withPrefixedRefs(refs);
@@ -223,6 +236,8 @@ export function createMockTransport(): Transport {
       return null;
     },
     repo_recent_list: () => recents,
+    // The demo gives a picture to every other repository, so the tabs show both a picture and a letter.
+    repo_icon: (a) => (Number(a.repoId) % 2 === 1 ? DEMO_ICON : null),
     repo_open: async (a) => {
       const path = String(a.path);
       await sleep(scenario === 'slow' ? 1500 : 60);
@@ -244,7 +259,9 @@ export function createMockTransport(): Transport {
     repo_activate: () => null,
     log_page: async (a) => {
       await sleep(40);
-      return withRewords(makeLogPage(a.aroundOid ? 60 : 60, 60, 0, 60));
+      const page = withRewords(makeLogPage(a.aroundOid ? 60 : 60, 60, 0, 60));
+      const filter = a.filter as LogFilter | undefined;
+      return filter ? { ...page, matched: matchedRows(page, filter) } : page;
     },
     // Same rule as the backend for plain text: a sha prefix (4 characters or more) or a piece of the subject.
     log_search: async (a) => {
@@ -257,6 +274,48 @@ export function createMockTransport(): Transport {
     },
     refs_list: () => refs,
     remote_list: () => makeRemotes(),
+    worktree_list: () => worktrees,
+    // What the other worktrees have changed: `login` has 3 files, `fix` 1 (mid-rebase), the rest are clean.
+    worktree_changes: (a) =>
+      (a.paths as string[]).flatMap((path) => {
+        const w = worktrees.find((x) => x.path === path);
+        if (!w || w.isCurrent || w.missing) return [];
+        if (path.endsWith('-login')) return [makeWorktreeChanges({ path, discarded: 2 })];
+        if (path.endsWith('-fix')) return [makeWorktreeChanges({ path, files: 1, staged: 0, unstaged: 1, paths: ['src/fix.ts'] })];
+        return [makeWorktreeChanges({ path, files: 0, staged: 0, unstaged: 0, paths: [] })];
+      }),
+    worktree_add: async (a) => {
+      await sleep(300);
+      const path = String(a.path);
+      if (worktrees.some((w) => w.path === path)) throw err('ALREADY_EXISTS', 'That folder is already a worktree.', { what: 'path', reason: 'worktree' });
+      const t = a.target as { kind: 'branch' | 'new-branch' | 'detached'; name?: string; oid?: string };
+      const held = t.kind === 'branch' ? worktrees.find((w) => w.head.branch === t.name) : undefined;
+      if (held) throw err('INVALID_ARGUMENT', 'That branch is checked out in another worktree.', { reason: 'checked-out-elsewhere', path: held.path });
+      const name = path.split('/').filter(Boolean).pop() ?? path;
+      const made = makeWorktree({
+        path, name, head: t.kind === 'detached' ? { branch: null, oid: t.oid ?? oid(60), detached: true, unborn: false } : { branch: t.name ?? null, oid: oid(60), detached: false, unborn: false },
+      });
+      worktrees = [...worktrees, made];
+      emit('repo:changed', { repoId: 1, kinds: ['refs'] });
+      return made;
+    },
+    worktree_remove: async (a) => {
+      await sleep(300);
+      const w = worktrees.find((x) => x.path === a.path);
+      if (!w) throw err('NOT_FOUND', 'No such worktree.', { what: 'worktree' });
+      const dirty = w.path.endsWith('-login') ? 3 : w.path.endsWith('-fix') ? 1 : 0;
+      if (dirty > 0 && a.stashChanges !== true) throw err('DIRTY_WORKTREE', 'That worktree has changes.', { path: w.path, files: dirty, paths: [] });
+      worktrees = worktrees.filter((x) => x.path !== w.path);
+      emit('repo:changed', { repoId: 1, kinds: ['refs', 'stash'] });
+      return { stashed: dirty > 0 };
+    },
+    worktree_prune: async () => {
+      await sleep(300);
+      const pruned = worktrees.filter((w) => w.missing && !w.locked && !w.isMain);
+      worktrees = worktrees.filter((w) => !pruned.includes(w));
+      emit('repo:changed', { repoId: 1, kinds: ['refs'] });
+      return { pruned };
+    },
     // Merge dialog: how many commits each side has, then the dry run of the merge.
     branch_compare: (a): BranchCompare => {
       const m = MERGES[String(a.target)] ?? MERGED;

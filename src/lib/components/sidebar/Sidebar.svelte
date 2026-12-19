@@ -2,8 +2,8 @@
   import { captureStores } from '$lib/stores/context';
   const { graph, op, refs, repo, ui } = captureStores();
   // Left sidebar (03): LOCAL, REMOTE, TAGS, STASHES. Data: `refs_list`, `remote_list`, `stash_list`.
-  // Branches (local and remote) are sorted by name in the front, the current branch first; tags (decreasing version) and
-  // stashes keep the backend order. Names are
+  // Branches (local and remote) are sorted by name in the front, the current branch is only highlighted (it keeps its
+  // place, so checking out never reshuffles the list); tags (decreasing version) and stashes keep the backend order. Names are
   // grouped in folders by `/` prefix (`feature/login` under `feature`), and the filter box narrows all four lists.
   import { checkoutTarget } from '$lib/actions/checkout';
   import { contextMenu } from '$lib/actions/context-menu';
@@ -12,20 +12,25 @@
   import { isTextInput } from '$lib/actions/shortcuts';
   import { openDialog } from '$lib/dialogs/registry';
   import { formatRelative } from '$lib/format';
-  import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo } from '$lib/ipc/types';
+  import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo, WorktreeInfo } from '$lib/ipc/types';
+  import { repo as tabs } from '$lib/stores/repo.svelte';
+  import { worktreeLabel } from '$lib/stores/worktree-tabs';
+  import { wipCounts } from '$lib/stores/worktree-wip';
 
   import { t, tp } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
   import { buildRows, filterItems, filterTerms, folderKey, sectionKey, sortByName, treePositions, type FolderRow, type TreePosition } from './ref-tree';
 
-  type SectionKey = 'local' | 'remote' | 'tags' | 'stashes';
+  type SectionKey = 'local' | 'worktrees' | 'remote' | 'tags' | 'stashes';
 
   const snapshot = $derived(refs.snapshot);
-  // Branches are sorted by name (local: current first); tags keep the backend order (decreasing version, 06).
-  const locals = $derived(sortByName(snapshot?.local ?? [], (b) => b.name, (b) => b.isHead));
+  // Branches are sorted by name; tags keep the backend order (decreasing version, 06).
+  const locals = $derived(sortByName(snapshot?.local ?? [], (b) => b.name));
   const remoteBranches = $derived(sortByName(snapshot?.remote ?? [], (b) => b.name));
   const tags = $derived(snapshot?.tags ?? []);
   const stashes = $derived(refs.stashes);
+  // Nothing is shown while the repository has a single worktree (the plain case).
+  const worktrees = $derived(refs.hasLinkedWorktrees ? refs.worktrees : []);
 
   /** Remotes displayed: those of `remote_list`, plus those that only have tracking branches. */
   const remoteNames = $derived.by(() => {
@@ -50,6 +55,8 @@
   const shownLocals = $derived(filterItems(locals, terms, (b) => b.name));
   const shownTags = $derived(filterItems(tags, terms, (tag) => tag.name));
   const shownStashes = $derived(filterItems(stashes, terms, stashText));
+  const worktreeText = (w: WorktreeInfo): string => `${w.name} ${w.head.branch ?? ''}`;
+  const shownWorktrees = $derived(filterItems(worktrees, terms, worktreeText));
 
   // ── Open / closed state. A section, a remote or a folder is open according to its own state; while filtering it is
   // open unless the user closed it since the last keystroke, so that every match is visible without extra clicks.
@@ -101,7 +108,7 @@
     });
   });
 
-  const matchCount = $derived(shownLocals.length + remoteGroups.reduce((n, g) => n + g.shown, 0) + shownTags.length + shownStashes.length);
+  const matchCount = $derived(shownLocals.length + shownWorktrees.length + remoteGroups.reduce((n, g) => n + g.shown, 0) + shownTags.length + shownStashes.length);
   const filterText = $derived(ui.sidebarFilter.trim());
   const filterStatus = $derived(!filtering ? '' : matchCount === 0 ? t('sidebar.filter.empty', { query: filterText }) : tp('sidebar.filter.summary', matchCount));
 
@@ -111,10 +118,44 @@
   // ── Actions
   const selectOid = (oid: string) => void graph.reveal(oid);
 
+  /** That worktree in place of the tab on screen (or its own tab, brought forward, when it has one). A missing folder has nothing to open. */
+  function openWorktree(w: WorktreeInfo): void {
+    if (w.isCurrent || w.missing) return;
+    void tabs.openHere(w.path);
+  }
+
+  function onWorktreeKey(e: KeyboardEvent, w: WorktreeInfo): void {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openWorktree(w);
+    }
+  }
+
+  // Git keeps a branch in one worktree only: checking out one that is out elsewhere goes to that worktree instead.
   function checkoutLocal(b: BranchInfo): void {
-    if (b.isHead || writeBlocked) return;
+    if (b.isHead) return;
+    const elsewhere = refs.worktreeOfBranch(b.name);
+    // A worktree whose folder is gone has nothing to open: git's own refusal (it names the folder) is the answer.
+    if (elsewhere && !elsewhere.missing) return openWorktree(elsewhere);
+    if (writeBlocked) return;
     void checkoutTarget({ kind: "local", name: b.name });
   }
+
+  const OP_LABEL: Record<NonNullable<WorktreeInfo['op']>, string> = {
+    rebase: 'sidebar.worktree.op.rebase', merge: 'sidebar.worktree.op.merge', 'cherry-pick': 'sidebar.worktree.op.cherry-pick',
+    revert: 'sidebar.worktree.op.revert', am: 'sidebar.worktree.op.am',
+  };
+
+  /** Changed files of another worktree: its tab's live status when one is open, else the counters the backend gave. */
+  function changeCount(w: WorktreeInfo): number | null {
+    const n = wipCounts(w, refs)?.files ?? 0;
+    return n > 0 ? n : null;
+  }
+
+  const lockText = (w: WorktreeInfo): string => (w.locked ? t('sidebar.worktree.lockedReason', { reason: w.locked }) : t('sidebar.worktree.lockedTitle'));
+
+  const branchLabel = (w: WorktreeInfo): string =>
+    w.head.branch ?? (w.head.detached && w.head.oid ? t('sidebar.worktree.detached', { oid: w.head.oid.slice(0, 7) }) : '');
 
   function checkoutRemote(b: RemoteBranchInfo): void {
     if (writeBlocked) return;
@@ -227,7 +268,7 @@
   <button type="button" class="head" aria-expanded={expanded} title={expanded ? t('sidebar.collapse') : t('sidebar.expand')} onclick={() => toggleSection(key)}>
     <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
     <span class="title">{title}</span>
-    <span class="count" data-testid="sidebar-{key === 'stashes' ? 'stash' : key}-count">({count})</span>
+    <span class="count" data-testid="sidebar-{key === 'stashes' ? 'stash' : key}-count">{count}</span>
   </button>
 {/snippet}
 
@@ -258,7 +299,7 @@
       <Icon name="folder" size={14} />
       <span class="name truncate">{row.name}</span>
       {#if row.flagged && !row.open}<span class="dot" role="img" aria-label={t('sidebar.folderCurrent')}></span>{/if}
-      <span class="count">({row.count})</span>
+      <span class="count">{row.count}</span>
     </button>
   </li>
 {/snippet}
@@ -293,6 +334,8 @@
     <span class="sr-only" role="status" data-testid="sidebar-filter-status">{filterStatus}</span>
   </div>
 
+  <!-- The lists scroll under the filter, not with it: the scroll bar starts below it. -->
+  <div class="list">
   {#if filtering && matchCount === 0}
     <p class="no-match" data-testid="sidebar-filter-empty">{t('sidebar.filter.empty', { query: filterText })}</p>
   {/if}
@@ -314,6 +357,7 @@
             {:else}
               {@const b = row.item}
               {@const pos = localPos[i]!}
+              {@const elsewhere = refs.worktreeOfBranch(b.name)}
               <li role="none">
                 <!-- svelte-ignore a11y_role_has_required_aria_props -->
                 <button
@@ -341,12 +385,75 @@
                   {#if b.upstream}
                     <span class="badge" class:gone={b.upstream.gone} title={b.upstream.gone ? t('sidebar.goneTitle') : (b.upstream.ref)}>{upstreamText(b)}</span>
                   {/if}
+                  {#if elsewhere}
+                    <span class="badge wt" data-testid="sidebar-branch-worktree" role="img" aria-label={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })} title={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })}>
+                      <!-- The icon of the worktree rows below: the same thing, not a folder (which names a path there). -->
+                      <Icon name={elsewhere.isMain ? 'worktree-main' : 'worktree'} size={12} />
+                    </span>
+                  {/if}
                   {#if b.isHead}<span class="dot" role="img" aria-label={t('sidebar.current')}></span>{/if}
                 </button>
               </li>
             {/if}
           {:else}
             <li class="empty">{t('sidebar.empty.local')}</li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  <!-- WORKTREES: only once there is a second one -->
+  {#if worktrees.length > 0 && (!filtering || shownWorktrees.length > 0)}
+    <section data-testid="sidebar-worktrees-section" class="section">
+      <div class="section-head">
+        {@render header('worktrees', t('sidebar.worktrees'), countText(shownWorktrees.length, worktrees.length))}
+        <button type="button" class="icon-btn small" data-testid="sidebar-worktree-add-btn" disabled={createBranchReason !== null} title={createBranchReason ?? t('sidebar.addWorktree')} aria-label={t('sidebar.addWorktree')} onclick={() => void openDialog('worktree-add-dialog', {})}>
+          <Icon name="plus" size={14} />
+        </button>
+      </div>
+      {#if sectionOpen('worktrees')}
+        <ul aria-label={t('sidebar.worktrees')}>
+          {#each shownWorktrees as w, i (`${i}:${w.path}`)}
+            {@const changes = changeCount(w)}
+            {@const tip = w.head.branch ? locals.find((b) => b.name === w.head.branch) : undefined}
+            <li>
+              <button
+                type="button"
+                class="item worktree"
+                class:current={w.isCurrent}
+                class:missing={w.missing}
+                data-roving
+                data-testid="sidebar-worktree-item"
+                data-path={w.path}
+                data-current={w.isCurrent ? 'true' : 'false'}
+                data-main={w.isMain ? 'true' : 'false'}
+                aria-disabled={w.isCurrent || w.missing ? 'true' : undefined}
+                title={w.missing ? `${w.path}\n${t('sidebar.worktree.missingTitle')}` : w.isCurrent ? w.path : `${w.path}\n${t('sidebar.worktree.openHint', { name: w.name })}`}
+                ondblclick={() => openWorktree(w)}
+                onkeydown={(e) => onWorktreeKey(e, w)}
+                use:contextMenu={() => ({ menu: 'worktree', worktree: w })}
+              >
+                <Icon name={w.isMain ? 'worktree-main' : 'worktree'} size={14} />
+                {#if branchLabel(w)}
+                  <span class="name branch-name truncate" class:detached={w.head.detached}>{branchLabel(w)}</span>
+                {/if}
+                <span class="folder" class:only={!branchLabel(w)}>
+                  <span class="folder-name">
+                    <Icon name="folder" size={13} />
+                    <span class="truncate">{worktreeLabel(w, worktrees)}</span>
+                  </span>
+                </span>
+                {#if w.op}<span class="badge busy">{t(OP_LABEL[w.op])}</span>{/if}
+                {#if changes !== null}<span class="badge">{tp('sidebar.worktree.changes', changes)}</span>{/if}
+                {#if w.locked !== null}<span class="badge state" role="img" aria-label={lockText(w)} title={lockText(w)}><Icon name="lock" size={12} /></span>{/if}
+                {#if w.missing}<span class="badge state gone" role="img" aria-label={t('sidebar.worktree.missing')} title={t('sidebar.worktree.missingTitle')}><Icon name="alert" size={12} /></span>{/if}
+                {#if !w.missing && tip?.upstream && upstreamText(tip)}
+                  <span class="badge" class:gone={tip.upstream.gone} data-testid="sidebar-worktree-sync" title={tip.upstream.gone ? t('sidebar.goneTitle') : tip.upstream.ref}>{upstreamText(tip)}</span>
+                {/if}
+                {#if w.isCurrent}<span class="dot" role="img" aria-label={t('sidebar.worktree.current')}></span>{/if}
+              </button>
+            </li>
           {/each}
         </ul>
       {/if}
@@ -387,7 +494,7 @@
                 <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
                 <Icon name="cloud" size={14} />
                 <span class="name truncate">{g.name}</span>
-                <span class="count">({countText(g.shown, g.total)})</span>
+                <span class="count">{countText(g.shown, g.total)}</span>
               </button>
               {#if expanded}
                 <ul class="remote-branches" role={g.rows.length > 0 ? 'group' : undefined}>
@@ -520,24 +627,29 @@
       {/if}
     </section>
   {/if}
+  </div>
 </nav>
 
 <style>
   .sidebar {
+    display: flex;
+    flex-direction: column;
     height: 100%;
-    overflow: auto;
-    padding: 0 0 16px;
+    overflow: hidden;
     background: var(--bg-elev);
     user-select: none;
   }
   .filter {
-    position: sticky;
-    top: 0;
-    z-index: 1;
+    flex: none;
     padding: 6px 8px;
-    margin-bottom: 4px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 4px 0 16px;
   }
   .filter-field {
     position: relative;
@@ -596,11 +708,24 @@
   .head:hover {
     color: var(--fg);
   }
+  /* The number of branches, tags… of a section or a folder: a small pill, not a figure in parentheses. */
   .count {
+    display: inline-flex;
     flex: none;
-    font-weight: 400;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 18px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--neutral);
     color: var(--fg-muted);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0;
+    text-transform: none;
   }
   .icon-btn.small {
     width: 22px;
@@ -609,18 +734,21 @@
   li {
     /* Long lists (thousands of tags / branches remote): the browser skips rendering of off-screen lines. */
     content-visibility: auto;
-    contain-intrinsic-size: auto var(--row-height);
+    contain-intrinsic-size: auto var(--size-row);
   }
   .item {
     display: flex;
     align-items: center;
     gap: 6px;
-    width: 100%;
-    height: var(--row-height);
+    /* Rows are inset and rounded (6px each side), so the hover and selection read as a pill. */
+    width: calc(100% - 12px);
+    height: var(--size-row);
+    margin: 0 6px;
     /* `--base` is the indent of the list, `--depth` the number of folders above the row (18px: chevron and gap, so a leaf lines up with the icon of its folder). */
-    padding: 0 8px 0 calc(var(--base, 12px) + var(--depth, 0) * 18px);
+    padding: 0 8px 0 calc(var(--base, 12px) - 6px + var(--depth, 0) * 18px);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-row);
+    transition: background-color var(--duration-base);
     background: transparent;
     color: var(--fg);
     text-align: left;
@@ -631,10 +759,16 @@
   .item:focus-visible {
     background: var(--row-selected);
     box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 0;
   }
+  /* The checked-out branch keeps its alphabetical place: it is told apart by weight, a faint tint and the dot on the right. */
   .item.current {
     font-weight: 600;
+    background: var(--row-hover);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+  }
+  .item.current:hover {
+    background: var(--row-hover);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .item.remote {
     --base: 8px;
@@ -656,6 +790,59 @@
   .badge.gone {
     color: var(--warn);
     font-family: inherit;
+  }
+  .badge.busy {
+    color: var(--accent);
+    font-family: inherit;
+  }
+  .badge.wt, .badge.state {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 2px;
+  }
+  /* A worktree row: the branch is what you look for, so it leads; the folder, in grey, takes what is left and shrinks
+     first, ahead of the branch and of the state marks that follow it. */
+  .item.worktree .branch-name {
+    flex: 0 1 auto;
+  }
+  .branch-name.detached {
+    font-style: italic;
+  }
+  .folder {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    min-width: 0;
+    height: var(--size-row);
+    overflow: hidden;
+    color: var(--fg-muted);
+    font-weight: 400;
+  }
+  /* A folder cut down to "l…" says nothing, so it goes whole instead: the empty strut takes the first line, and the name,
+     which cannot shrink under `min-width`, is pushed to a second line that the clipped row never shows. */
+  .folder::before {
+    content: '';
+    flex: none;
+    width: 0;
+    height: var(--size-row);
+  }
+  .folder-name {
+    display: flex;
+    flex: 1 1 11ch;
+    align-items: center;
+    gap: 4px;
+    min-width: 11ch;
+    height: var(--size-row);
+  }
+  .folder.only {
+    color: inherit;
+    font-weight: inherit;
+  }
+  .item.missing {
+    color: var(--fg-muted);
+  }
+  .item[aria-disabled='true']:not(.current) {
+    cursor: default;
   }
   .dot {
     flex: none;

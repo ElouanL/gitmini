@@ -20,6 +20,8 @@ export default {
   'merge.hint.ff.one': "Fast-forward by {n} commit possible",
   'merge.hint.ff.other': "Fast-forward by {n} commits possible",
   'merge.hint.diverged': "Merge commit required",
+  'merge.worktree.uncommitted.one': "\"{name}\" has {n} uncommitted file: it is not part of this merge.",
+  'merge.worktree.uncommitted.other': "\"{name}\" has {n} uncommitted files: they are not part of this merge.",
 
   // Dry run: what the merge would do, before it is started.
   'merge.preview.loading': 'Checking for conflicts...',

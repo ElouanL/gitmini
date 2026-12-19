@@ -100,7 +100,7 @@
   .target {
     padding: 4px 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
     font-family: var(--font-mono);
     font-size: 12px;

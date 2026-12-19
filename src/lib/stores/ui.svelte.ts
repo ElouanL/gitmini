@@ -29,7 +29,7 @@ const GRAPH: CenterView = { id: 'graph', props: {} };
 
 export class UiStore {
   constructor(readonly owner: Session) {}
-  sidebarOpen = $state({ local: true, remote: true, tags: true, stashes: true });
+  sidebarOpen = $state({ local: true, worktrees: true, remote: true, tags: true, stashes: true });
   sidebarRemotesOpen = $state<Record<string, boolean>>({});
   /** Prefix folders of the sidebar lists, by `<scope>:<path>` (`local:feature`); absent = open. */
   sidebarFoldersOpen = $state<Record<string, boolean>>({});
@@ -47,9 +47,6 @@ export class UiStore {
   /** Tips requested (e.g. `commit-graph` if > 50,000 commits without commit-graph) and hidden tricks for the session. */
   hints = $state.raw<readonly HintId[]>([]);
   dismissedHints = $state.raw<readonly HintId[]>([]);
-  /** Close window (< 1200 px): the right panel becomes a pane superimposed on the graph. */
-  narrow = $state(false);
-  rightOverlayOpen = $state(false);
   /** Incremented meter to request the focus of an area (`Mod+1/2/3`) from a component that observes it. */
   focusRequest = $state.raw<{ zone: 'sidebar' | 'graph' | 'right'; nonce: number } | null>(null);
   #nonce = 0;
@@ -116,7 +113,7 @@ export class UiStore {
 
   /** Closing the repository: everything that is unique to the repository is zero (the hidden tricks also: "until the repository is closed"). */
   resetForRepo(): void {
-    this.sidebarOpen = { local: true, remote: true, tags: true, stashes: true };
+    this.sidebarOpen = { local: true, worktrees: true, remote: true, tags: true, stashes: true };
     this.sidebarRemotesOpen = {};
     this.sidebarFoldersOpen = {};
     this.sidebarFilter = '';
@@ -128,7 +125,6 @@ export class UiStore {
     this.paletteOpen = false;
     this.hints = [];
     this.dismissedHints = [];
-    this.rightOverlayOpen = false;
   }
 }
 

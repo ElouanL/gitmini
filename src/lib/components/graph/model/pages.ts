@@ -138,6 +138,19 @@ function requestFor(pages: readonly LogPage[], m: number, rowLimit: number): Loa
 }
 
 //
+const matchedSets = new WeakMap<LogPage, ReadonlySet<number>>();
+
+/** The ranks a page reports as matching the filter, as a set (built once per page); `null` when the page was asked without a filter. */
+function matchedOf(p: LogPage): ReadonlySet<number> | null {
+  if (!p.matched) return null;
+  let set = matchedSets.get(p);
+  if (!set) {
+    set = new Set(p.matched);
+    matchedSets.set(p, set);
+  }
+  return set;
+}
+
 /** View on a set of pages: `row(i)` in O(1) when you go through consecutive rows (last page memorized). */
 export class PageView {
   readonly pages: readonly LogPage[];
@@ -158,6 +171,13 @@ export class PageView {
   row(row: number): GraphRow | null {
     const p = this.page(row);
     return p ? (p.rows[row - p.start] ?? null) : null;
+  }
+
+  /** A loaded row that the filter in force does not match (false: matches, not loaded, or no filter on its page). */
+  isUnmatched(row: number): boolean {
+    const p = this.page(row);
+    const set = p ? matchedOf(p) : null;
+    return set !== null && !set.has(row);
   }
 
   authorName(row: number): string {

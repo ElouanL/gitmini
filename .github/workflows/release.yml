@@ -144,7 +144,7 @@ jobs:
           tagName: ${{ env.TAG }}
           releaseName: gitmini ${{ env.TAG }}
           releaseBody: |
-            macOS: ad hoc signed `.dmg` installers for Apple Silicon and Intel, without notarization.
+            ${{ vars.APPLE_SIGNING_IDENTITY != '' && 'macOS: `.dmg` installers for Apple Silicon and Intel, signed with a Developer ID certificate and notarized by Apple.' || 'macOS: ad hoc signed `.dmg` installers for Apple Silicon and Intel, without notarization.' }}
             Windows: per-user `-setup.exe` installer (no administrator rights needed). Linux builds are paused for now.
             See `docs/code-signing-policy.md` for the signature status of the Windows installer.
             Automatic updates are signed with the gitmini updater key. Verify downloads with `SHA256SUMS`.
@@ -217,13 +217,143 @@ jobs:
       - name: Replace the draft installer
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber signed/*-setup.exe
 
+  # Optional: runs only when an Apple Developer ID is configured (docs/releases.md). The build jobs leave ad hoc signed
+  # installers in the draft; this job replaces the app inside each one with a Developer ID signed, notarized and
+  # stapled copy, signs and notarizes the disk image, and rebuilds the updater archive from the same app. sign-updater
+  # then signs the new bytes. It runs only Apple tools, `gh` and shell on the downloaded installer: no checkout, no
+  # npm, no Cargo. The `release` environment holds the certificate and, once its required reviewers are set,
+  # waits for an approval before the job starts.
+  sign-macos:
+    name: sign (${{ matrix.id }})
+    needs: [prepare, build]
+    if: vars.APPLE_SIGNING_IDENTITY != ''
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: macos-arm64, arch: aarch64 }
+          - { id: macos-x64, arch: x64 }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      # An app-specific password (appleid.apple.com), not the password of the Apple ID.
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+    steps:
+      - name: Check the configuration
+        run: |
+          for name in APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_ID APPLE_PASSWORD APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD; do
+            test -n "${!name}" || { echo "::error::$name is not set (docs/releases.md)"; exit 1; }
+          done
+      - name: Import the certificate into a temporary keychain
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          echo "::add-mask::$password"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # The certificate is issued by the Developer ID G2 intermediate, which an identity needs to be valid. Pinned.
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          fingerprint="$(openssl x509 -inform der -in "$RUNNER_TEMP/g2.cer" -noout -fingerprint -sha256 | cut -d= -f2)"
+          test "$fingerprint" = "F1:6C:D3:C5:4C:7F:83:CE:A4:BF:1A:3E:6A:08:19:C8:AA:A8:E4:A1:52:8F:D1:44:71:5F:35:06:43:D2:DF:3A"
+          security add-certificates -k "$keychain" "$RUNNER_TEMP/g2.cer"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -F "$APPLE_SIGNING_IDENTITY"
+          cat > "$RUNNER_TEMP/notarize.sh" <<'EOF'
+          #!/bin/bash
+          # Usage: notarize.sh <file>. Waits for Apple's answer; fails, with Apple's log, unless it is "Accepted".
+          set -euo pipefail
+          credentials=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          result="$(xcrun notarytool submit "$1" "${credentials[@]}" --wait --output-format json)"
+          echo "$result"
+          if [ "$(jq -r .status <<< "$result")" != Accepted ]; then
+            xcrun notarytool log "$(jq -r .id <<< "$result")" "${credentials[@]}" || true
+            exit 1
+          fi
+          EOF
+          chmod +x "$RUNNER_TEMP/notarize.sh"
+      - name: Download the ad hoc installer and its updater archive
+        run: |
+          mkdir -p dl work out
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl \
+            --pattern "*_${{ matrix.arch }}.dmg" --pattern "*_${{ matrix.arch }}.app.tar.gz"
+          test "$(find dl -name '*.dmg' | wc -l | tr -d ' ')" -eq 1
+          test "$(find dl -name '*.app.tar.gz' | wc -l | tr -d ' ')" -eq 1
+      - name: Sign and notarize the app
+        run: |
+          dmg="$(find dl -name '*.dmg')"
+          hdiutil convert "$dmg" -format UDRW -o work/rw.dmg
+          mount="$(mktemp -d)"
+          hdiutil attach work/rw.dmg -nobrowse -noverify -mountpoint "$mount"
+          app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          ditto "$app" work/app.app
+          hdiutil detach "$mount"
+          # Single executable, no nested code: one signature, hardened runtime and a secure timestamp.
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" work/app.app
+          codesign --verify --deep --strict --verbose=2 work/app.app
+          ditto -c -k --keepParent work/app.app work/app.zip
+          "$RUNNER_TEMP/notarize.sh" work/app.zip
+          xcrun stapler staple work/app.app
+          xcrun stapler validate work/app.app
+      - name: Put the signed app in the disk image, sign and notarize the image
+        run: |
+          dmg="$(find dl -name '*.dmg')"
+          name="$(basename "$dmg")"
+          mount="$(mktemp -d)"
+          hdiutil attach work/rw.dmg -nobrowse -noverify -mountpoint "$mount"
+          app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+          rm -rf "$app"
+          ditto work/app.app "$app"
+          hdiutil detach "$mount"
+          hdiutil convert work/rw.dmg -format UDZO -imagekey zlib-level=9 -o "out/$name"
+          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "out/$name"
+          "$RUNNER_TEMP/notarize.sh" "out/$name"
+          xcrun stapler staple "out/$name"
+          xcrun stapler validate "out/$name"
+      - name: Rebuild the updater archive from the same app
+        run: |
+          archive="$(basename "$(find dl -name '*.app.tar.gz')")"
+          # The archive holds the app folder at its root, named as the one it replaces.
+          app_name="$(tar -tzf "dl/$archive" | head -1 | cut -d/ -f1)"
+          mv work/app.app "work/$app_name"
+          COPYFILE_DISABLE=1 tar -czf "out/$archive" -C work "$app_name"
+          tar -tzf "out/$archive" | head -3
+      - name: Check what will be published
+        run: |
+          for dmg in out/*.dmg; do
+            codesign --verify --verbose=2 "$dmg"
+            spctl -a -t open --context context:primary-signature -vv "$dmg" 2>&1 | tee assess.txt
+            grep -q 'source=Notarized Developer ID' assess.txt
+          done
+      # Their updater signatures are now stale: sign-updater recomputes them over the new bytes.
+      - name: Replace the draft installer and archive
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber out/*.dmg out/*.app.tar.gz
+      - name: Remove the temporary keychain
+        if: always()
+        run: security delete-keychain "$KEYCHAIN" || true
+
   # The only job that sees the release key. It installs no npm package and runs no build: only the pinned Tauri
   # CLI and scripts/updater-release.mjs (Node built-ins). The `release` environment holds the key and, once its
   # required reviewers are set (docs/releases.md), waits for an approval before starting.
   sign-updater:
     name: sign (updater)
-    needs: [prepare, build, sign-windows]
-    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-windows.result) }}
+    needs: [prepare, build, sign-windows, sign-macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-windows.result) && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -271,15 +401,18 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${signatures[@]}" dl/latest.json
 
   verify-macos:
-    needs: build
+    needs: [build, sign-macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      # Developer ID and notarization when sign-macos ran, ad hoc otherwise.
+      EXPECT: ${{ needs.sign-macos.result == 'success' && 'developer-id' || 'adhoc' }}
     steps:
-      - name: Verify both macOS installers have valid ad hoc signatures
+      - name: Verify both macOS installers have valid ${{ needs.sign-macos.result == 'success' && 'Developer ID' || 'ad hoc' }} signatures
         shell: bash
         run: |
           mkdir dl
@@ -292,7 +425,16 @@ jobs:
             test -n "$app"
             codesign --verify --deep --strict --verbose=2 "$app"
             codesign --display --verbose=4 "$app" 2>&1 | tee signature.txt
-            grep -q '^Signature=adhoc$' signature.txt
+            if [ "$EXPECT" = developer-id ]; then
+              grep -q '^Authority=Developer ID Application: ' signature.txt
+              grep -q 'flags=0x10000(runtime)' signature.txt
+              spctl -a -t exec -vv "$app" 2>&1 | tee assess.txt
+              grep -q 'source=Notarized Developer ID' assess.txt
+              xcrun stapler validate "$app"
+              xcrun stapler validate "$dmg"
+            else
+              grep -q '^Signature=adhoc$' signature.txt
+            fi
             hdiutil detach "$mnt"
           done
 
@@ -331,7 +473,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber SHA256SUMS
 
   ready:
-    needs: [verify-macos, sign-windows, assets]
+    needs: [verify-macos, sign-macos, sign-windows, assets]
     if: ${{ !cancelled() && needs.verify-macos.result == 'success' && needs.assets.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -339,5 +481,6 @@ jobs:
       - name: Draft ready for manual installation and update checks
         env:
           WINDOWS_SIGNING: ${{ needs.sign-windows.result == 'success' && 'signed through SignPath' || 'NOT signed (SignPath is not configured)' }}
+          MACOS_SIGNING: ${{ needs.sign-macos.result == 'success' && 'signed with a Developer ID and notarized' || 'ad hoc signed, NOT notarized (no Apple Developer ID is configured)' }}
         run: |
-          echo "Draft $TAG verified. Windows installer: $WINDOWS_SIGNING. Follow docs/releases.md before publishing manually." >> "$GITHUB_STEP_SUMMARY"
+          echo "Draft $TAG verified. macOS installers: $MACOS_SIGNING. Windows installer: $WINDOWS_SIGNING. Follow docs/releases.md before publishing manually." >> "$GITHUB_STEP_SUMMARY"

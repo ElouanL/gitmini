@@ -21,15 +21,17 @@ export interface Pill {
 }
 
 export interface LabelLayout {
-  /** Displayed labels (2 at most). */
+  /** Displayed labels (1 at most: the first; the others open as a list over the line when the pointer rests on the badge). */
   shown: Pill[];
+  /** Every label, in display order (HEAD, local with its upstream, remote, tags): what the list over the line shows. */
+  all: Pill[];
   /** Number of masked labels (badge `+n`). */
   hidden: number;
   /** Complete list, one per line (ticket of badge). */
   tooltip: string;
 }
 
-export const MAX_SHOWN_PILLS = 2;
+export const MAX_SHOWN_PILLS = 1;
 
 /** Name of the `<remote>/<name>` remote branch of a `refs/remotes/<remote>/<name>` ref. */
 export function remoteShortName(fullRef: string): string {
@@ -69,6 +71,7 @@ export function layoutLabels(refs: readonly RefLabel[], upstreamOf: (local: stri
   const label = (p: Pill) => (p.merged ? `${p.parts[0]!.text} ⇅ ${p.parts[1]!.text}` : p.parts[0]!.text);
   return {
     shown: pills.slice(0, MAX_SHOWN_PILLS),
+    all: pills,
     hidden: Math.max(0, pills.length - MAX_SHOWN_PILLS),
     tooltip: pills.map((p) => (p.isHead ? `HEAD → ${label(p)}` : label(p))).join('\n'),
   };

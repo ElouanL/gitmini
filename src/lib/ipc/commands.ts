@@ -1,4 +1,4 @@
-// A wrapper typed by common IPC command (83 of ). The desktop adds updater.ts .
+// A wrapper typed by common IPC command (88 of ). The desktop adds updater.ts .
 //
 // Conventions :
 // - `commands.<camelCase>` for the `snake_case` command of the contract (`stage_paths` → `commands.stagePaths`);
@@ -11,8 +11,8 @@ import { lifecycle } from '../lifecycle.svelte';
 import { getTransport } from './transport';
 import type {
   AppInfo, BranchCompare, CommitDetails, DiffFileReply, DiffSource, DiscardedFile, FileBlame, FileLogPage, GithubLoginPoll, GithubLoginStart,
-  GithubRepo, GithubStatus, Identity, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
-  RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus,
+  GithubRepo, GithubStatus, Identity, LogFilter, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
+  RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus, WorktreeChanges, WorktreeInfo,
   WriteResult,
 } from './types';
 import type { Settings } from './settings-types';
@@ -54,6 +54,15 @@ export interface HunkArgs { repoId: RepoId; path: string; diffHash: string; hunk
 
 export interface CommitCreateResult { oid: Oid; status: StatusSnapshot }
 export interface BranchDeleteResult { deletedOid: Oid; refs: RefsSnapshot }
+/** What a new worktree starts on: a free local branch, a new branch (from `startPoint`, default HEAD), or a commit. */
+export type WorktreeTarget =
+  | { kind: 'branch'; name: string }
+  | { kind: 'new-branch'; name: string; startPoint?: string | null }
+  | { kind: 'detached'; oid: Oid };
+/** `stashed`: its changes went to `stash@{0}` before the folder was removed. */
+export interface WorktreeRemoveResult { stashed: boolean }
+/** The entries whose folder was gone and that git forgot. */
+export interface WorktreePruneResult { pruned: WorktreeInfo[] }
 /** `deletedOid`: what the tag ref pointed to (for an annotated tag, the tag object, not the commit). */
 export interface TagDeleteResult { deletedOid: Oid; refs: RefsSnapshot }
 /**
@@ -97,7 +106,7 @@ async function call<T>(command: string, args: object = {}): Promise<T> {
   }
 }
 
-// "The 83 joint orders
+// "The 88 joint orders
 export const commands = {
   // Application, repository, settings
   appInfo: () => call<AppInfo>('app_info'),
@@ -105,12 +114,14 @@ export const commands = {
   repoActivate: (a: { repoId: RepoId | null }) => call<null>('repo_activate', a),
   repoClose: (a: { repoId: RepoId }) => call<null>('repo_close', a),
   repoRecentList: () => call<RecentRepo[]>('repo_recent_list'),
+  /** The favicon or app icon of the repository as a `data:` URL, `null` when it has none (the tab keeps its letter). */
+  repoIcon: (a: { repoId: RepoId }) => call<string | null>('repo_icon', a),
   settingsGet: () => call<Settings>('settings_get'),
   settingsSet: (a: { key: string; value: unknown }) => call<null>('settings_set', a),
   openExternal: (a: { repoId?: RepoId; target: OpenTarget }) => call<null>('open_external', a),
 
   // Reading [R]
-  logPage: (a: { repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number }) =>
+  logPage: (a: { repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number; filter?: LogFilter }) =>
     call<LogPage>('log_page', a),
   logSearch: (a: { repoId: RepoId; query: string; fields?: SearchField[]; limit?: number }) =>
     call<LogSearchResult>('log_search', a),
@@ -145,6 +156,10 @@ export const commands = {
   stashList: (a: { repoId: RepoId }) => call<StashEntry[]>('stash_list', a),
   stashShow: (a: { repoId: RepoId; oid: Oid }) => call<StashFiles>('stash_show', a),
   remoteList: (a: { repoId: RepoId }) => call<RemoteInfo[]>('remote_list', a),
+  /** The main worktree, then the linked ones (read from files; the current one is flagged). */
+  worktreeList: (a: { repoId: RepoId }) => call<WorktreeInfo[]>('worktree_list', a),
+  /** Changed-file counters of worktrees that have no tab (`paths`: roots from `worktree_list`; others are skipped). */
+  worktreeChanges: (a: { repoId: RepoId; paths: string[] }) => call<WorktreeChanges[]>('worktree_changes', a),
   undoPeek: (a: { repoId: RepoId }) => call<UndoStatus>('undo_peek', a),
   /** Files thrown away by a discard or a conflict resolution that can still be restored, newest first. */
   discardList: (a: { repoId: RepoId }) => call<DiscardedFile[]>('discard_list', a),
@@ -177,6 +192,11 @@ export const commands = {
   branchDelete: (a: { repoId: RepoId; name: string; force: boolean }) => call<BranchDeleteResult>('branch_delete', a),
   branchReset: (a: { repoId: RepoId; oid: Oid; mode: 'soft' | 'mixed' | 'keep' | 'hard'; expectedHead: Oid }) =>
     call<WriteResult>('branch_reset', a),
+  /** `path`: absolute, new or empty. Refusals carry `details.reason` (`checked-out-elsewhere`, `not-empty`, `inside-git-dir`...). */
+  worktreeAdd: (a: { repoId: RepoId; path: string; target: WorktreeTarget }) => call<WorktreeInfo>('worktree_add', a),
+  /** Never forced: changes are refused (`DIRTY_WORKTREE`) unless `stashChanges`; see `details.reason` for the other refusals. */
+  worktreeRemove: (a: { repoId: RepoId; path: string; stashChanges: boolean }) => call<WorktreeRemoveResult>('worktree_remove', a),
+  worktreePrune: (a: { repoId: RepoId }) => call<WorktreePruneResult>('worktree_prune', a),
   /** `target`: full oid of the commit to tag (absent: HEAD). A non-blank `message` makes an annotated tag. */
   tagCreate: (a: { repoId: RepoId; name: string; target?: Oid | null; message?: string | null }) =>
     call<RefsSnapshot>('tag_create', a),
@@ -260,17 +280,17 @@ export type CommandKey = keyof Commands;
 
 /** Contract Order Name (snake_case) for each `commands` key: is used for contract testing. */
 export const COMMAND_NAMES = {
-  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate', repoRecentList: 'repo_recent_list',
+  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate', repoRecentList: 'repo_recent_list', repoIcon: 'repo_icon',
   settingsGet: 'settings_get', settingsSet: 'settings_set', openExternal: 'open_external',
   logPage: 'log_page', logSearch: 'log_search', commitDetails: 'commit_details', statusGet: 'status_get',
   fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list', branchCompare: 'branch_compare',
   rebaseTodoPreview: 'rebase_todo_preview', stashList: 'stash_list', stashShow: 'stash_show',
-  remoteList: 'remote_list', undoPeek: 'undo_peek', discardList: 'discard_list',
+  remoteList: 'remote_list', worktreeList: 'worktree_list', worktreeChanges: 'worktree_changes', undoPeek: 'undo_peek', discardList: 'discard_list',
   stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths', discardRestore: 'discard_restore', resolvePaths: 'resolve_paths', resolveChunk: 'resolve_chunk',
   stageHunk: 'stage_hunk', unstageHunk: 'unstage_hunk', discardHunk: 'discard_hunk',
   commitCreate: 'commit_create', configSetIdentity: 'config_set_identity',
   branchCreate: 'branch_create', branchCheckout: 'branch_checkout', branchRename: 'branch_rename',
-  branchDelete: 'branch_delete', branchReset: 'branch_reset', tagCreate: 'tag_create', tagDelete: 'tag_delete', tagPush: 'tag_push', mergePreview: 'merge_preview', mergeBranch: 'merge_branch', mergeContinue: 'merge_continue', mergeAbort: 'merge_abort',
+  branchDelete: 'branch_delete', branchReset: 'branch_reset', worktreeAdd: 'worktree_add', worktreeRemove: 'worktree_remove', worktreePrune: 'worktree_prune', tagCreate: 'tag_create', tagDelete: 'tag_delete', tagPush: 'tag_push', mergePreview: 'merge_preview', mergeBranch: 'merge_branch', mergeContinue: 'merge_continue', mergeAbort: 'merge_abort',
   rebaseStart: 'rebase_start', rebaseInteractiveStart: 'rebase_interactive_start', rebaseContinue: 'rebase_continue',
   rebaseSkip: 'rebase_skip', rebaseAbort: 'rebase_abort',
   stashSave: 'stash_save', stashApply: 'stash_apply', stashPop: 'stash_pop', stashDrop: 'stash_drop',

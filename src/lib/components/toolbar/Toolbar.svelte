@@ -160,151 +160,151 @@
 {/snippet}
 
 <header class="toolbar" data-testid="toolbar" aria-label={t('toolbar.label')}>
-  <div class="tb repo" data-testid="toolbar-repo-name" title={repo.info?.workdir}>
-    <Icon name="folder" />
-    <span class="lbl-always truncate">{repo.name || t('toolbar.noRepo')}</span>
-  </div>
-
-  <!-- Branche courante -->
-  <button type="button" class="tb branch-current" data-testid="toolbar-current-branch" disabled={!hasRepo} title={t('toolbar.currentBranch')} onclick={() => void selectCurrentBranch()}>
-    <Icon name="branch" />
-    <span class="lbl-always truncate">{branchLabel}</span>
-  </button>
-  {#if head?.detached}
-    <button type="button" class="tb" data-testid="branch-create-here-btn" disabled={off('branch.create')} onclick={() => void openDialog('branch-create-dialog', { startPoint: 'HEAD', checkout: true })}>
-      <Icon name="plus" />
-      <span class="lbl-always">{t('toolbar.createBranchHere')}</span>
+  <!-- Three columns: the branch on the left, the actions in the middle of the bar, the tools on the right. -->
+  <div class="side">
+    <!-- Branche courante -->
+    <button type="button" class="tb branch-current" data-testid="toolbar-current-branch" disabled={!hasRepo} title={t('toolbar.currentBranch')} onclick={() => void selectCurrentBranch()}>
+      <Icon name="branch" />
+      <span class="lbl-always truncate">{branchLabel}</span>
     </button>
-  {/if}
-
-  <span class="sep"></span>
-
-  <!-- Cancel / reflog -->
-  <button
-    type="button"
-    class="tb"
-    data-testid="toolbar-undo-btn"
-    disabled={undoReason !== null}
-    title={undoReason || undo.tooltip}
-    aria-label={t('toolbar.undo')}
-    onclick={() => void runAction('undo.last')}
-  >
-    <Icon name="undo" />
-    <span class="lbl">{t('toolbar.undo')}</span>
-  </button>
-  <button type="button" class="tb" data-testid="reflog-panel-btn" disabled={!hasRepo} aria-pressed={ui.drawer === 'reflog-panel'} title={t('toolbar.reflog')} aria-label={t('toolbar.reflog')} onclick={() => ui.toggleDrawer('reflog-panel')}>
-    <Icon name="history" />
-    <span class="lbl">{t('toolbar.reflog')}</span>
-  </button>
-
-  <span class="sep"></span>
-
-  <!-- Fetch / Pull / Push -->
-  {@render tbtn('git.fetch', 'toolbar-fetch-btn', 'fetch', t('toolbar.fetch'))}
-  <div class="split dd" data-dropdown>
-    <button type="button" class="tb split-main" data-testid="toolbar-pull-btn" disabled={off('git.pull')} title={tip('git.pull', t('toolbar.pull'))} aria-label={t('toolbar.pull')} onclick={() => void runAction('git.pull')}>
-      <Icon name="pull" />
-      <span class="lbl">{t('toolbar.pull')}</span>
-    </button>
-    <button
-      bind:this={pullBtn}
-      type="button"
-      class="tb split-arrow"
-      data-testid="toolbar-pull-menu-btn"
-      aria-haspopup="menu"
-      aria-expanded={pullMenuOpen}
-      aria-label={t('toolbar.pullMenu')}
-      disabled={!hasRepo}
-      onclick={() => { pullMenuOpen = !pullMenuOpen; }}
-    >
-      <Icon name="chevron-down" size={12} />
-    </button>
-    {#if pullMenuOpen}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="panel" onkeydown={onDropdownKey}>
-        <MenuList items={pullItems} testid="toolbar-pull-menu" label={t('toolbar.pullMenu')} onclose={() => closeMenus()} />
-      </div>
+    {#if head?.detached}
+      <button type="button" class="tb" data-testid="branch-create-here-btn" disabled={off('branch.create')} onclick={() => void openDialog('branch-create-dialog', { startPoint: 'HEAD', checkout: true })}>
+        <Icon name="plus" />
+        <span class="lbl-always">{t('toolbar.createBranchHere')}</span>
+      </button>
     {/if}
   </div>
-  {@render tbtn('git.push', 'toolbar-push-btn', 'push', t('toolbar.push'))}
-  {#if showAheadBehind}
-    <span
-      class="ahead-behind"
-      class:disabled={head?.detached}
-      class:stale={fetchStale}
-      data-testid="toolbar-ahead-behind"
-      data-ahead={ahead}
-      data-behind={behind}
-      data-stale={fetchStale}
-      title={aheadBehindTitle}
-    >↑{ahead} ↓{behind}</span>
-  {/if}
 
-  <span class="sep"></span>
-
-  <!-- Branche / stash / pop -->
-  {@render tbtn('branch.create', 'toolbar-branch-btn', 'branch', t('toolbar.branch'))}
-  <div class="split">
-    <button type="button" class="tb split-main" data-testid="toolbar-stash-btn" disabled={off('stash.save')} title={tip('stash.save', t('toolbar.stash'))} aria-label={t('toolbar.stash')} onclick={() => void runAction('stash.save')}>
-      <Icon name="stash" />
-      <span class="lbl">{t('toolbar.stash')}</span>
+  <div class="center">
+    <!-- Cancel / reflog -->
+    <button
+      type="button"
+      class="tb"
+      data-testid="toolbar-undo-btn"
+      disabled={undoReason !== null}
+      title={undoReason || undo.tooltip}
+      aria-label={t('toolbar.undo')}
+      onclick={() => void runAction('undo.last')}
+    >
+      <Icon name="undo" />
+      <span class="lbl">{t('toolbar.undo')}</span>
     </button>
-    <button type="button" class="tb split-arrow" data-testid="toolbar-stash-menu-btn" disabled={off('stash.dialog')} aria-label={t('toolbar.stashMenu')} title={t('toolbar.stashMenu')} onclick={() => void runAction('stash.dialog')}>
-      <Icon name="chevron-down" size={12} />
+    <button type="button" class="tb" data-testid="reflog-panel-btn" disabled={!hasRepo} aria-pressed={ui.drawer === 'reflog-panel'} title={t('toolbar.reflog')} aria-label={t('toolbar.reflog')} onclick={() => ui.toggleDrawer('reflog-panel')}>
+      <Icon name="history" />
+      <span class="lbl">{t('toolbar.reflog')}</span>
+    </button>
+
+    <span class="sep"></span>
+
+    <!-- Fetch / Pull / Push -->
+    {@render tbtn('git.fetch', 'toolbar-fetch-btn', 'fetch', t('toolbar.fetch'))}
+    <div class="split dd" data-dropdown>
+      <button type="button" class="tb split-main" data-testid="toolbar-pull-btn" disabled={off('git.pull')} title={tip('git.pull', t('toolbar.pull'))} aria-label={t('toolbar.pull')} onclick={() => void runAction('git.pull')}>
+        <Icon name="pull" />
+        <span class="lbl">{t('toolbar.pull')}</span>
+      </button>
+      <button
+        bind:this={pullBtn}
+        type="button"
+        class="tb split-arrow"
+        data-testid="toolbar-pull-menu-btn"
+        aria-haspopup="menu"
+        aria-expanded={pullMenuOpen}
+        aria-label={t('toolbar.pullMenu')}
+        disabled={!hasRepo}
+        onclick={() => { pullMenuOpen = !pullMenuOpen; }}
+      >
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {#if pullMenuOpen}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="panel" onkeydown={onDropdownKey}>
+          <MenuList items={pullItems} testid="toolbar-pull-menu" label={t('toolbar.pullMenu')} onclose={() => closeMenus()} />
+        </div>
+      {/if}
+    </div>
+    {@render tbtn('git.push', 'toolbar-push-btn', 'push', t('toolbar.push'))}
+    {#if showAheadBehind}
+      <span
+        class="ahead-behind"
+        class:disabled={head?.detached}
+        class:stale={fetchStale}
+        data-testid="toolbar-ahead-behind"
+        data-ahead={ahead}
+        data-behind={behind}
+        data-stale={fetchStale}
+        title={aheadBehindTitle}
+      >↑{ahead} ↓{behind}</span>
+    {/if}
+
+    <span class="sep"></span>
+
+    <!-- Branche / stash / pop -->
+    {@render tbtn('branch.create', 'toolbar-branch-btn', 'branch', t('toolbar.branch'))}
+    <div class="split">
+      <button type="button" class="tb split-main" data-testid="toolbar-stash-btn" disabled={off('stash.save')} title={tip('stash.save', t('toolbar.stash'))} aria-label={t('toolbar.stash')} onclick={() => void runAction('stash.save')}>
+        <Icon name="stash" />
+        <span class="lbl">{t('toolbar.stash')}</span>
+      </button>
+      <button type="button" class="tb split-arrow" data-testid="toolbar-stash-menu-btn" disabled={off('stash.dialog')} aria-label={t('toolbar.stashMenu')} title={t('toolbar.stashMenu')} onclick={() => void runAction('stash.dialog')}>
+        <Icon name="chevron-down" size={12} />
+      </button>
+    </div>
+    {@render tbtn('stash.pop', 'toolbar-pop-btn', 'pop', t('toolbar.pop'))}
+  </div>
+
+  <div class="side end">
+    {#if busy}
+      <div class="busy" data-testid="toolbar-op-busy" role="status" title={busy.label}>
+        <Spinner />
+        <span class="busy-text truncate">{busy.label}</span>
+      </div>
+    {/if}
+
+    <!-- Progression of a command [L] -->
+    {#if progress}
+      <div class="progress" data-testid="toolbar-op-progress" data-op-id={progress.opId} role="status">
+        <span class="bar" style:width="{progress.percent ?? 0}%"></span>
+        <span class="progress-text truncate">{progressText}</span>
+      </div>
+      <button type="button" class="tb" data-testid="toolbar-op-cancel-btn" title={t('toolbar.cancelOp')} aria-label={t('toolbar.cancelOp')} onclick={() => void cancelOp()}>
+        <Icon name="stop" />
+        <span class="lbl-always">{t('toolbar.cancelOp')}</span>
+      </button>
+    {/if}
+
+    <!-- Search, palette, account, settings -->
+    <button type="button" class="tb icon" data-testid="toolbar-search-btn" disabled={off('graph.search')} title={tip('graph.search', t('toolbar.search'))} aria-label={t('toolbar.search')} onclick={() => void runAction('graph.search')}>
+      <Icon name="search" />
+    </button>
+    <button type="button" class="tb icon" data-testid="toolbar-palette-btn" title={tip('palette.open', t('toolbar.palette'))} aria-label={t('toolbar.palette')} onclick={() => void runAction('palette.open')}>
+      <Icon name="palette" />
+    </button>
+    {#if featureFlags.githubLogin}
+      <button bind:this={githubBtn} type="button" class="tb icon" data-testid="toolbar-github-btn" aria-haspopup="menu" aria-expanded={ui.popover?.id === 'github-menu'} title={github.loggedIn ? `${t('toolbar.github')} : ${github.login ?? ''}` : t('toolbar.github')} aria-label={t('toolbar.github')} onclick={toggleGithub}>
+        <Icon name="user" />
+      </button>
+    {/if}
+    <button type="button" class="tb icon" data-testid="toolbar-settings-btn" title={tip('settings.open', t('toolbar.settings'))} aria-label={t('toolbar.settings')} onclick={() => void runAction('settings.open')}>
+      <Icon name="settings" />
+    </button>
+    <button type="button" class="tb icon" data-testid="layout-sidebar-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.leftCollapsed} title={t('layout.toggleSidebar')} aria-label={t('layout.toggleSidebar')} onclick={() => void app.set('layout', { ...app.layout, leftCollapsed: !app.layout.leftCollapsed })}>
+      <Icon name="panel-left" />
+    </button>
+    <button type="button" class="tb icon" data-testid="layout-right-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.rightCollapsed} title={t('layout.toggleRight')} aria-label={t('layout.toggleRight')} onclick={() => void app.set('layout', { ...app.layout, rightCollapsed: !app.layout.rightCollapsed })}>
+      <Icon name="panel-right" />
     </button>
   </div>
-  {@render tbtn('stash.pop', 'toolbar-pop-btn', 'pop', t('toolbar.pop'))}
-
-  <span class="spacer"></span>
-
-  {#if busy}
-    <div class="busy" data-testid="toolbar-op-busy" role="status" title={busy.label}>
-      <Spinner />
-      <span class="busy-text truncate">{busy.label}</span>
-    </div>
-  {/if}
-
-  <!-- Progression of a command [L] -->
-  {#if progress}
-    <div class="progress" data-testid="toolbar-op-progress" data-op-id={progress.opId} role="status">
-      <span class="bar" style:width="{progress.percent ?? 0}%"></span>
-      <span class="progress-text truncate">{progressText}</span>
-    </div>
-    <button type="button" class="tb" data-testid="toolbar-op-cancel-btn" title={t('toolbar.cancelOp')} aria-label={t('toolbar.cancelOp')} onclick={() => void cancelOp()}>
-      <Icon name="stop" />
-      <span class="lbl-always">{t('toolbar.cancelOp')}</span>
-    </button>
-  {/if}
-
-  <!-- Search, palette, account, settings -->
-  <button type="button" class="tb icon" data-testid="toolbar-search-btn" disabled={off('graph.search')} title={tip('graph.search', t('toolbar.search'))} aria-label={t('toolbar.search')} onclick={() => void runAction('graph.search')}>
-    <Icon name="search" />
-  </button>
-  <button type="button" class="tb icon" data-testid="toolbar-palette-btn" title={tip('palette.open', t('toolbar.palette'))} aria-label={t('toolbar.palette')} onclick={() => void runAction('palette.open')}>
-    <Icon name="palette" />
-  </button>
-  {#if featureFlags.githubLogin}
-    <button bind:this={githubBtn} type="button" class="tb icon" data-testid="toolbar-github-btn" aria-haspopup="menu" aria-expanded={ui.popover?.id === 'github-menu'} title={github.loggedIn ? `${t('toolbar.github')} : ${github.login ?? ''}` : t('toolbar.github')} aria-label={t('toolbar.github')} onclick={toggleGithub}>
-      <Icon name="user" />
-    </button>
-  {/if}
-  <button type="button" class="tb icon" data-testid="toolbar-settings-btn" title={tip('settings.open', t('toolbar.settings'))} aria-label={t('toolbar.settings')} onclick={() => void runAction('settings.open')}>
-    <Icon name="settings" />
-  </button>
-  <button type="button" class="tb icon" data-testid="layout-sidebar-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.leftCollapsed} title={t('layout.toggleSidebar')} aria-label={t('layout.toggleSidebar')} onclick={() => void app.set('layout', { ...app.layout, leftCollapsed: !app.layout.leftCollapsed })}>
-    <Icon name="panel-left" />
-  </button>
-  <button type="button" class="tb icon" data-testid="layout-right-toggle-btn" disabled={!hasRepo} aria-pressed={!app.layout.rightCollapsed} title={t('layout.toggleRight')} aria-label={t('layout.toggleRight')} onclick={() => { if (ui.narrow) ui.rightOverlayOpen = !ui.rightOverlayOpen; else void app.set('layout', { ...app.layout, rightCollapsed: !app.layout.rightCollapsed }); }}>
-    <Icon name="panel-right" />
-  </button>
 </header>
 
 <style>
   .toolbar {
-    display: flex;
+    display: grid;
+    /* The sides never push the middle: whatever the length of the branch name or of what is running, the actions stay centred. */
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    gap: 2px;
-    height: var(--toolbar-height);
+    column-gap: 8px;
+    height: var(--size-toolbar);
     padding: 0 8px;
     background: var(--bg-elev);
     border-bottom: 1px solid var(--border);
@@ -317,7 +317,7 @@
     height: 30px;
     padding: 0 8px;
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--fg);
     white-space: nowrap;
@@ -336,13 +336,13 @@
     padding: 0;
     justify-content: center;
   }
-  .repo {
-    max-width: 200px;
-    font-weight: 600;
-  }
   .branch-current {
+    min-width: 0;
     max-width: 220px;
     color: var(--accent);
+  }
+  .branch-current .truncate {
+    min-width: 0;
   }
   .sep {
     width: 1px;
@@ -351,8 +351,15 @@
     background: var(--border);
     flex: none;
   }
-  .spacer {
-    flex: 1;
+  .side,
+  .center {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .side.end {
+    justify-content: flex-end;
   }
   .dd {
     position: relative;
@@ -392,12 +399,13 @@
   }
   .progress {
     position: relative;
-    width: 200px;
+    flex: 0 1 200px;
+    min-width: 40px;
     height: 24px;
     margin-right: 4px;
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg);
   }
   .bar {

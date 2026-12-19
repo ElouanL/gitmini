@@ -34,6 +34,11 @@ export function closeTopLayer(): boolean {
     graph.searchOpen = false;
     return true;
   }
+  // Closes the author filter popover only: the filter stays in force and the rows stay dimmed (its "Clear filter" drops it).
+  if (graph.filterOpen) {
+    graph.closeFilter();
+    return true;
+  }
   if (!ui.centerIsGraph) {
     ui.closeCenter();
     return true;

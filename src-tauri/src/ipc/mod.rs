@@ -36,6 +36,7 @@ pub mod tag;
 pub mod trash;
 pub mod undo;
 pub mod updater;
+pub mod worktree;
 
 /// `AppState` gitmini-core, managed by Tauri (built in `setup`).
 pub type Core<'r> = State<'r, Arc<AppState>>;
@@ -90,12 +91,19 @@ impl OpenRepos {
 }
 
 /// Native title of the window: `<repository> — gitmini`, or `gitmini` without repository.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn window_title(repo: Option<&str>) -> String {
     repo.map_or_else(|| "gitmini".to_string(), |name| format!("{name} — gitmini"))
 }
 
 /// Sets the native title. Rust side: no `core:window` permission is granted to the front.
+///
+/// Not on macOS: the title is not shown there (overlay title bar), and AppKit puts the traffic lights back at their default
+/// place whenever it changes, which showed as a jump of the three buttons at each switch of tab.
 pub(crate) fn set_window_title<R: Runtime>(window: &WebviewWindow<R>, repo: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    let _ = (window, repo);
+    #[cfg(not(target_os = "macos"))]
     if let Err(e) = window.set_title(&window_title(repo)) {
         tracing::debug!(target: "gitmini::ipc", error = %e, "window title not modified");
     }
@@ -128,7 +136,7 @@ pub(crate) async fn call<T>(
 /// tests) and the manager `invoke_handler`.
 macro_rules! registry {
     ($($module:ident => [$($cmd:ident),+ $(,)?]),+ $(,)?; desktop $desktop:ident => [$($extra:ident),+ $(,)?]) => {
-        /// Common controls at the office and the HTTP bridge (: 83).
+        /// Common controls at the office and the HTTP bridge (: 89).
         pub const COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+];
         pub const DESKTOP_COMMAND_NAMES: &[&str] = &[$(stringify!($extra)),+];
         pub const ALL_COMMAND_NAMES: &[&str] = &[$($(stringify!($cmd)),+),+, $(stringify!($extra)),+];
@@ -142,7 +150,7 @@ macro_rules! registry {
 
 registry! {
     app => [app_info, open_external],
-    repo => [repo_open, repo_close, repo_activate, repo_recent_list, repo_clone, repo_init],
+    repo => [repo_open, repo_close, repo_activate, repo_recent_list, repo_icon, repo_clone, repo_init],
     settings => [settings_get, settings_set],
     log => [log_page, log_search],
     diff => [commit_details, diff_file, file_log, file_blame],
@@ -158,6 +166,7 @@ registry! {
     pick => [cherry_pick, revert_commit, sequencer_continue, sequencer_skip, sequencer_abort],
     remote => [remote_list, remote_fetch, remote_pull, remote_push, remote_add, remote_remove],
     github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, gitlab_open_mr, github_pr_defaults, github_create_pr, github_orgs, github_create_repo],
+    worktree => [worktree_list, worktree_changes, worktree_add, worktree_remove, worktree_prune],
     undo => [undo_peek, undo_last],
     op => [op_cancel],
     ; desktop updater => [app_update_status, app_update_check, app_update_download, app_update_install]

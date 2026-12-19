@@ -15,8 +15,8 @@ export default {
   'pick.op.revert.one': 'Revert of a commit',
   'pick.op.revert.other': "Revert of {n} commits",
 
-  'pick.done.cherry-pick.one': "{n} commit Cherry-picked on {branch}",
-  'pick.done.cherry-pick.other': "{n} commits Cherry-picked on {branch}",
+  'pick.done.cherry-pick.one': "{n} commit cherry-picked on {branch}",
+  'pick.done.cherry-pick.other': "{n} commits cherry-picked on {branch}",
   'pick.done.revert.one': "{n} commit reverted on {branch}",
   'pick.done.revert.other': "{n} commits reverted on {branch}",
 
