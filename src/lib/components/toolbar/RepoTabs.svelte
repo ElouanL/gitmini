@@ -8,6 +8,7 @@
   import { activeSession, type Session } from '$lib/stores/session.svelte';
   import { t } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
+  import { overlayTitleBar } from '$lib/window-chrome';
   import MenuList, { type MenuListItem } from '../menu/MenuList.svelte';
 
   let root: HTMLElement;
@@ -38,6 +39,7 @@
     { key: 'clone', label: t('toolbar.cloneRepo'), testid: 'repo-tabs-clone-btn',
       onselect: () => { menu = null; void runAction('repo.clone'); } },
   ]);
+  const overlay = overlayTitleBar();
   const needsAttention = (owner: Session) => owner.attention || owner.missing;
   // Every open tab, reachable even when scrolled out of the strip.
   const tabItems = $derived.by<MenuListItem[]>(() => repo.tabs.map((owner) => ({
@@ -123,8 +125,8 @@
   if (menu && event.key === 'Escape') { event.preventDefault(); closeMenu(); }
 }} />
 
-<header class="tabs-bar" data-testid="repo-tabs" bind:this={root}>
-  <div class="tabs" class:fade-start={fadeStart} class:fade-end={fadeEnd} role="tablist" tabindex="-1"
+<header class="tabs-bar" class:overlay data-tauri-drag-region data-testid="repo-tabs" bind:this={root}>
+  <div class="tabs" data-tauri-drag-region class:fade-start={fadeStart} class:fade-end={fadeEnd} role="tablist" tabindex="-1"
     aria-label={t('tabs.label')} bind:this={strip} onkeydown={onkey} onscroll={measure}>
     {#each repo.tabs as owner (owner)}
       {@const operation = opFor(owner).inflight}
@@ -186,6 +188,7 @@
   /* The strip is the toolbar's neighbour: a pill for the active tab, a monogram for each repository. */
   .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: center; gap: 2px; padding: 0 8px 0 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
   /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
+  .tabs-bar.overlay { padding-left: var(--lights, 84px); }
   .tabs { display: flex; align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }

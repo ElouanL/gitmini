@@ -32,7 +32,14 @@ const listed = new Set(read('src-tauri/commands.txt').split('\n').map((l) => l.t
 const capability = JSON.parse(read('src-tauri/capabilities/default.json'));
 const granted = new Set(capability.permissions.filter((p) => p.startsWith('allow-')).map((p) => p.slice(6).replaceAll('-', '_')));
 const otherPermissions = capability.permissions.filter((p) => !p.startsWith('allow-')).sort();
-const allowedOthers = ['core:event:allow-emit', 'core:event:allow-listen', 'core:event:allow-unlisten', 'dialog:allow-open'];
+const allowedOthers = [
+  'core:event:allow-emit',
+  'core:event:allow-listen',
+  'core:event:allow-unlisten',
+  'core:window:allow-internal-toggle-maximize', // drag region of the tab strip: double click maximises
+  'core:window:allow-start-dragging', // drag region of the tab strip (macOS: no title bar of its own)
+  'dialog:allow-open',
+];
 
 let failed = false;
 const diff = (label, actual) => {

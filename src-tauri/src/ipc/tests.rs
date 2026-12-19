@@ -92,7 +92,7 @@ fn desktop_commands_are_exactly_the_updater_contract() {
 }
 
 #[test]
-fn capability_grants_the_app_commands_and_only_core_event_and_dialog_open() {
+fn capability_grants_the_app_commands_and_only_core_event_window_drag_and_dialog_open() {
     let capability: Value = serde_json::from_str(&read("capabilities/default.json")).unwrap();
     assert_eq!(capability["windows"], json!(["main"]));
     let granted: BTreeSet<String> = capability["permissions"]
@@ -106,6 +106,8 @@ fn capability_grants_the_app_commands_and_only_core_event_and_dialog_open() {
         "core:event:allow-listen",
         "core:event:allow-unlisten",
         "core:event:allow-emit",
+        "core:window:allow-start-dragging",
+        "core:window:allow-internal-toggle-maximize",
         "dialog:allow-open",
     ]
     .map(String::from)

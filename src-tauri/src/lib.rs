@@ -115,6 +115,16 @@ pub fn run() {
             let handle = app.handle().clone();
             let create_window = move || -> tauri::Result<()> {
                 let mut window = WebviewWindowBuilder::from_config(&handle, &window_config)?;
+                // macOS: no title bar of its own, the traffic lights sit in the row of the repository tabs
+                // (`src/lib/window-chrome.ts`, `RepoTabs.svelte`: left padding and drag region). Windows and Linux
+                // keep the system title bar.
+                #[cfg(target_os = "macos")]
+                {
+                    window = window
+                        .title_bar_style(tauri::TitleBarStyle::Overlay)
+                        .hidden_title(true)
+                        .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+                }
                 if perf.is_some() {
                     window = window.initialization_script(perf::INIT_SCRIPT);
                 }
