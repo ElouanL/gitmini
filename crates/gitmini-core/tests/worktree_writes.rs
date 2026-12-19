@@ -84,11 +84,18 @@ fn g(dir: &Path, fx: &Fx, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
-/// Every git launch of this test run that touched `needle` (the spawn journal is process-wide).
+/// Every git launch of this test run that touched `needle` (the spawn journal is process-wide). The folder is
+/// recognised by its last two components, which hold the unique name of the test run: the rest of the path may be
+/// spelled differently (8.3 short names of a Windows temp folder, `\\` or `/`).
 fn spawns_with(needle: &str) -> Vec<Vec<String>> {
+    let comps: Vec<String> = Path::new(needle)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let tail = comps[comps.len().saturating_sub(2)..].join("/");
     runner::spawn_journal()
         .into_iter()
-        .filter(|r| r.argv.iter().any(|a| a.contains(needle)))
+        .filter(|r| r.argv.iter().any(|a| a.replace('\\', "/").contains(&tail)))
         .map(|r| r.argv)
         .collect()
 }
@@ -179,7 +186,7 @@ async fn a_branch_held_by_any_worktree_is_refused_before_git() {
         (code(&e), reason(&e).as_str()),
         ("INVALID_ARGUMENT", "checked-out-elsewhere")
     );
-    assert!(detail_str(&e, "path").unwrap().ends_with("/repo"));
+    assert!(Path::new(&detail_str(&e, "path").unwrap()).ends_with("repo"));
     assert_eq!(detail_str(&e, "name").as_deref(), Some("main"));
     // held by another one
     let e = add(&o, &fx.root.join("b"), branch("held"))
@@ -211,7 +218,7 @@ async fn a_branch_held_by_the_main_worktree_is_refused_before_git_from_a_linked_
         (code(&e), reason(&e).as_str()),
         ("INVALID_ARGUMENT", "checked-out-elsewhere")
     );
-    assert!(detail_str(&e, "path").unwrap().ends_with("/repo"));
+    assert!(Path::new(&detail_str(&e, "path").unwrap()).ends_with("repo"));
     // held by the worktree this one is opened on
     let e = add(&o, &fx.root.join("b"), branch("held"))
         .await
@@ -452,6 +459,15 @@ async fn a_missing_folder_is_sent_to_prune_and_an_operation_in_progress_is_refus
     );
 
     let o = fx.open().await;
+    let gone = PathBuf::from(
+        list(&o)
+            .await
+            .iter()
+            .find(|w| Path::new(&w.path).ends_with("gone"))
+            .expect("the missing worktree is listed")
+            .path
+            .clone(),
+    );
     let spawned = fx.spawn_count();
     let e = remove(&o, &gone, false).await.unwrap_err();
     assert_eq!(reason(&e), "missing");
@@ -705,7 +721,7 @@ async fn a_worktree_that_holds_another_one_is_refused() {
 
     let e = remove(&o, &outer, true).await.unwrap_err();
     assert_eq!(reason(&e), "contains-worktree");
-    assert!(detail_str(&e, "inner").unwrap().ends_with("nested/inner"));
+    assert!(Path::new(&detail_str(&e, "inner").unwrap()).ends_with("nested/inner"));
     assert!(inner.join("unsaved.txt").exists());
     // the inner one can go first, and then the outer one
     remove(&o, &inner, true)
@@ -826,17 +842,17 @@ async fn changes_counts_the_files_of_worktrees_that_have_no_tab() {
     )
     .await
     .unwrap();
-    let by_name = |n: &str| got.iter().find(|c| c.path.ends_with(n));
-    let busy = by_name("/wt").expect("busy");
+    let by_name = |n: &str| got.iter().find(|c| Path::new(&c.path).ends_with(n));
+    let busy = by_name("wt").expect("busy");
     assert_eq!(
         (busy.files, busy.staged, busy.unstaged, busy.conflicts),
         (3, 1, 2, 0)
     );
     assert!(!busy.truncated);
     assert_eq!(busy.paths.len(), 3);
-    let tidy = by_name("/clean").expect("clean");
+    let tidy = by_name("clean").expect("clean");
     assert_eq!(tidy.files, 0);
-    assert!(by_name("/gone").is_none() && by_name("/repo").is_none());
+    assert!(by_name("gone").is_none() && by_name("repo").is_none());
     assert_eq!(
         got.len(),
         3,

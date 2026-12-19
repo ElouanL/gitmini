@@ -427,11 +427,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let entry = tmp.path().join("repo/.git/worktrees/wt");
         std::fs::create_dir_all(&entry).unwrap();
-        std::fs::write(entry.join("gitdir"), "/elsewhere/wt/.git\n").unwrap();
-        assert_eq!(
-            linked_dotgit(&entry),
-            Some(PathBuf::from("/elsewhere/wt/.git"))
-        );
+        // absolute on every platform (a drive letter on Windows), written the way git writes it: forward slashes
+        let elsewhere = tmp.path().join("elsewhere").join("wt").join(".git");
+        let written = elsewhere.to_string_lossy().replace('\\', "/");
+        std::fs::write(entry.join("gitdir"), format!("{written}\n")).unwrap();
+        assert_eq!(linked_dotgit(&entry), Some(elsewhere));
         // `extensions.relativeWorktrees`: relative to the folder holding the `gitdir` file.
         std::fs::write(entry.join("gitdir"), "../../../../wt/.git\n").unwrap();
         assert_eq!(linked_dotgit(&entry), Some(tmp.path().join("wt/.git")));

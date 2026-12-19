@@ -226,7 +226,7 @@ async fn a_bare_repository_checks_nothing_out_and_has_no_main_worktree() {
         detail_str(&e, "reason").as_deref(),
         Some("checked-out-elsewhere")
     );
-    assert!(detail_str(&e, "path").unwrap().ends_with("/w-feature"));
+    assert!(Path::new(&detail_str(&e, "path").unwrap()).ends_with("w-feature"));
     // `main` is free: the bare HEAD that names it must not turn this into a refusal (nor name the bare folder's parent).
     branch_delete(&w.state, delete(&w, "main"))
         .await
@@ -264,7 +264,7 @@ async fn a_relative_gitdir_resolves_to_an_absolute_folder_in_the_refusal_and_the
         .unwrap_err();
     let path = detail_str(&e, "path").unwrap();
     assert!(
-        Path::new(&path).is_absolute() && path.ends_with("/wt"),
+        Path::new(&path).is_absolute() && Path::new(&path).ends_with("wt"),
         "{path}"
     );
 }
@@ -285,7 +285,7 @@ async fn deleting_the_branch_the_main_worktree_holds_is_refused_from_a_linked_on
         Some("checked-out-elsewhere")
     );
     let path = detail_str(&e, "path").unwrap();
-    assert!(path.ends_with("/repo"), "{path}");
+    assert!(Path::new(&path).ends_with("repo"), "{path}");
     assert_eq!(
         fx.spawn_count(),
         spawned,
