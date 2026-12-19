@@ -1,6 +1,6 @@
-// The two files the `conflict` scenario leaves in conflict (`src/parser.ts` changed on both sides, `src/lexer.ts` deleted by us),
-// with enough text for the conflict diff of the viewer: the worktree file as git leaves it (markers included) and each side's
-// version compared with it, as `diff_file` answers for `{ kind: 'conflict', view }`.
+// The two files the `conflict` scenario leaves in conflict (`src/parser.ts` changed on both sides, `src/lexer.ts`
+// deleted by us), with enough text for the conflict diff of the viewer: the worktree file as git leaves it (markers
+// included) and each side's version compared with it, as `diff_file` answers for `{ kind: 'conflict', view }`.
 import type { ConflictSide } from '../ipc/commands';
 import type { ConflictView, FileDiff } from '../ipc/types';
 import { fileDiffOf } from './diff-sim';
@@ -13,6 +13,17 @@ interface ConflictFile {
   /** What the worktree holds. */
   work: string;
 }
+
+// The marker lines of a conflicted file. They are built from their pieces so that this source never holds a line that
+// looks like an unresolved merge of its own.
+const MARK_OURS = '<'.repeat(7);
+const MARK_SEPARATOR = '='.repeat(7);
+const MARK_THEIRS = '>'.repeat(7);
+const OURS_LABEL = `${MARK_OURS} HEAD`;
+const THEIRS_LABEL = `${MARK_THEIRS} 0000000 (Fix parser)`;
+const OURS_LINE = new RegExp(`^${MARK_OURS}(?: |$)`);
+const SEPARATOR_LINE = new RegExp(`^${MARK_SEPARATOR}$`);
+const THEIRS_LINE = new RegExp(`^${MARK_THEIRS}(?: |$)`);
 
 const LEXER = `export interface Token {
   kind: 'word' | 'number' | 'punct';
@@ -47,19 +58,19 @@ export const MAX_DEPTH = 64;
     work: `import { lex } from './lexer';
 
 export function parse(input: string): Node[] {
-<<<<<<< HEAD
+${OURS_LABEL}
   const tokens = lex(input, { strict: true });
-=======
+${MARK_SEPARATOR}
   const tokens = lex(input, { recover: true });
->>>>>>> 0000000 (Fix parser)
+${THEIRS_LABEL}
   return tokens.map(toNode);
 }
 
-<<<<<<< HEAD
+${OURS_LABEL}
 export const MAX_DEPTH = 32;
-=======
+${MARK_SEPARATOR}
 export const MAX_DEPTH = 64;
->>>>>>> 0000000 (Fix parser)
+${THEIRS_LABEL}
 `,
   },
   // Deleted by us: git leaves their version in the worktree, with no markers.
@@ -68,20 +79,30 @@ export const MAX_DEPTH = 64;
 
 const lines = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, '').split('\n'));
 
+type Part = 'out' | 'ours' | 'theirs';
+
+/** Inside a block: the line that ends the part being read, and the part that follows it. */
+const PART_END: Record<'ours' | 'theirs', { marker: RegExp; next: Part }> = {
+  ours: { marker: SEPARATOR_LINE, next: 'theirs' },
+  theirs: { marker: THEIRS_LINE, next: 'out' },
+};
+
 /**
- * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other blocks keep theirs.
- * `null` when there is no such block.
+ * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other
+ * blocks keep theirs. `null` when there is no such block.
  */
 function replaceChunk(work: string[], side: ConflictSide, chunk: number): string[] | null {
   let seen = -1;
-  let part: 'out' | 'ours' | 'theirs' = 'out';
+  let part: Part = 'out';
   const out: string[] = [];
   for (const l of work) {
     if (part === 'out') {
-      if (/^<{7}(?: |$)/.test(l) && ++seen === chunk) part = 'ours';
+      if (OURS_LINE.test(l) && ++seen === chunk) part = 'ours';
       else out.push(l);
-    } else if (part === 'ours' && /^={7}$/.test(l)) part = 'theirs';
-    else if (part === 'theirs' && /^>{7}(?: |$)/.test(l)) part = 'out';
+      continue;
+    }
+    const end: { marker: RegExp; next: Part } = PART_END[part];
+    if (end.marker.test(l)) part = end.next;
     else if (part === side) out.push(l);
   }
   return seen >= chunk ? out : null;
@@ -106,7 +127,7 @@ export function createConflictSim() {
       const next = w && replaceChunk(w, side, chunk);
       if (!next) return null;
       work.set(path, next);
-      return next.filter((l) => /^<{7}(?: |$)/.test(l)).length;
+      return next.filter((l) => OURS_LINE.test(l)).length;
     },
   };
 }

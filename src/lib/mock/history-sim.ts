@@ -1,8 +1,10 @@
-// A few committed histories for the mock transport (`?mock=1`, development only): enough git to try the file history and the
-// blame without a backend. `src/App.svelte` was added as `src/Main.svelte`, renamed and edited five times; `README.md` has three
-// versions. The commits are those of the mock graph (`oid(n)`), so "Show in graph" lands on a real row. The last version of each
-// file is the text `diff-sim.ts` starts its working-tree edits from.
-import type { BlameCommit, BlameHunk, ChangeKind, FileBlame, FileChange, FileDiff, FileLogEntry, FileLogPage, Signature } from '../ipc/types';
+// A few committed histories for the mock transport (`?mock=1`, development only): enough git to try the file history
+// and the blame without a backend. `src/App.svelte` was added as `src/Main.svelte`, renamed and edited five times, and
+// `README.md` has three versions. The commits are those of the mock graph (`oid(n)`), so "Show in graph" lands on a
+// real row. The last version of each file is the text `diff-sim.ts` starts its working-tree edits from.
+import type {
+  AppError, BlameCommit, BlameHunk, ChangeKind, FileBlame, FileChange, FileDiff, FileLogEntry, FileLogPage, Signature,
+} from '../ipc/types';
 import { COMMITTED, edit, fileDiffOf } from './diff-sim';
 import { oid } from '../test/fixtures';
 
@@ -83,12 +85,17 @@ function readmeVersions(): Version[] {
   const last = split(COMMITTED['README.md']);
   return [
     { n: 5, summary: 'docs: add a readme', author: 0, path: 'README.md', lines: ['# Demo', '', 'A demo repository.'] },
-    { n: 31, summary: 'docs: explain how to run it', author: 1, path: 'README.md', lines: ['# Demo', '', 'A demo repository.', '', '## Usage', '', 'Run pnpm dev.'] },
+    {
+      n: 31, summary: 'docs: explain how to run it', author: 1, path: 'README.md',
+      lines: ['# Demo', '', 'A demo repository.', '', '## Usage', '', 'Run pnpm dev.'],
+    },
     { n: 48, summary: 'docs: fix the wording', author: 0, path: 'README.md', lines: last },
   ];
 }
 
-const signature = (v: Version): Signature => ({ ...PEOPLE[v.author], time: NOW - (60 - v.n + 1) * 5400, offsetMinutes: 0 });
+const signature = (v: Version): Signature => ({
+  ...PEOPLE[v.author], time: NOW - (60 - v.n + 1) * 5400, offsetMinutes: 0,
+});
 
 function countChanges(a: readonly string[], b: readonly string[]): { added: number; removed: number } {
   const ops = edit(a, b);
@@ -96,36 +103,104 @@ function countChanges(a: readonly string[], b: readonly string[]): { added: numb
 }
 
 const PAGE = 100;
+const FULL_OID = 40;
+
+/** The commit number a full 40-digit `rev` names; any other `rev` (or none) stops nowhere. */
+const lastCommitOf = (rev: string | undefined): number =>
+  rev && rev.length === FULL_OID ? Number.parseInt(rev, 16) : Number.POSITIVE_INFINITY;
+
+/** Newest first, from the commit `rev` names (or the newest), optionally stopping where the file got its name. */
+function visible(versions: Version[], rev: string | undefined, follow: boolean): Version[] {
+  const named = rev !== undefined && /^0*[0-9a-f]+$/.test(rev) && rev.length === FULL_OID;
+  const upTo = named ? Number.parseInt(rev, 16) : Number.POSITIVE_INFINITY;
+  let list = versions.filter((v) => v.n <= upTo);
+  if (!follow) {
+    const name = versions[versions.length - 1]!.path;
+    const first = list.findIndex((v) => v.path === name);
+    list = first < 0 ? [] : list.slice(first);
+  }
+  return list.reverse();
+}
+
+/** What a commit did to the file under its name before it, or `'added'` when there is no such version. */
+function changeOf(before: Version | undefined, oldPath: string | null): ChangeKind {
+  if (before === undefined) return 'added';
+  return oldPath === null ? 'modified' : 'renamed';
+}
+
+/** `follow` off: the commit that renamed the file is where it appears (added), as the backend lists it. */
+function entryOf(versions: Version[], v: Version, follow = true): FileLogEntry {
+  const prev = versions[versions.indexOf(v) - 1];
+  // The version `v` is compared with: a rename that is not followed leaves nothing before it.
+  const before = prev !== undefined && prev.path !== v.path && !follow ? undefined : prev;
+  const oldPath = before !== undefined && before.path !== v.path ? before.path : null;
+  const counts = countChanges(before?.lines ?? [], v.lines);
+  const file: FileChange = {
+    path: v.path, oldPath, change: changeOf(before, oldPath), additions: counts.added, deletions: counts.removed,
+    binary: false, submodule: null,
+  };
+  return {
+    oid: oid(v.n), parents: v.n > 1 ? [oid(v.n - 1)] : [], summary: v.summary, author: signature(v), file,
+    parent: prev === undefined ? null : 1,
+  };
+}
+
+/** The error of `file_blame` for a path the commit does not have. */
+function missingFromCommit(path: string): never {
+  const message = `${path} does not exist in that commit.`;
+  const error: AppError = { code: 'NOT_FOUND', message, details: { what: 'path' } };
+  throw error;
+}
+
+/** One line of the file at a commit: the version that wrote it, and the number it had there. */
+interface Origin {
+  commit: Version;
+  line: number;
+}
+
+/** Who wrote each line of the last of `versions`: unchanged lines keep their origin, added ones go to their commit. */
+function originsOf(versions: Version[]): Origin[] {
+  let origin: Origin[] = [];
+  let before: string[] = [];
+  for (const v of versions) {
+    const previous = origin;
+    origin = [];
+    for (const op of edit(before, v.lines)) {
+      if (op.kind === 'ctx') origin.push(previous[(op.oldNo ?? 1) - 1]!);
+      else if (op.kind === 'add') origin.push({ commit: v, line: op.newNo ?? 0 });
+    }
+    before = v.lines;
+  }
+  return origin;
+}
+
+/** The runs of lines of `origin` that one commit wrote in a row, with the commits they name. */
+function blameRuns(origin: Origin[], root: Version, at: Version): { hunks: BlameHunk[]; commits: BlameCommit[] } {
+  const commits: BlameCommit[] = [];
+  const indexOf = (v: Version): number => {
+    let i = commits.findIndex((c) => c.oid === oid(v.n));
+    if (i < 0) {
+      i = commits.length;
+      commits.push({ oid: oid(v.n), summary: v.summary, author: signature(v), root: v === root });
+    }
+    return i;
+  };
+  const hunks: BlameHunk[] = [];
+  origin.forEach((o, i) => {
+    const last = hunks[hunks.length - 1];
+    const commit = indexOf(o.commit);
+    if (last && last.commit === commit && last.origStart + last.lines === o.line) last.lines++;
+    else {
+      const origPath = o.commit.path === at.path ? null : o.commit.path;
+      hunks.push({ start: i + 1, lines: 1, commit, origStart: o.line, origPath });
+    }
+  });
+  return { hunks, commits };
+}
 
 export function createHistorySim() {
   const files: Version[][] = [appVersions(), readmeVersions()];
   const byCurrentPath = (path: string): Version[] | undefined => files.find((vs) => vs[vs.length - 1]!.path === path);
-
-  /** Newest first, from the commit `rev` names (or the newest), optionally stopping where the file got its name. */
-  function visible(versions: Version[], rev: string | undefined, follow: boolean): Version[] {
-    const upTo = rev !== undefined && /^0*[0-9a-f]+$/.test(rev) && rev.length === 40 ? Number.parseInt(rev, 16) : Number.POSITIVE_INFINITY;
-    let list = versions.filter((v) => v.n <= upTo);
-    if (!follow) {
-      const name = versions[versions.length - 1]!.path;
-      const first = list.findIndex((v) => v.path === name);
-      list = first < 0 ? [] : list.slice(first);
-    }
-    return list.reverse();
-  }
-
-  /** `follow` off: the commit that renamed the file is where it appears (added), as the backend lists it. */
-  function entryOf(versions: Version[], v: Version, follow = true): FileLogEntry {
-    const i = versions.indexOf(v);
-    const prev = versions[i - 1];
-    const moved = prev !== undefined && prev.path !== v.path;
-    const renamed = moved && follow;
-    const change: ChangeKind = prev === undefined || (moved && !follow) ? 'added' : renamed ? 'renamed' : 'modified';
-    const counts = countChanges(moved && !follow ? [] : (prev?.lines ?? []), v.lines);
-    const file: FileChange = {
-      path: v.path, oldPath: renamed ? prev.path : null, change, additions: counts.added, deletions: counts.removed, binary: false, submodule: null,
-    };
-    return { oid: oid(v.n), parents: v.n > 1 ? [oid(v.n - 1)] : [], summary: v.summary, author: signature(v), file, parent: prev === undefined ? null : 1 };
-  }
 
   return {
     /** Whether the history of `path` is simulated (under its current name). */
@@ -134,13 +209,14 @@ export function createHistorySim() {
     log(args: { path: string; rev?: string; follow?: boolean; limit?: number; cursor?: string }): FileLogPage {
       const versions = byCurrentPath(args.path);
       if (!versions) return { start: oid(60), entries: [], nextCursor: null };
-      const list = visible(versions, args.cursor ? undefined : args.rev, args.follow ?? true);
+      const follow = args.follow ?? true;
+      const list = visible(versions, args.cursor ? undefined : args.rev, follow);
       const from = args.cursor ? Number.parseInt(args.cursor, 10) : 0;
       const limit = args.limit ?? PAGE;
-      const page = list.slice(from, from + limit);
+      const shown = args.rev && args.rev.length === FULL_OID ? Number.parseInt(args.rev, 16) : 60;
       return {
-        start: args.cursor ? null : oid(args.rev && args.rev.length === 40 ? Number.parseInt(args.rev, 16) : 60),
-        entries: page.map((v) => entryOf(versions, v, args.follow ?? true)),
+        start: args.cursor ? null : oid(shown),
+        entries: list.slice(from, from + limit).map((v) => entryOf(versions, v, follow)),
         nextCursor: from + limit < list.length ? String(from + limit) : null,
       };
     },
@@ -167,43 +243,14 @@ export function createHistorySim() {
 
     /** The file as the commit `rev` has it, one run of lines per commit that wrote it (rename tracking included). */
     blame(args: { path: string; rev?: string }): FileBlame {
-      const versions = byCurrentPath(args.path) ?? files.find((vs) => vs.some((v) => v.path === args.path));
-      const missing = (): never => {
-        throw { code: 'NOT_FOUND', message: `${args.path} does not exist in that commit.`, details: { what: 'path' } };
-      };
-      if (!versions) return missing();
-      const upTo = args.rev && args.rev.length === 40 ? Number.parseInt(args.rev, 16) : Number.POSITIVE_INFINITY;
+      const { path } = args;
+      const versions = byCurrentPath(path) ?? files.find((vs) => vs.some((v) => v.path === path));
+      if (!versions) return missingFromCommit(path);
+      const upTo = lastCommitOf(args.rev);
       const upTill = versions.filter((v) => v.n <= upTo);
       const at = upTill[upTill.length - 1];
-      if (!at) return missing();
-      // Who wrote each line: carry the origin of unchanged lines, give added lines to the commit that added them.
-      let origin: { commit: Version; line: number }[] = [];
-      let before: string[] = [];
-      for (const v of upTill) {
-        const ops = edit(before, v.lines);
-        const next: { commit: Version; line: number }[] = [];
-        for (const op of ops) {
-          if (op.kind === 'ctx') next.push(origin[(op.oldNo ?? 1) - 1]!);
-          else if (op.kind === 'add') next.push({ commit: v, line: op.newNo ?? 0 });
-        }
-        origin = next;
-        before = v.lines;
-      }
-      const commits: BlameCommit[] = [];
-      const indexOf = (v: Version): number => {
-        let i = commits.findIndex((c) => c.oid === oid(v.n));
-        if (i < 0) {
-          i = commits.length;
-          commits.push({ oid: oid(v.n), summary: v.summary, author: signature(v), root: v === versions[0] });
-        }
-        return i;
-      };
-      const hunks: BlameHunk[] = [];
-      origin.forEach((o, i) => {
-        const last = hunks[hunks.length - 1];
-        if (last && last.commit === indexOf(o.commit) && last.origStart + last.lines === o.line) last.lines++;
-        else hunks.push({ start: i + 1, lines: 1, commit: indexOf(o.commit), origStart: o.line, origPath: o.commit.path === at.path ? null : o.commit.path });
-      });
+      if (!at) return missingFromCommit(path);
+      const { hunks, commits } = blameRuns(originsOf(upTill), versions[0]!, at);
       return { rev: oid(at.n), path: at.path, binary: false, tooLarge: null, lines: at.lines, hunks, commits };
     },
   };
