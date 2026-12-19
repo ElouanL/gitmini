@@ -187,7 +187,7 @@
     background: var(--bg-elev);
     background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
     -webkit-backdrop-filter: blur(16px) saturate(1.15); backdrop-filter: blur(16px) saturate(1.15);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-dialog);
     animation: pop-in 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   @keyframes pop-in {

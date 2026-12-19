@@ -792,7 +792,7 @@
     flex: 1 1 0;
     flex-wrap: wrap;
     min-width: 0;
-    height: var(--row-height);
+    height: var(--size-row);
     overflow: hidden;
     color: var(--fg-muted);
     font-weight: 400;
@@ -803,7 +803,7 @@
     content: '';
     flex: none;
     width: 0;
-    height: var(--row-height);
+    height: var(--size-row);
   }
   .folder-name {
     display: flex;
@@ -811,7 +811,7 @@
     align-items: center;
     gap: 4px;
     min-width: 11ch;
-    height: var(--row-height);
+    height: var(--size-row);
   }
   .folder.only {
     color: inherit;
