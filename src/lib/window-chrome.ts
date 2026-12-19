@@ -1,6 +1,6 @@
-// The window's chrome. On the macOS desktop app the window has no title bar of its own (src-tauri/src/lib.rs: overlay style): the
-// traffic lights sit in the row of the repository tabs, which leaves room for them and drags the window by its empty space.
-// Windows, Linux, the browser and the demo keep what they have.
+// The window's chrome. On the macOS desktop app the window has no title bar of its own (src-tauri/src/lib.rs: overlay
+// style): the traffic lights sit in the row of the repository tabs, which leaves room for them and drags the window by
+// its empty space. Windows, Linux, the browser and the demo keep what they have.
 import { isMac } from '$lib/actions/shortcuts';
 import { getTransport } from '$lib/ipc/transport';
 

@@ -2,8 +2,9 @@
 import { tick } from 'svelte';
 import { captureStores } from '$lib/stores/context';
 // Base actions (command palette identifiers). Domains can replace an action
-// by recording the same `id` from their `register.ts`. Pull and push (`git.pull`, `git.pullFfOnly`, `git.pullRebase`, `git.push`)
-// are not here: their complete logic (upstream, push-dialog, force-push, autostash...) lives in the remote domain.
+// by recording the same `id` from their `register.ts`. Pull and push (`git.pull`, `git.pullFfOnly`, `git.pullRebase`,
+// `git.push`) are not here: their complete logic (upstream, push-dialog, force-push, autostash...) lives in the remote
+// domain.
 import { commands } from '../ipc/commands';
 import { featureFlags } from '../feature-flags';
 import { pickFolder } from '../ipc/dialog';
@@ -20,7 +21,7 @@ const noRepo = (ctx: ActionContext): string | null => (ctx.repoId === null ? t('
 const blocked = (kind: Parameters<ActionContext['op']['blockReason']>[0]) => (ctx: ActionContext): string | null =>
   noRepo(ctx) ?? ctx.op.blockReason(kind);
 
-export function openRepoFromPicker(): Promise<void> {
+function openRepoFromPicker(): Promise<void> {
   return pickFolder(t('welcome.pickTitle')).then(async (path) => {
     if (!path) return;
     await repo.openOrInit(path);
@@ -85,7 +86,7 @@ async function undoLast(ctx: ActionContext): Promise<void> {
   await ctx.undo.perform(entry);
 }
 
-export const builtinActions: ActionDef[] = [
+const builtinActions: ActionDef[] = [
   {
     id: 'palette.open',
     label: () => t('action.palette'),
@@ -208,9 +209,18 @@ export const builtinActions: ActionDef[] = [
     },
   },
   // Service actions (not in the palette).
-  { id: 'focus.sidebar', label: () => t('action.focusSidebar'), palette: false, disabledReason: noRepo, run: () => void focusZone('sidebar') },
-  { id: 'focus.graph', label: () => t('action.focusGraph'), palette: false, disabledReason: noRepo, run: () => void focusZone('graph') },
-  { id: 'focus.right', label: () => t('action.focusRight'), palette: false, disabledReason: noRepo, run: () => void focusZone('right') },
+  {
+    id: 'focus.sidebar', label: () => t('action.focusSidebar'), palette: false, disabledReason: noRepo,
+    run: () => void focusZone('sidebar'),
+  },
+  {
+    id: 'focus.graph', label: () => t('action.focusGraph'), palette: false, disabledReason: noRepo,
+    run: () => void focusZone('graph'),
+  },
+  {
+    id: 'focus.right', label: () => t('action.focusRight'), palette: false, disabledReason: noRepo,
+    run: () => void focusZone('right'),
+  },
 ];
 
 export function registerBuiltinActions(): () => void {

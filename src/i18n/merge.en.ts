@@ -32,7 +32,8 @@ export default {
   'merge.preview.conflicts.one': '{n} file would conflict',
   'merge.preview.conflicts.other': '{n} files would conflict',
   'merge.preview.conflicts.unknown': 'The merge would conflict.',
-  'merge.preview.conflicts.hint': 'You can still merge: it pauses so you can resolve these files before the merge is committed.',
+  'merge.preview.conflicts.hint':
+    'You can still merge: it pauses so you can resolve these files before the merge is committed.',
   'merge.preview.files': 'Files that would conflict',
   'merge.preview.more.one': '...and {n} more file',
   'merge.preview.more.other': '...and {n} more files',

@@ -1,16 +1,14 @@
 // Register of the components of the right panel, central area and drawer (03 "Right panel", "Central area").
-// The base provides the router (depending on the selection of the graph); each domain provides the component of its panel:
+// The base provides the router (depending on the selection of the graph); each domain provides the component of its
+// panel:
 //   registerRightPanel('wt-panel', => import('./WtPanel.svelte') // lazy load: separate chunk (see lazy.svelte.ts)
 //   registerCenterView('graph', GraphView) // the opening view remains a direct import
-// An ordinary component is also accepted. As long as a component is not registered, the base displays a reserved space carrying
-// the right `data-testid`; as long as a chunk is loaded, a waiting indicator without `data-testid`.
+// An ordinary component is also accepted. As long as a component is not registered, the base displays a reserved space
+// carrying the right `data-testid`; as long as a chunk is loaded, a waiting indicator without `data-testid`.
 import { toLazy, type Loadable, type LazyComponent } from '../lazy.svelte';
 
-export type RightPanelId = 'wt-panel' | 'commit-details-panel' | 'multi-commit-panel' | 'stash-detail-panel' | 'empty-panel';
-
-export const RIGHT_PANEL_IDS: readonly RightPanelId[] = [
-  'wt-panel', 'commit-details-panel', 'multi-commit-panel', 'stash-detail-panel', 'empty-panel',
-];
+export type RightPanelId =
+  | 'wt-panel' | 'commit-details-panel' | 'multi-commit-panel' | 'stash-detail-panel' | 'empty-panel';
 
 const rightPanels = new Map<RightPanelId, LazyComponent>();
 const centerViews = new Map<string, LazyComponent>();
@@ -32,7 +30,9 @@ export function getRightPanel(id: RightPanelId): LazyComponent | undefined {
   return rightPanels.get(id);
 }
 
-/** Central zone view: `graph` (default) or `diff` (`ui.openCenter('diff', props)`; props = what the caller is doing). */
+/**
+ * Central zone view: `graph` (default) or `diff` (`ui.openCenter('diff', props)`; props = what the caller is doing).
+ */
 export function registerCenterView(id: string, source: Loadable): () => void {
   return put(centerViews, id, source);
 }

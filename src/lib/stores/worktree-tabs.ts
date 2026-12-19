@@ -21,7 +21,9 @@ export function insertionIndex(open: readonly (RepoInfo | null)[], added: RepoIn
  * Worktree folders are usually named after the repository (`app`, `app-login`, `app-fix`): once that prefix is
  * dropped, what is left (`login`, `fix`) tells them apart in a narrow list. The full path stays in the tooltip.
  */
-export function worktreeLabel(w: { name: string; isMain: boolean }, all: readonly { name: string; isMain: boolean }[]): string {
+export function worktreeLabel(
+  w: { name: string; isMain: boolean }, all: readonly { name: string; isMain: boolean }[],
+): string {
   const main = all.find((other) => other.isMain);
   if (w.isMain || !main) return w.name;
   const rest = w.name.startsWith(main.name) ? w.name.slice(main.name.length) : '';

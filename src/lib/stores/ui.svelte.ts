@@ -27,7 +27,7 @@ export interface OpenPopover {
 
 const GRAPH: CenterView = { id: 'graph', props: {} };
 
-export class UiStore {
+class UiStore {
   constructor(readonly owner: Session) {}
   sidebarOpen = $state({ local: true, worktrees: true, remote: true, tags: true, stashes: true });
   sidebarRemotesOpen = $state<Record<string, boolean>>({});
@@ -44,7 +44,9 @@ export class UiStore {
   /** Popover anchored to a toolbar button (`github-menu`...), recorded by `registerPopover`. */
   popover = $state.raw<OpenPopover | null>(null);
   contextMenu = $state.raw<OpenMenu | null>(null);
-  /** Tips requested (e.g. `commit-graph` if > 50,000 commits without commit-graph) and hidden tricks for the session. */
+  /**
+   * Tips requested (e.g. `commit-graph` if > 50,000 commits without commit-graph) and hidden tricks for the session.
+   */
   hints = $state.raw<readonly HintId[]>([]);
   dismissedHints = $state.raw<readonly HintId[]>([]);
   /** Incremented meter to request the focus of an area (`Mod+1/2/3`) from a component that observes it. */
@@ -111,7 +113,10 @@ export class UiStore {
     this.focusRequest = { zone, nonce: ++this.#nonce };
   }
 
-  /** Closing the repository: everything that is unique to the repository is zero (the hidden tricks also: "until the repository is closed"). */
+  /**
+   * Closing the repository: everything that is unique to the repository is zero (the hidden tricks also: "until the
+   * repository is closed").
+   */
   resetForRepo(): void {
     this.sidebarOpen = { local: true, worktrees: true, remote: true, tags: true, stashes: true };
     this.sidebarRemotesOpen = {};

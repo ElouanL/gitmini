@@ -6,7 +6,10 @@ import { toAppError } from '../ipc/transport';
 export interface ErrorContext {
   /** Originating tab, independent of the active project. */
   repoId?: number | null;
-  /** IPC command involved (snake_case): refine routing (`DIRTY_WORKTREE` does not open in the same dialog for a checkout and a pull). */
+  /**
+   * IPC command involved (snake_case): refine routing (`DIRTY_WORKTREE` does not open in the same dialog for a checkout
+   * and a pull).
+   */
   command?: string;
   /** Relaunch the same command with the same arguments (`toast-retry-btn`, restart after `identity-dialog`...). */
   retry?: () => unknown;

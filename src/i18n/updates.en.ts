@@ -5,7 +5,9 @@ export default {
   'updates.channel': 'Update channel',
   'updates.channel.stable': 'Stable',
   'updates.channel.beta': 'Beta',
-  'updates.channel.hint': 'Beta gets pre-releases first. To return to Stable, stay on Beta until the next stable release, or reinstall the stable version.',
+  'updates.channel.hint':
+    'Beta gets pre-releases first. To return to Stable, stay on Beta ' +
+    'until the next stable release, or reinstall the stable version.',
   'updates.check': 'Check for updates',
   'updates.progress': 'Downloading update',
   'updates.disabled.unconfigured': "Updates are not yet configured.",

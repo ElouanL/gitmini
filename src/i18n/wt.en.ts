@@ -8,10 +8,14 @@ export default {
   'wt.section.unstaged': 'Unstaged',
   'wt.section.staged': 'Staged',
   'wt.conflicts.stash': "The stash is stored. Resolve and mark as resolved.",
-  'wt.conflicts.op': "Resolve conflicts in your editor, then mark each file as resolved. Or take one side from the right-click menu (o: ours, t: theirs).",
+  'wt.conflicts.op':
+    "Resolve conflicts in your editor, then mark each file as " +
+    "resolved. Or take one side from the right-click menu (o: ours, t: theirs).",
   'wt.empty.unstaged': 'No changes',
   'wt.empty.staged': "Nothing staged",
-  'wt.truncated': "More than 10,000 changes: only the first 10,000 are listed. \"Stage tracked\" and \"Stage all\" still apply to all changes.",
+  'wt.truncated':
+    "More than 10,000 changes: only the first 10,000 are listed. " +
+    "\"Stage tracked\" and \"Stage all\" still apply to all changes.",
   'wt.loading': 'Loading...',
 
   'wt.btn.stageTracked': 'Stage tracked',
@@ -72,7 +76,9 @@ export default {
   'wt.discard.title': "Discard changes",
   'wt.discard.message.one': "Discard changes to {n} file? You can restore it from the Discarded list.",
   'wt.discard.message.other': "Discard changes to {n} files? You can restore them from the Discarded list.",
-  'wt.discard.message.truncated': "Discard changes to all unstaged files (more than 10,000)? The most recent ones can be restored from the Discarded list.",
+  'wt.discard.message.truncated':
+    "Discard changes to all unstaged files (more than 10,000)? " +
+    "The most recent ones can be restored from the Discarded list.",
   'wt.discard.untracked': 'Untracked files will be deleted from the disk.',
   'wt.discard.confirm': "Discard changes",
 
@@ -104,7 +110,8 @@ export default {
   'diff.hunk.unstage': "Unstage hunk",
   'diff.hunk.discard': "Discard hunk",
   'diff.hunk.discard.title': "Discard this hunk",
-  'diff.hunk.discard.message': "Discard changes in this hunk in \"{path}\"? You can restore the file as it was from the Discarded list.",
+  'diff.hunk.discard.message':
+    "Discard changes in this hunk in \"{path}\"? You can restore the file as it was from the Discarded list.",
   'diff.hunk.discard.confirm': "Discard hunk",
   'diff.op.stageHunk': "Stage hunk",
   'diff.op.unstageHunk': "Unstage hunk",
@@ -120,8 +127,10 @@ export default {
   'diff.lines.discard.other': "Discard {n} lines",
   'diff.lines.clear': "Clear selection",
   'diff.lines.discard.title': "Discard selected lines",
-  'diff.lines.discard.message.one': "Discard the selected line in \"{path}\"? You can restore the file as it was from the Discarded list.",
-  'diff.lines.discard.message.other': "Discard the {n} selected lines in \"{path}\"? You can restore the file as it was from the Discarded list.",
+  'diff.lines.discard.message.one':
+    "Discard the selected line in \"{path}\"? You can restore the file as it was from the Discarded list.",
+  'diff.lines.discard.message.other':
+    "Discard the {n} selected lines in \"{path}\"? You can restore the file as it was from the Discarded list.",
   'diff.op.stageLines': "Stage lines",
   'diff.op.unstageLines': "Unstage lines",
   'diff.op.discardLines': "Discard lines",
@@ -143,7 +152,9 @@ export default {
   'diff.submodule.clean': "up to date",
   'diff.submodule.none': '—',
   'diff.lfs': "Git pointer LFS",
-  'diff.lossy': "This file is not valid UTF-8: hunks cannot be staged or discarded one by one. Stage or discard the whole file from the file list.",
+  'diff.lossy':
+    "This file is not valid UTF-8: hunks cannot be staged or " +
+    "discarded one by one. Stage or discard the whole file from the file list.",
   'diff.conflict.banner': "File in conflict — resolve it in your editor, then mark it as resolved, or take one side.",
   'diff.conflict.tab.markers': 'Markers',
   'diff.conflict.tab.ours': 'Our changes',
@@ -192,7 +203,7 @@ export default {
   'commit.op.amend': 'Amend',
   'commit.op.merge': 'End of the merge',
 
-  // "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Identity" "Ident" "Ident" "Ident" "Ident" "Ident "Ident" "Ident "Ident "Ident "Ident "Ident "Ident "Ident "Ident """ "I
+  // Git identity dialog: the name and email address that a commit needs.
   'identity.title': 'Git identity',
   'identity.intro': "Git needs your name and email address to record the commit author.",
   'identity.name': 'Name',

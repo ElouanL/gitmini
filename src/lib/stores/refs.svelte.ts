@@ -1,6 +1,8 @@
 // Store `refs`: `RefsSnapshot`, remotes and stashes (sidebar, toolbar, menus).
 import { commands } from '../ipc/commands';
-import type { BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry, WorktreeChanges, WorktreeInfo } from '../ipc/types';
+import type {
+  BranchInfo, HeadInfo, RefsSnapshot, RemoteInfo, StashEntry, WorktreeChanges, WorktreeInfo,
+} from '../ipc/types';
 import { reportError } from '../errors/report';
 import { createCoalescer } from './schedule';
 import { scopedStore, type Session } from './session.svelte';
@@ -25,8 +27,8 @@ export class RefsStore {
   worktrees = $state.raw<WorktreeInfo[]>([]);
   /**
    * How many files the other worktrees have changed, by root path, as the backend counts them (at most 32 are asked).
-   * A worktree that has a tab is read from that tab's live status instead (`wipCounts`); one that left the list, or whose
-   * folder is gone, has no entry.
+   * A worktree that has a tab is read from that tab's live status instead (`wipCounts`); one that left the list, or
+   * whose folder is gone, has no entry.
    */
   worktreeChanges = $state.raw<Record<string, WorktreeChanges>>({});
 

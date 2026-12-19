@@ -13,7 +13,7 @@ export interface ShortcutDef {
   commandId: string;
 }
 
-const shortcuts: ShortcutDef[] = [
+const shortcuts: readonly ShortcutDef[] = [
   { id: 'palette', keys: 'Mod+K', when: "global", commandId: 'palette.open' },
   { id: 'open', keys: 'Mod+O', when: "global", commandId: 'repo.open' },
   { id: 'search', keys: 'Mod+F', when: "global", commandId: 'graph.search' },
@@ -30,17 +30,6 @@ const shortcuts: ShortcutDef[] = [
 
 export function listShortcuts(): readonly ShortcutDef[] {
   return shortcuts;
-}
-
-/** Add (or replace with `id`) a global shortcut. */
-export function registerShortcut(def: ShortcutDef): () => void {
-  const i = shortcuts.findIndex((s) => s.id === def.id);
-  if (i >= 0) shortcuts[i] = def;
-  else shortcuts.push(def);
-  return () => {
-    const j = shortcuts.indexOf(def);
-    if (j >= 0) shortcuts.splice(j, 1);
-  };
 }
 
 export function shortcutFor(commandId: string): string | null {
@@ -67,7 +56,8 @@ export function parseKeys(keys: string): ParsedKeys {
   if (key === '' && keys.endsWith('+')) key = '+';
   const mods = new Set(parts.slice(0, -1).map((p) => p.toLowerCase()));
   return {
-    mod: mods.has('mod'), ctrl: mods.has('ctrl'), alt: mods.has('alt'), shift: mods.has('shift'), meta: mods.has('meta'),
+    mod: mods.has('mod'), ctrl: mods.has('ctrl'), alt: mods.has('alt'), shift: mods.has('shift'),
+    meta: mods.has('meta'),
     key,
   };
 }
@@ -80,34 +70,55 @@ type KeyEventLike = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'
 
 /**
  * True if the event matches exactly `keys` (modifiers included).
- * The numbers (`Mod+1`...) are identified with the physical key (`code` = `Digit1`) and ignore Shift: on a AZERTY keyboard, the
- * row of digests produced `&`, `é`, `"`... without Shift, and WebDriver sends `#` + Shift for "3" with Cmd (, UI-09).
+ * The numbers (`Mod+1`...) are identified with the physical key (`code` = `Digit1`) and ignore Shift: on a AZERTY
+ * keyboard, the row of digests produced `&`, `é`, `"`... without Shift, and WebDriver sends `#` + Shift for "3" with
+ * Cmd (, UI-09).
  */
 export function matchesKeys(e: KeyEventLike, keys: string, mac = isMac()): boolean {
   const p = parseKeys(keys);
+  if (!modifiersMatch(e, p, mac)) return false;
+  if (/^[0-9]$/.test(p.key) && e.code) return digitMatches(e.code, e.shiftKey, p);
+  return e.shiftKey === p.shift && normKey(e.key) === normKey(p.key);
+}
+
+/**
+ * Cmd / Ctrl / Alt of the event are exactly those of `keys` (`Mod` is Cmd under macOS, Ctrl elsewhere); Shift is judged
+ * apart.
+ */
+function modifiersMatch(e: KeyEventLike, p: ParsedKeys, mac: boolean): boolean {
   const wantMeta = p.meta || (p.mod && mac);
   const wantCtrl = p.ctrl || (p.mod && !mac);
-  if (e.metaKey !== wantMeta || e.ctrlKey !== wantCtrl || e.altKey !== p.alt) return false;
-  if (/^[0-9]$/.test(p.key) && e.code) {
-    if (p.shift && !e.shiftKey) return false;
-    return e.code === `Digit${p.key}` || e.code === `Numpad${p.key}`;
-  }
-  if (e.shiftKey !== p.shift) return false;
-  return normKey(e.key) === normKey(p.key);
+  return e.metaKey === wantMeta && e.ctrlKey === wantCtrl && e.altKey === p.alt;
+}
+
+/** A digit shortcut: the physical key decides, and Shift only has to be there when `keys` asks for it. */
+function digitMatches(code: string, shiftKey: boolean, p: ParsedKeys): boolean {
+  if (p.shift && !shiftKey) return false;
+  return code === `Digit${p.key}` || code === `Numpad${p.key}`;
 }
 
 /** Localized display: `⌘⇧F` under macOS, `Ctrl+Shift+F` elsewhere. */
 export function formatKeys(keys: string, mac = isMac()): string {
   const p = parseKeys(keys);
-  const key = p.key.length === 1 ? p.key.toUpperCase() : (p.key === 'Escape' ? "Escape" : p.key === 'Enter' ? "Enter" : p.key);
-  if (mac) return `${p.ctrl ? '⌃' : ''}${p.alt ? '⌥' : ''}${p.shift ? '⇧' : ''}${p.mod || p.meta ? '⌘' : ''}${key}`;
-  const parts: string[] = [];
-  if (p.mod || p.ctrl) parts.push('Ctrl');
-  if (p.alt) parts.push('Alt');
-  if (p.shift) parts.push('Shift');
-  parts.push(key);
-  return parts.join('+');
+  const key = p.key.length === 1 ? p.key.toUpperCase() : p.key;
+  const labels = (mac ? MAC_MODIFIERS : OTHER_MODIFIERS).filter(([active]) => active(p)).map(([, label]) => label);
+  return [...labels, key].join(mac ? '' : '+');
 }
+
+type ModifierLabel = [active: (p: ParsedKeys) => boolean, label: string];
+/** Modifier glyphs in display order (`⌃⌥⇧⌘`), written together under macOS. */
+const MAC_MODIFIERS: ModifierLabel[] = [
+  [(p) => p.ctrl, '⌃'],
+  [(p) => p.alt, '⌥'],
+  [(p) => p.shift, '⇧'],
+  [(p) => p.mod || p.meta, '⌘'],
+];
+/** Modifier names in display order (`Ctrl+Alt+Shift`), joined with `+` elsewhere. */
+const OTHER_MODIFIERS: ModifierLabel[] = [
+  [(p) => p.mod || p.ctrl, 'Ctrl'],
+  [(p) => p.alt, 'Alt'],
+  [(p) => p.shift, 'Shift'],
+];
 
 /** The focus is in an input field (the `outside-text` shortcuts and the only letters are inactive). */
 export function isTextInput(target: EventTarget | null): boolean {

@@ -1,8 +1,11 @@
 // Pure logic of the palette (03 "Palette"): the commands it lists, how a typed text is read (commands, or an entity
-// behind a prefix), the fuzzy ranking and the commands run last. What each entity looks like is in `palette-entities.ts`.
+// behind a prefix), the fuzzy ranking and the commands run last. What each entity looks like is in
+// `palette-entities.ts`.
 import { MAX_RECENT_COMMANDS } from '../ipc/settings-types';
 import { fold, fuzzyMatch } from './fuzzy';
-import { actionContext, actionLabel, isActionEnabled, listActions, type ActionContext, type ActionDef } from './registry';
+import {
+  actionContext, actionLabel, isActionEnabled, listActions, type ActionContext, type ActionDef,
+} from './registry';
 
 export interface PaletteEntry {
   id: string;
@@ -15,10 +18,12 @@ export function normalize(s: string): string {
   return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
 
-/** Listable commands: `palette !== false` and enabled (deactivated commands are not listed). */
+/**
+ * Listable commands: not hidden from the palette (`palette: false`) and enabled (deactivated commands are not listed).
+ */
 export function availableCommands(ctx: ActionContext = actionContext()): PaletteEntry[] {
   return listActions()
-    .filter((a: ActionDef) => a.palette !== false && isActionEnabled(a, ctx))
+    .filter((a: ActionDef) => (a.palette ?? true) && isActionEnabled(a, ctx))
     .map((a) => ({ id: a.id, label: actionLabel(a, ctx) }));
 }
 
@@ -27,7 +32,7 @@ export function availableCommands(ctx: ActionContext = actionContext()): Palette
 /** What the palette searches: the commands, or (behind `@`, `#`, `/`) branches and tags, commits, repositories. */
 export type PaletteMode = 'commands' | 'refs' | 'commits' | 'repos';
 
-export const MODE_PREFIX = { refs: '@', commits: '#', repos: '/' } as const;
+const MODE_PREFIX = { refs: '@', commits: '#', repos: '/' } as const;
 
 export interface PaletteQuery {
   mode: PaletteMode;
@@ -35,7 +40,9 @@ export interface PaletteQuery {
   term: string;
 }
 
-/** `@feat` → branches and tags matching "feat"; `#fix typo` → commits; `/api` → repositories; anything else → commands. */
+/**
+ * `@feat` → branches and tags matching "feat"; `#fix typo` → commits; `/api` → repositories; anything else → commands.
+ */
 export function parseQuery(raw: string): PaletteQuery {
   const text = raw.trimStart();
   for (const mode of ['refs', 'commits', 'repos'] as const) {
@@ -49,6 +56,12 @@ export function parseQuery(raw: string): PaletteQuery {
 /** Score of a command matched on its id only (`git.fetch`), always below a match on its label. */
 const ID_ONLY = 5;
 
+/** Every word appears in the id of the command (case and accents ignored). */
+function idContainsWords(entry: PaletteEntry, words: readonly string[]): boolean {
+  const id = fold(entry.id);
+  return words.every((w) => id.includes(w));
+}
+
 /**
  * Commands matching `query`, best first: every word of the query must appear, in order, in the label (or, failing that,
  * in the id). A command run recently ranks above an equal match. Empty query: the entries, untouched.
@@ -58,12 +71,16 @@ export function filterCommands(entries: PaletteEntry[], query: string, recent: r
   if (!q) return entries;
   const words = fold(q).split(/\s+/);
   const ranked: { entry: PaletteEntry; score: number }[] = [];
+  const recentRank = new Map<string, number>();
+  recent.forEach((id, rank) => {
+    if (!recentRank.has(id)) recentRank.set(id, rank);
+  });
   for (const entry of entries) {
-    const rank = recent.indexOf(entry.id);
-    const boost = rank < 0 ? 0 : MAX_RECENT_COMMANDS - rank;
+    const rank = recentRank.get(entry.id);
+    const boost = rank === undefined ? 0 : MAX_RECENT_COMMANDS - rank;
     const found = fuzzyMatch(q, entry.label);
     if (found) ranked.push({ entry: { ...entry, match: found.indices }, score: found.score + boost });
-    else if (words.every((w) => fold(entry.id).includes(w))) ranked.push({ entry, score: ID_ONLY + boost });
+    else if (idContainsWords(entry, words)) ranked.push({ entry, score: ID_ONLY + boost });
   }
   return ranked.sort((a, b) => b.score - a.score).map((r) => r.entry);
 }

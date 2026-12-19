@@ -11,7 +11,7 @@ import { filterCommands, recentEntries, type PaletteEntry } from './palette';
 /** Longest list drawn: a repository can hold thousands of tags, and nobody scrolls through them to pick one. */
 export const MAX_ITEMS = 100;
 /** Commits listed while nothing is typed after `#`: the newest ones the graph has loaded. */
-export const RECENT_COMMITS = 30;
+const RECENT_COMMITS = 30;
 
 interface ItemBase {
   /** Unique within the list. */
@@ -90,7 +90,9 @@ const base = (key: string, label: string, over: Partial<ItemBase> = {}): ItemBas
 
 // ── Commands
 
-const commandItem = (e: PaletteEntry): CommandItem => ({ ...base(`command:${e.id}`, e.label, { match: e.match ?? [] }), kind: 'command', id: e.id });
+const commandItem = (e: PaletteEntry): CommandItem => ({
+  ...base(`command:${e.id}`, e.label, { match: e.match ?? [] }), kind: 'command', id: e.id,
+});
 
 /**
  * Nothing typed: the commands run last come first, under their own heading, and are not repeated below.
@@ -103,7 +105,10 @@ export function commandSections(entries: PaletteEntry[], term: string, recent: r
   const usedIds = new Set(used.map((e) => e.id));
   return [
     { id: 'recent', label: t('palette.section.recent'), items: used.map(commandItem) },
-    { id: 'commands', label: t('palette.section.commands'), items: entries.filter((e) => !usedIds.has(e.id)).map(commandItem) },
+    {
+      id: 'commands', label: t('palette.section.commands'),
+      items: entries.filter((e) => !usedIds.has(e.id)).map(commandItem),
+    },
   ];
 }
 
@@ -138,11 +143,15 @@ function refChoices(snapshot: RefsSnapshot, canCheckout: boolean): RefChoice[] {
 }
 
 const REF_BADGE = { local: 'palette.kind.branch', remote: 'palette.kind.remote', tag: 'palette.kind.tag' } as const;
-const REF_SECTION = { local: 'palette.section.branches', remote: 'palette.section.remotes', tag: 'palette.section.tags' } as const;
+const REF_SECTION = {
+  local: 'palette.section.branches', remote: 'palette.section.remotes', tag: 'palette.section.tags',
+} as const;
 
 function refItem(c: RefChoice, match: readonly number[] = []): RefItem {
   return {
-    ...base(`${c.refKind}:${c.name}`, c.name, { match, badge: c.current ? t('palette.kind.current') : t(REF_BADGE[c.refKind]), current: c.current }),
+    ...base(`${c.refKind}:${c.name}`, c.name, {
+      match, badge: c.current ? t('palette.kind.current') : t(REF_BADGE[c.refKind]), current: c.current,
+    }),
     kind: 'ref', refKind: c.refKind, oid: c.oid, checkout: c.checkout,
   };
 }
@@ -217,12 +226,20 @@ export function compactPath(path: string, max = PATH_MAX): string {
 function commitItem(c: CommitChoice, term: string): CommitItem {
   const extra = c.refs.length - 2;
   const badge = c.refs.length ? c.refs.slice(0, 2).join(', ') + (extra > 0 ? ` +${extra}` : '') : null;
-  return { ...base(`commit:${c.oid}`, c.summary || t('palette.noSubject'), { match: occurrence(term, c.summary), detail: shortOid(c.oid), badge, title: c.oid }), kind: 'commit', oid: c.oid };
+  return {
+    ...base(`commit:${c.oid}`, c.summary || t('palette.noSubject'), {
+      match: occurrence(term, c.summary), detail: shortOid(c.oid), badge, title: c.oid,
+    }),
+    kind: 'commit', oid: c.oid,
+  };
 }
 
 /** `#`: `choices` are the loaded commits (nothing typed) or what the search found, already in graph order. */
 export function commitSections(choices: readonly CommitChoice[], term: string): PaletteSection[] {
-  return [{ id: 'commits', label: term ? null : t('palette.section.commits'), items: choices.slice(0, MAX_ITEMS).map((c) => commitItem(c, term)) }];
+  return [{
+    id: 'commits', label: term ? null : t('palette.section.commits'),
+    items: choices.slice(0, MAX_ITEMS).map((c) => commitItem(c, term)),
+  }];
 }
 
 // ── Repositories
@@ -236,14 +253,23 @@ export interface OpenTab {
 }
 
 /** `/`: the open tabs (in tab order), then the recent repositories that are not open. Typed text: one ranked list. */
-export function repoSections(tabs: readonly OpenTab[], active: Session | null, recents: readonly RecentRepo[], term: string): PaletteSection[] {
+export function repoSections(
+  tabs: readonly OpenTab[], active: Session | null, recents: readonly RecentRepo[], term: string,
+): PaletteSection[] {
   const open = tabs.map((tab): RepoItem => ({
-    ...base(`tab:${tab.path}`, tab.name, { detail: compactPath(tab.path), title: tab.path, badge: tab.session === active ? t('palette.kind.current') : t('palette.kind.open'), current: tab.session === active }),
+    ...base(`tab:${tab.path}`, tab.name, {
+      detail: compactPath(tab.path), title: tab.path,
+      badge: tab.session === active ? t('palette.kind.current') : t('palette.kind.open'),
+      current: tab.session === active,
+    }),
     kind: 'repo', path: tab.path, tab: tab.session,
   }));
   const closed = recents
     .filter((r) => !tabs.some((tab) => samePath(tab.path, r.path)))
-    .map((r): RepoItem => ({ ...base(`recent:${r.path}`, r.name, { detail: compactPath(r.path), title: r.path }), kind: 'repo', path: r.path, tab: null }));
+    .map((r): RepoItem => ({
+      ...base(`recent:${r.path}`, r.name, { detail: compactPath(r.path), title: r.path }),
+      kind: 'repo', path: r.path, tab: null,
+    }));
   if (!term) {
     return [
       { id: 'tabs', label: t('palette.section.tabs'), items: open },

@@ -53,7 +53,8 @@ export default {
   'layout.splitterRight': 'Resize the right panel',
   'layout.hint.dismiss': 'Hide tip',
   'layout.hint.commit-graph': "Tip: \"git commit-graph write --reachable\" speeds up opening this repository.",
-  'layout.hint.watcher-degraded': "Folder monitoring is limited (inotify limit reached): changes are polled every 5 seconds.",
+  'layout.hint.watcher-degraded':
+    "Folder monitoring is limited (inotify limit reached): changes are polled every 5 seconds.",
   'layout.toggleSidebar': 'Show / hide sidebar',
   'layout.toggleRight': 'Show / hide the right panel',
   'panel.placeholder': "{id} panel not available",
@@ -108,7 +109,9 @@ export default {
   'banner.continue.merge': 'Finish the merge',
   'banner.skip': "Skip",
   'banner.skip.confirm.title': "Discard your changes and skip?",
-  'banner.skip.confirm.message': "Skip resets the working tree: your changes to tracked files are discarded and saved in Recovery. To keep them in the rebase, use Continue.",
+  'banner.skip.confirm.message':
+    "Skip resets the working tree: your changes to tracked files are " +
+    "discarded and saved in Recovery. To keep them in the rebase, use Continue.",
   'banner.skip.confirm': "Discard and skip",
   'banner.abort': "Abort",
   'banner.continue.disabled': "Resolve and stage the conflicting files",
@@ -116,7 +119,8 @@ export default {
   'banner.abort.message.rebase': "Back to status before the rebase? Ongoing resolutions will be lost.",
   'banner.abort.message.merge': "Back to the state before the merge? Ongoing resolutions will be lost.",
   'banner.abort.message.pick': "Abort the {kind}? The commits already applied by this operation will be removed.",
-  'banner.abort.message.pick.n': "Abort the {kind}? The {n} commit(s) already applied by this operation will be removed.",
+  'banner.abort.message.pick.n':
+    "Abort the {kind}? The {n} commit(s) already applied by this operation will be removed.",
   'banner.abort.message.am': "Abort application of patches (git am --abort)?",
   'banner.abort.confirm': "Abort",
   'banner.done.rebase': 'Rebase completed',
@@ -331,7 +335,7 @@ export default {
   'settings.proxy.none': 'No proxy',
   'settings.proxy.manual': 'Manual',
   'settings.proxy.url': 'Proxy URL',
-  'settings.proxy.url.placeholder': 'http://user:password@proxy:8080',
+  'settings.proxy.url.placeholder': 'http://proxy.example.com:8080',
   'settings.proxy.hint': 'Used for HTTPS remotes, GitHub and updates. SSH remotes are not affected.',
   'settings.proxy.invalid': 'Expected scheme://host:port with http, https, socks5 or socks5h.',
   'settings.close': 'Close',
@@ -348,7 +352,8 @@ export default {
   'error.stale.head': "The repository has changed, try again.",
   'error.stale.undo': 'Another operation has taken place since then.',
   'error.busy.opInProgress': "Finish or abort the current {kind} first",
-  'error.busy.lock': "Another Git process is using this repository ({file}). If no Git process is running, remove this file manually.",
+  'error.busy.lock':
+    "Another Git process is using this repository ({file}). If no Git process is running, remove this file manually.",
   'error.title.CONFLICT': "Operation interrupted",
   'error.title.UNRESOLVED_CONFLICTS': "Unresolved conflicts",
   'error.title.DIRTY_WORKTREE': "Local changes in progress",

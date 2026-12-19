@@ -3,17 +3,25 @@
 import type { RefsSnapshot } from '../ipc/types';
 
 export const MINUTE = 60_000;
-/** First background fetch of a repository: this long after gitmini first saw it (or immediately once the setting is switched on). */
+/**
+ * First background fetch of a repository: this long after gitmini first saw it (or immediately once the setting is
+ * switched on).
+ */
 export const FIRST_FETCH_DELAY = 30_000;
 
-/** `fetch.auto` (minutes) to a delay in ms; `null` for off (the backend already replaced a value that is not a choice by the default). */
+/**
+ * `fetch.auto` (minutes) to a delay in ms; `null` for off (the backend already replaced a value that is not a choice by
+ * the default).
+ */
 export function fetchIntervalMs(setting: unknown): number | null {
   return setting === 2 || setting === 5 || setting === 15 || setting === 30 ? setting * MINUTE : null;
 }
 
 interface Entry {
   seenAt: number;
-  /** End of the last attempt that counts (success, failure or user cancellation); `null` = never fetched in this run. */
+  /**
+   * End of the last attempt that counts (success, failure or user cancellation); `null` = never fetched in this run.
+   */
   lastAt: number | null;
   failures: number;
   code: string | null;
@@ -51,7 +59,10 @@ export class FetchSchedule {
     else this.#entries.set(repoId, { seenAt: now, lastAt: now, failures: 0, code: null });
   }
 
-  /** A failure is retried one interval later, like a success; returns the length of the streak (1 = the first one, worth telling). */
+  /**
+   * A failure is retried one interval later, like a success; returns the length of the streak (1 = the first one, worth
+   * telling).
+   */
   failed(repoId: number, now: number, code: string): number {
     const e = this.#entries.get(repoId);
     if (e) Object.assign(e, { lastAt: now, failures: e.failures + 1, code });
@@ -97,8 +108,8 @@ export function upstreamView(snapshot: RefsSnapshot | null): UpstreamView | null
 }
 
 /**
- * The upstream view worth a "Pull" toast, or `null`. It needs the same branch and upstream before and after the fetch, an
- * upstream that moved, and commits to pull: a branch that was already behind is not announced again by every fetch.
+ * The upstream view worth a "Pull" toast, or `null`. It needs the same branch and upstream before and after the fetch,
+ * an upstream that moved, and commits to pull: a branch that was already behind is not announced again by every fetch.
  */
 export function pullableNews(before: UpstreamView | null, after: UpstreamView | null): UpstreamView | null {
   if (!before || !after || after.behind <= 0) return null;

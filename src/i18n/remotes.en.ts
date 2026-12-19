@@ -14,7 +14,8 @@ export default {
   'remotes.toast.pullBranchDone': "{branch} updated",
   'remotes.toast.pullBranchUpToDate': "{branch} is already up to date",
   'remotes.toast.pullBranchDivergedTitle': 'Branch diverged',
-  'remotes.toast.pullBranchDiverged': "{branch} and {upstream} have diverged. Check out {branch} to pull it with rebase.",
+  'remotes.toast.pullBranchDiverged':
+    "{branch} and {upstream} have diverged. Check out {branch} to pull it with rebase.",
   'remotes.toast.detached': "Detached HEAD: Create a branch to push these commits.",
   'remotes.toast.behind': "{ref} is ahead: pull first",
   'remotes.toast.stashKept': "Your changes have been saved in stash@{0}",
@@ -27,8 +28,12 @@ export default {
 
   // Forced push (confirm-dialog[data-action=force-push])
   'remotes.forcePush.title': 'Force push',
-  'remotes.forcePush.message.one': "Rewrite {ref}? 1 commit present on the server will be replaced. If you have not rewritten the branch, cancel and make a Pull.",
-  'remotes.forcePush.message.other': "Rewrite {ref}? {n} commits present on the server will be replaced. If you have not rewritten the branch, cancel and make a Pull.",
+  'remotes.forcePush.message.one':
+    "Rewrite {ref}? 1 commit present on the server will be " +
+    "replaced. If you have not rewritten the branch, cancel and make a Pull.",
+  'remotes.forcePush.message.other':
+    "Rewrite {ref}? {n} commits present on the server will be " +
+    "replaced. If you have not rewritten the branch, cancel and make a Pull.",
   'remotes.forcePush.confirm': 'Force push',
 
   // push-dialog
@@ -45,14 +50,17 @@ export default {
   // push-rejected-dialog
   'remotes.rejected.title': 'Push refused',
   'remotes.rejected.fastForward': "Push refused: {ref} contains commits that you don't have.",
-  'remotes.rejected.stale': 'The remote branch has changed since your last fetch. Fetch, integrate the new commits, then push. Nothing was overwritten.',
+  'remotes.rejected.stale':
+    'The remote branch has changed since your last fetch. Fetch, ' +
+    'integrate the new commits, then push. Nothing was overwritten.',
   'remotes.rejected.pull': 'Pull',
   'remotes.rejected.fetch': 'Fetch',
   'remotes.rejected.cancel': 'Close',
 
   // pull-diverged-dialog / pull-autostash-dialog
   'remotes.diverged.title': "Diverged branches",
-  'remotes.diverged.message': "{branch} and {upstream} have diverged (↑{ahead} ↓{behind}). Rebase your {ahead} commit(s) onto {upstream}?",
+  'remotes.diverged.message':
+    "{branch} and {upstream} have diverged (↑{ahead} ↓{behind}). Rebase your {ahead} commit(s) onto {upstream}?",
   'remotes.diverged.message.noCounts': "{branch} and {upstream} have diverged. Rebase your commits on {upstream}?",
   'remotes.diverged.rebase': 'Pull (rebase)',
   'remotes.autostash.title': 'Local changes',

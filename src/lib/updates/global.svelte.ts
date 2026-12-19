@@ -37,7 +37,8 @@ class Updates {
         lifecycle.updating = false;
         statusFor(activeSession.current).activate();
         for (const owner of repo.tabs) {
-          if (owner.repoId !== null) handleRepoChanged({ repoId: owner.repoId, kinds: ['refs', 'head', 'index', 'worktree', 'stash'] });
+          if (owner.repoId === null) continue;
+          handleRepoChanged({ repoId: owner.repoId, kinds: ['refs', 'head', 'index', 'worktree', 'stash'] });
         }
       };
     },
@@ -70,7 +71,9 @@ class Updates {
   /** The Update button applies when a new version is known and nothing is already being done about it. */
   get canUpdate(): boolean {
     const { status, installing } = this.view;
-    return !installing && (status.phase === 'available' || status.phase === 'ready' || (status.phase === 'error' && this.view.failed));
+    const updatable = status.phase === 'available' || status.phase === 'ready'
+      || (status.phase === 'error' && this.view.failed);
+    return !installing && updatable;
   }
 }
 

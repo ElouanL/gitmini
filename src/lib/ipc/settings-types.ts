@@ -4,7 +4,10 @@
 export type ThemeSetting = 'system' | 'light' | 'dark' | 'octobre-rose' | 'retro' | 'ocean' | 'foret';
 export type PullModeSetting = 'ff-only' | 'rebase';
 export type ProxyModeSetting = 'system' | 'none' | 'manual';
-/** Minutes between two background fetches of the open repository; `0` = never. Same list as the backend (`FETCH_AUTO_MINUTES`). */
+/**
+ * Minutes between two background fetches of the open repository; `0` = never. Same list as the backend
+ * (`FETCH_AUTO_MINUTES`).
+ */
 export type FetchAutoSetting = 0 | 2 | 5 | 15 | 30;
 export const FETCH_AUTO_CHOICES: readonly FetchAutoSetting[] = [0, 2, 5, 15, 30];
 /** Unchanged lines shown around each change of a diff. Same list as the backend (`DIFF_CONTEXT_CHOICES`). */

@@ -1,5 +1,6 @@
-// `confirmAction`: generic confirmation dialog `confirm-dialog[data-action][data-danger]` (03 "Toasts and confirmation").
-// `action` belongs to the closed list of: `discard`, `force-push`, `remote-remove`, `op-abort`, `op-skip`, `repo-init`.
+// `confirmAction`: generic confirmation dialog `confirm-dialog[data-action][data-danger]` (03 "Toasts and
+// confirmation"). `action` belongs to the closed list of: `discard`, `force-push`, `remote-remove`, `op-abort`,
+// `op-skip`, `repo-init`.
 import { activeSession, type Session } from '../stores/session.svelte';
 import { openDialog } from './registry';
 
@@ -17,6 +18,5 @@ export interface ConfirmOptions {
 
 /** `true` if the user confirms, `false` if it cancels (Cancel, Escape). */
 export async function confirmAction(opts: ConfirmOptions, owner: Session = activeSession.current): Promise<boolean> {
-  const r = await openDialog<boolean>('confirm', { ...opts }, owner);
-  return r === true;
+  return Boolean(await openDialog<boolean>('confirm', { ...opts }, owner));
 }

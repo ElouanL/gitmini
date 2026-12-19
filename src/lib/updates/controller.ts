@@ -21,7 +21,9 @@ export interface UpdateHooks {
   pause(): () => void;
 }
 
-export const initialView = (): UpdateView => ({ status: disabledStatus(), deferred: false, blocked: false, failed: false, installing: false });
+export const initialView = (): UpdateView => ({
+  status: disabledStatus(), deferred: false, blocked: false, failed: false, installing: false,
+});
 
 function updateError(error: unknown): UpdateError {
   if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error) {
@@ -86,9 +88,14 @@ export class UpdateController {
     finally { this.#busy = false; }
   }
 
+  /** A check may start when nothing else is running and, for a background check, the user allows automatic ones. */
+  #mayCheck(manual: boolean): boolean {
+    return !this.#busy && !this.view.installing && (manual || this.hooks.automatic());
+  }
+
   /** Looks for a new version. A manual check also brings back a banner the user had postponed. */
   async check(manual = false): Promise<void> {
-    if (this.#busy || this.view.installing || (!manual && !this.hooks.automatic())) return;
+    if (!this.#mayCheck(manual)) return;
     this.#busy = true;
     const generation = this.#generation;
     this.#nextCheck = this.now() + CHECK_INTERVAL;
@@ -109,7 +116,8 @@ export class UpdateController {
 
   /**
    * The Update button: downloads the new version if needed, then installs it and restarts. Nothing is touched while an
-   * operation or a commit message is pending (the button says so), and the backend refuses as well if one starts meanwhile.
+   * operation or a commit message is pending (the button says so), and the backend refuses as well if one starts
+   * meanwhile.
    */
   async update(): Promise<void> {
     if (this.#busy || this.view.installing || !['available', 'ready', 'error'].includes(this.view.status.phase)) return;
@@ -121,22 +129,8 @@ export class UpdateController {
     this.view.failed = false;
     this.view.deferred = false;
     try {
-      let current = this.view.status;
-      if (current.phase === 'error') { // start over: the failure may have left nothing prepared
-        this.#accept({ ...current, phase: 'checking', error: null });
-        current = await this.api.check();
-        if (generation !== this.#generation) return;
-        this.#accept(current);
-      }
-      if (current.phase === 'available') {
-        this.#accept({ ...current, phase: 'downloading', error: null, downloaded: 0 });
-        current = await this.api.download((progress) => {
-          if (generation === this.#generation) this.#accept(progress);
-        });
-        if (generation !== this.#generation) return;
-        this.#accept(current);
-      }
-      if (current.phase !== 'ready') return; // up to date after all
+      const current = await this.#prepare(generation);
+      if (current?.phase !== 'ready') return; // superseded, or up to date after all
       await this.hooks.flush();
       if (generation !== this.#generation) return;
       if (!this.hooks.safe()) { this.view.blocked = true; return; } // something started while preferences were saved
@@ -145,18 +139,45 @@ export class UpdateController {
       this.#accept({ ...current, phase: 'installing', error: null });
       await this.api.install();
     } catch (e) {
-      if (generation !== this.#generation) return;
-      const error = updateError(e);
-      if (error.code === 'BUSY') { // a clone or push started: the package stays downloaded, a second click installs it
-        this.view.blocked = true;
-        this.#accept({ ...this.view.status, phase: 'ready', error: null });
-      } else this.#failure(error, true);
+      this.#updateFailed(e, generation);
     } finally {
       resume?.();
       this.view.installing = false;
       this.#busy = false;
       this.#emit();
     }
+  }
+
+  /**
+   * Brings the status to what can be installed: checks again after an error, downloads a version that is available.
+   * `null` when the controller was stopped or restarted meanwhile.
+   */
+  async #prepare(generation: number): Promise<UpdateStatus | null> {
+    let current = this.view.status;
+    if (current.phase === 'error') { // start over: the failure may have left nothing prepared
+      this.#accept({ ...current, phase: 'checking', error: null });
+      current = await this.api.check();
+      if (generation !== this.#generation) return null;
+      this.#accept(current);
+    }
+    if (current.phase === 'available') {
+      this.#accept({ ...current, phase: 'downloading', error: null, downloaded: 0 });
+      current = await this.api.download((progress) => {
+        if (generation === this.#generation) this.#accept(progress);
+      });
+      if (generation !== this.#generation) return null;
+      this.#accept(current);
+    }
+    return current;
+  }
+
+  #updateFailed(e: unknown, generation: number): void {
+    if (generation !== this.#generation) return;
+    const error = updateError(e);
+    if (error.code === 'BUSY') { // a clone or push started: the package stays downloaded, a second click installs it
+      this.view.blocked = true;
+      this.#accept({ ...this.view.status, phase: 'ready', error: null });
+    } else this.#failure(error, true);
   }
 
   #failure(error: unknown, attempted: boolean): void {

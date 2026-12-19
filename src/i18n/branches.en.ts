@@ -61,15 +61,18 @@ export default {
   'branches.checkoutDirty.kept': "Your changes are in the stash stash@{0}.",
   'branches.checkoutDirty.conflict': 'Reapplication of your changes has caused conflicts: they remain in stash@{0}.',
   'branches.checkoutRemote.title': 'Name of local branch',
-  'branches.checkoutRemote.message': "A local branch \"{name}\" already exists and does not follow \"{ref}\". Choose another name for the local branch:",
+  'branches.checkoutRemote.message':
+    "A local branch \"{name}\" already exists and does not follow \"{ref}\". Choose another name for the local branch:",
   'branches.checkoutRemote.submit': 'Create and switch',
   'branches.checkoutRemote.cancel': 'Cancel',
 
   // ── Deleteession
   'branches.delete.done': "Branch \"{name}\" deleted (was at {sha}).",
   'branches.deleteForce.title': 'Branch not merged',
-  'branches.deleteForce.message.one': "The \"{name}\" branch contains {n} commit missing from its upstream (or HEAD). Delete anyway?",
-  'branches.deleteForce.message.other': "The \"{name}\" branch contains {n} commits missing from its upstream (or HEAD). Delete anyway?",
+  'branches.deleteForce.message.one':
+    "The \"{name}\" branch contains {n} commit missing from its upstream (or HEAD). Delete anyway?",
+  'branches.deleteForce.message.other':
+    "The \"{name}\" branch contains {n} commits missing from its upstream (or HEAD). Delete anyway?",
   'branches.deleteForce.confirm': 'Delete anyway',
   'branches.deleteForce.cancel': 'Cancel',
 

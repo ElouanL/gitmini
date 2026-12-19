@@ -30,7 +30,9 @@ export default {
   'pick.mainline.option.generic': "Parent {n}",
   'pick.mainline.forced': "Parent 1 is required when the selection contains both merges and regular commits.",
   'pick.mainline.recordOrigin': 'Add the line "(cherry picked from commit ...)" (-x)',
-  'pick.mainline.revertWarning': "Reverting a merge keeps its history: merging this branch again will not reapply these changes unless you revert this revert.",
+  'pick.mainline.revertWarning':
+    "Reverting a merge keeps its history: merging this branch " +
+    "again will not reapply these changes unless you revert this revert.",
   'pick.mainline.confirm.cherry-pick': 'Cherry-pick',
   'pick.mainline.confirm.revert': 'Revert',
   'pick.mainline.cancel': 'Cancel',
@@ -41,7 +43,8 @@ export default {
   'pick.error.notInHead': "Only commits in the current branch can be reverted.",
   'pick.error.noHead': 'No commit on the current branch.',
 
-  // Confirmation of abandonment (09 "Operation Banner": "Abort"; only the 2nd sentence depends on the number of commits applied)
+  // Confirmation of abandonment (09 "Operation Banner": "Abort"; only the 2nd sentence depends on the number of commits
+  // applied)
   'pick.abort.confirm.none': "Abort the {kind}?",
   'pick.abort.confirm.one': "Abort the {kind}? The commit already applied by this operation will be removed.",
   'pick.abort.confirm.other': "Abort the {kind}? The {n} commits already applied by this operation will be removed.",

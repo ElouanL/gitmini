@@ -30,8 +30,12 @@ export default {
   'rebase.confirm.checkoutNotice': "HEAD will switch to \"{branch}\".",
   'rebase.confirm.mergesNotice.one': "{n} merge commit will be linearized.",
   'rebase.confirm.mergesNotice.other': "{n} merge commits will be linearized.",
-  'rebase.confirm.pushedWarning.one': "{n} commit in this range is already on {remote}. A force push (with lease) will be required and may affect your collaborators.",
-  'rebase.confirm.pushedWarning.other': "{n} commits in this range are already on {remote}. A force push (with lease) will be required and may affect your collaborators.",
+  'rebase.confirm.pushedWarning.one':
+    "{n} commit in this range is already on {remote}. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
+  'rebase.confirm.pushedWarning.other':
+    "{n} commits in this range are already on {remote}. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
   'rebase.confirm.remoteGeneric': 'a remote',
   'rebase.confirm.defaultBranch': "I want to rebase the default branch \"{branch}\"",
   'rebase.confirm.autostash': 'Autostash: Set aside my changes during the rebase',
@@ -71,8 +75,12 @@ export default {
   'rebase.todo.message.reword': 'New message',
   'rebase.todo.message.group': 'Message from the merged commit',
   'rebase.todo.pushed': 'Already pushed',
-  'rebase.todo.pushedWarning.one': "{n} commit in this range is already on a remote. A force push (with lease) will be required and may affect your collaborators.",
-  'rebase.todo.pushedWarning.other': "{n} commits in this range are already on a remote. A force push (with lease) will be required and may affect your collaborators.",
+  'rebase.todo.pushedWarning.one':
+    "{n} commit in this range is already on a remote. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
+  'rebase.todo.pushedWarning.other':
+    "{n} commits in this range are already on a remote. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
   'rebase.todo.summary.base.one': "{before} commit → {after} commit",
   'rebase.todo.summary.base.other': "{before} commits → {after} commits",
   'rebase.todo.summary.dropped.one': "{n} deleted",
@@ -97,8 +105,12 @@ export default {
   'rebase.squash.confirm': 'Squash',
   'rebase.squash.rewriteNote.one': "{n} later commit will be rewritten as well.",
   'rebase.squash.rewriteNote.other': "{n} later commits will be rewritten as well.",
-  'rebase.squash.pushedWarning.one': "{n} of these commits is already on a remote. A force push (with lease) will be required and may affect your collaborators.",
-  'rebase.squash.pushedWarning.other': "{n} of these commits are already on a remote. A force push (with lease) will be required and may affect your collaborators.",
+  'rebase.squash.pushedWarning.one':
+    "{n} of these commits is already on a remote. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
+  'rebase.squash.pushedWarning.other':
+    "{n} of these commits are already on a remote. A force push " +
+    "(with lease) will be required and may affect your collaborators.",
   'rebase.squash.stale': "The branch changed since the selection: nothing was squashed. Select the commits again.",
   'rebase.squash.loadFailed': 'Could not read the selected commits.',
   'rebase.squash.done.one': "{n} commit squashed",
@@ -120,8 +132,12 @@ export default {
   'reword.unchanged': 'The message is unchanged.',
   'reword.rewriteNote.one': "{n} later commit will be rewritten as well.",
   'reword.rewriteNote.other': "{n} later commits will be rewritten as well.",
-  'reword.pushedWarning.one': "{n} of the rewritten commits is already on a remote. A force push (with lease) will be required and may affect your collaborators.",
-  'reword.pushedWarning.other': "{n} of the rewritten commits are already on a remote. A force push (with lease) will be required and may affect your collaborators.",
+  'reword.pushedWarning.one':
+    "{n} of the rewritten commits is already on a remote. A force " +
+    "push (with lease) will be required and may affect your collaborators.",
+  'reword.pushedWarning.other':
+    "{n} of the rewritten commits are already on a remote. A force " +
+    "push (with lease) will be required and may affect your collaborators.",
   'reword.stale': "The branch changed since the dialog opened: the message was not changed. Try again.",
   'reword.loadFailed': 'Could not read the commit.',
   'reword.done': 'Commit message updated',

@@ -1,10 +1,13 @@
 // Zone focus (`Mod+1` sidebar, `Mod+2` graph, `Mod+3` right panel).
-// The zones of the base bear `data-zone="sidebar|graph|right"`. A domain component marks the element that should receive
-// focus when you arrive in your area with `data-zone-focus` (e.g. the `wt-panel` file list).
+// The zones of the base bear `data-zone="sidebar|graph|right"`. A domain component marks the element that should
+// receive focus when you arrive in your area with `data-zone-focus` (e.g. the `wt-panel` file list).
 
 export type FocusZone = 'sidebar' | 'graph' | 'right';
 
-const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = [
+  'button:not([disabled])', '[href]', 'input:not([disabled])', 'select:not([disabled])', 'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
 
 export function focusZone(zone: FocusZone, root: ParentNode = document): boolean {
   const el = root.querySelector<HTMLElement>(`[data-zone="${zone}"]`);

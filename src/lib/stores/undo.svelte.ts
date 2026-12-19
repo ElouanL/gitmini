@@ -45,7 +45,9 @@ export class UndoStore {
     return this.status?.entry ?? null;
   }
 
-  /** `toolbar-undo-btn` Infobulle: `entry.label` if available, otherwise the text of the pattern (11 "In error case"). */
+  /**
+   * `toolbar-undo-btn` Infobulle: `entry.label` if available, otherwise the text of the pattern (11 "In error case").
+   */
   get tooltip(): string {
     const s = this.status;
     if (!s) return t('undo.reason.empty');
@@ -58,7 +60,9 @@ export class UndoStore {
     const entry = s.entry;
     const branch = entry?.refName?.replace(/^refs\/heads\//, '') ?? '';
     if (reason === 'exists') {
-      if (entry?.kind === 'tag-delete') return t('undo.reason.exists.tag', { tag: entry.refName?.replace(/^refs\/tags\//, '') ?? '' });
+      if (entry?.kind === 'tag-delete') {
+        return t('undo.reason.exists.tag', { tag: entry.refName?.replace(/^refs\/tags\//, '') ?? '' });
+      }
       return t(entry?.kind === 'stash-drop' ? 'undo.reason.exists.stash' : 'undo.reason.exists.branch', { branch });
     }
     return t(`undo.reason.${reason}`, { branch });
@@ -81,9 +85,9 @@ export class UndoStore {
   }
 
   /**
-   * Displays a 10 s `toast[data-kind=undo]` with `toast-undo-btn` after a cancelable operation ("hand-based feature"...).
-   * Relink `undo_peek` first: the input of undo captured by the button is that of the operation that just finished
-   * (backend refuses otherwise, `STALE { what: "undo" }`). Without available entry, a simple success toast.
+   * Displays a 10 s `toast[data-kind=undo]` with `toast-undo-btn` after a cancelable operation ("hand-based
+   * feature"...). Relink `undo_peek` first: the input of undo captured by the button is that of the operation that just
+   * finished (backend refuses otherwise, `STALE { what: "undo" }`). Without available entry, a simple success toast.
    */
   async toastUndoable(message: string): Promise<void> {
     const s = await this.peekNow();

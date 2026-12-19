@@ -48,8 +48,8 @@ export interface OtherWip {
 }
 
 /**
- * The other worktrees with changes, in the order of the Worktrees list (main first), for the graph's WIP lines. A worktree
- * whose counters are not known yet, or that has none, has no line.
+ * The other worktrees with changes, in the order of the Worktrees list (main first), for the graph's WIP lines. A
+ * worktree whose counters are not known yet, or that has none, has no line.
  */
 export function otherWips(refs: Pick<RefsStore, 'worktrees' | 'worktreeChanges'>): OtherWip[] {
   const out: OtherWip[] = [];
