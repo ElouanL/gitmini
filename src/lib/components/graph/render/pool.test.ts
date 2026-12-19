@@ -63,15 +63,15 @@ describe("row pool", () => {
     const s = pool.slots[0]!;
     bindRow(s, desc({ labels: layoutLabels([label('main', "local", true), label('origin/main', 'remote'), label('v1', 'tag'), label('w', "local")]) }));
     const refs = q(s.el, 'graph-ref-label') as HTMLElement[];
-    // 3 pellets (hand
-    expect(refs.map((r) => r.dataset.ref)).toEqual(['refs/heads/main', 'refs/remotes/origin/main', 'refs/heads/w']);
-    expect(refs.map((r) => r.dataset.refKind)).toEqual(["local", 'remote', "local"]);
+    // The first label only (main and its remote count as one); the others are behind the badge.
+    expect(refs.map((r) => r.dataset.ref)).toEqual(['refs/heads/main', 'refs/remotes/origin/main']);
+    expect(refs.map((r) => r.dataset.refKind)).toEqual(["local", 'remote']);
     // HTML5 `draggable` never landed; data-drag-source for branches
     expect(refs.every((r) => !r.hasAttribute('draggable'))).toBe(true);
-    expect(refs.map((r) => r.dataset.dragSource)).toEqual(['true', 'true', 'true']);
+    expect(refs.map((r) => r.dataset.dragSource)).toEqual(['true', 'true']);
     expect(q(s.el, 'graph-ref-overflow')[0]).toHaveProperty('hidden', false);
-    expect(q(s.el, 'graph-ref-overflow')[0]!.textContent).toBe('+1');
-    expect((q(s.el, 'graph-ref-overflow')[0] as HTMLElement).title).toContain('v1');
+    expect(q(s.el, 'graph-ref-overflow')[0]!.textContent).toBe('+2');
+    expect((q(s.el, 'graph-ref-overflow')[0] as HTMLElement).getAttribute('aria-label')).toContain('v1');
   });
 
   it("a tag is not a source of drag and drop", () => {

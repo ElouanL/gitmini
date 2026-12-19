@@ -50,7 +50,7 @@ interface PartEl {
   ref: string;
 }
 
-interface PillEl {
+export interface PillEl {
   root: HTMLSpanElement;
   parts: [PartEl, PartEl];
   sep: HTMLSpanElement;
@@ -111,7 +111,7 @@ function makePart(doc: Document): PartEl {
   return { el: span, icon, text, ref: '' };
 }
 
-function makePill(doc: Document): PillEl {
+export function makePill(doc: Document): PillEl {
   const root = el(doc, 'span', 'gr-pill');
   const a = makePart(doc);
   const sep = el(doc, 'span', 'gr-pill-sep');
@@ -215,7 +215,7 @@ function bindPart(part: PartEl, p: PillPart | null, color: number): void {
   setText(part.text, p.text);
 }
 
-function bindPill(pill: PillEl, p: Pill | null, color: number): void {
+export function bindPill(pill: PillEl, p: Pill | null, color: number): void {
   if (!p) {
     pill.root.hidden = true;
     bindPart(pill.parts[0], null, color);
@@ -287,7 +287,8 @@ export function bindRow(s: Slot, d: RowDesc): void {
   if (l && l.hidden > 0) {
     s.overflow.hidden = false;
     setText(s.overflowText, `+${l.hidden}`);
-    setAttr(s.overflow, 'title', l.tooltip);
+    // No native tooltip: the list opens over the line (render/ref-stack.ts); the name of every label stays available to readers.
+    setAttr(s.overflow, 'aria-label', t('graph.refs.more', { n: l.hidden, list: l.tooltip.split('\n').join(', ') }));
   } else s.overflow.hidden = true;
 
   // Root of a superficial repository.

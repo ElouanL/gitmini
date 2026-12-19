@@ -17,7 +17,8 @@ describe("labels of refs", () => {
 
   it("the remote is not merged if the upstream is another branch", () => {
     const l = layoutLabels([label('feature', "local"), label('origin/main', 'remote')], (n) => (n === 'feature' ? 'origin/feature' : null));
-    expect(l.shown.map((p) => p.merged)).toEqual([false, false]);
+    expect(l.all.map((p) => p.merged)).toEqual([false, false]);
+    expect(l.shown).toHaveLength(1);
   });
 
   it("a known upstream merges even under another name", () => {
@@ -28,20 +29,22 @@ describe("labels of refs", () => {
 
   it("one slash branch is not merged with the remote of another interlocked remote", () => {
     const l = layoutLabels([label('x', "local"), label('origin/feat/x', 'remote')]);
-    expect(l.shown).toHaveLength(2);
+    expect(l.all).toHaveLength(2);
   });
 
   it("HEAD detached, branch running first, then local, remote, tags", () => {
     const l = layoutLabels([label('v1', 'tag'), label('origin/dev', 'remote'), label('dev', "local"), label('HEAD', 'head', true), label('main', "local", true)]);
-    expect(l.shown.map((p) => p.parts[0]!.text)).toEqual(["HEAD (detached)", 'main']);
-    expect(l.hidden).toBe(2);
+    expect(l.all.map((p) => p.parts[0]!.text)).toEqual(["HEAD (detached)", 'main', 'dev', 'v1']);
+    expect(l.shown.map((p) => p.parts[0]!.text)).toEqual(["HEAD (detached)"]);
+    expect(l.hidden).toBe(3);
     expect(l.tooltip.split('\n')).toEqual(["HEAD → HEAD (detached)", 'HEAD → main', 'dev ⇅ origin', 'v1']);
   });
 
-  it("beyond 2 labels: +n badge and complete list in infobulle", () => {
+  it("beyond 1 label: +n badge, the complete list is `all` (opened over the line)", () => {
     const l = layoutLabels([label('a', "local"), label('b', "local"), label('c', "local"), label('v1', 'tag')]);
-    expect(l.shown).toHaveLength(2);
-    expect(l.hidden).toBe(2);
+    expect(l.shown).toHaveLength(1);
+    expect(l.all).toHaveLength(4);
+    expect(l.hidden).toBe(3);
     expect(l.tooltip).toBe('a\nb\nc\nv1');
   });
 

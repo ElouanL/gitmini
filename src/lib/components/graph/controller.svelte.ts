@@ -19,7 +19,7 @@ import {
   MAX_LANE_COLS, PAGE_LIMIT, ROW_H, columnLayout, estimateRowCount, hiddenLanes, pageStep, poolSize, rowWindow, scrollMapping, scrollToVrow,
   vrowAtY, type ColumnLayout, type RowWindow,
 } from './model/geometry';
-import { layoutLabels } from './model/labels';
+import { layoutLabels, type LabelLayout } from './model/labels';
 import { PageLoader, TotalProbe } from './model/loader';
 import { PageView, historyEnd, loadedEnd, findPage, type LoadRequest } from './model/pages';
 import { Reachability } from './model/reach';
@@ -28,6 +28,7 @@ import { SearchEngine } from './model/search.svelte';
 import { draw, type DrawParams, type OtherWipDraw } from './render/renderer';
 import { FALLBACK_PALETTE, readPalette, type Palette } from './render/palette';
 import { RowPool, bindRow, clearRow, place, setSelected, type RowDesc } from './render/pool';
+import { RefStack } from './render/ref-stack';
 
 export interface ControllerEls {
   /** View root: carries column width variables (header and lines share them). */
@@ -37,6 +38,8 @@ export interface ControllerEls {
   stage: HTMLElement;
   canvas: HTMLCanvasElement;
   rows: HTMLElement;
+  /** The list of labels over a line (`+n` badge); absent where no hover exists. */
+  stack?: HTMLElement;
 }
 
 const DRAW_SAMPLES = 600;
@@ -227,6 +230,7 @@ export class GraphController {
       this.#ctx = null;
     }
     this.#pool = new RowPool(els.rows);
+    this.refStack = els.stack ? new RefStack(els.stack) : null;
     this.#palette = readPalette();
     this.#dim = app.get('graph.dimUnreachable');
     this.#headTarget = this.#scope.repo.head?.oid ?? null;
@@ -251,6 +255,7 @@ export class GraphController {
 
   unmount(): void {
     this.#mounted = false;
+    this.refStack = null;
     if (this.#raf) cancelAnimationFrame(this.#raf);
     this.#raf = 0;
     this.#ro?.disconnect();
@@ -293,6 +298,7 @@ export class GraphController {
   onScroll(): void {
     const els = this.#els;
     if (!els) return;
+    this.refStack?.close();
     this.#scrollTop = els.viewport.scrollTop;
     this.#scope.graph.scrollTop = this.#scrollTop;
     this.invalidate();
@@ -478,6 +484,15 @@ export class GraphController {
   get dpr(): number {
     return this.#dpr;
   }
+  /** List of the labels of a line that do not fit (see render/ref-stack.ts). */
+  refStack: RefStack | null = null;
+
+  /** Labels of the commit at content index `index`, and the colour of its lane, for the list over the line. */
+  labelsFor(index: number): { layout: LabelLayout; color: number } | null {
+    const r = this.#view.row(index);
+    return r && r.refs.length ? { layout: layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null), color: r.color & 7 } : null;
+  }
+
   get els(): ControllerEls | null {
     return this.#els;
   }

@@ -160,6 +160,61 @@ export function handleDblClick(e: MouseEvent): void {
   }
 }
 
+// ── Labels that do not fit: the "+n" badge opens the whole list over the line, stacked under the first label.
+
+const STACK_OPEN_DELAY = 150;
+const STACK_CLOSE_DELAY = 100;
+let stackTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stackLater(fn: () => void, delay: number): void {
+  if (stackTimer !== null) clearTimeout(stackTimer);
+  stackTimer = setTimeout(() => {
+    stackTimer = null;
+    fn();
+  }, delay);
+}
+
+function openRefStack(ctrl: GraphController, chip: Element): void {
+  const stack = ctrl.refStack;
+  const stage = ctrl.els?.stage;
+  const row = chip.closest('.gr-row');
+  const cell = row?.querySelector('.gr-c-refs');
+  if (!stack || !stage || !row || !cell) return;
+  const info = ctrl.labelsFor(Number(row.getAttribute('data-index')));
+  if (!info || info.layout.hidden === 0) return;
+  const s = stage.getBoundingClientRect();
+  const r = row.getBoundingClientRect();
+  const c = cell.getBoundingClientRect();
+  stack.open(info.layout.all, info.color, { top: r.top - s.top, left: c.left - s.left });
+}
+
+/** Pointer over the stage: rests on a "+n" badge (open after a short pause), on the list (keep it), elsewhere (close it). */
+export function handleRefStackOver(ctrl: GraphController, e: PointerEvent): void {
+  const stack = ctrl.refStack;
+  if (!stack) return;
+  const target = e.target as Element | null;
+  if (target?.closest?.('.gr-ref-stack')) {
+    if (stackTimer !== null) clearTimeout(stackTimer);
+    stackTimer = null;
+    return;
+  }
+  const chip = target?.closest?.('.gr-overflow') ?? null;
+  if (chip) stackLater(() => openRefStack(ctrl, chip), STACK_OPEN_DELAY);
+  else if (stack.isOpen) closeRefStackSoon(ctrl);
+  else if (stackTimer !== null) {
+    clearTimeout(stackTimer);
+    stackTimer = null;
+  }
+}
+
+export function closeRefStackSoon(ctrl: GraphController): void {
+  if (ctrl.refStack?.isOpen) stackLater(() => ctrl.refStack?.close(), STACK_CLOSE_DELAY);
+  else if (stackTimer !== null) {
+    clearTimeout(stackTimer);
+    stackTimer = null;
+  }
+}
+
 // ── Clavier
 
 let navChain: Promise<void> = Promise.resolve();
@@ -197,6 +252,11 @@ export function handleKeyDown(ctrl: GraphController, e: KeyboardEvent): void {
     const vp = ctrl.els?.viewport;
     const r = vp?.getBoundingClientRect();
     openContextMenu(target, (r?.left ?? 0) + Math.min(280, (r?.width ?? 0) / 2), (r?.top ?? 0) + Math.max(0, Math.min(ctrl.rowTop(row) + 28, (r?.height ?? 0) - 8)), vp ?? null);
+    return;
+  }
+  if (e.key === 'Escape' && ctrl.refStack?.isOpen) {
+    ctrl.refStack.close();
+    e.preventDefault();
     return;
   }
   if (mod) return;

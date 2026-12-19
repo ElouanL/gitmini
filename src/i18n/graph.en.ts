@@ -12,6 +12,7 @@ export default {
   'graph.worktreeWip.title': '// WIP in {name}',
   'graph.worktreeWip.label.one': 'WIP in worktree {name}: 1 changed file. Opens that worktree.',
   'graph.worktreeWip.label.other': 'WIP in worktree {name}: {n} changed files. Opens that worktree.',
+  'graph.refs.more': "{n} more labels: {list}",
   'graph.wip.conflicts': "⚠ {n} in conflict",
   'graph.empty': "Make your first commit.",
   'graph.loading': 'Loading...',

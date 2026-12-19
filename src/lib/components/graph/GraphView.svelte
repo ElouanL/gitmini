@@ -16,7 +16,7 @@
 
   import { t, tp } from '$i18n/index';
   import { GraphController } from './controller.svelte';
-  import { handleClick, handleContextMenu, handleDblClick, handleKeyDown, handlePointerMove } from './interactions';
+  import { closeRefStackSoon, handleClick, handleContextMenu, handleDblClick, handleKeyDown, handlePointerMove, handleRefStackOver } from './interactions';
   import DropMenu from './DropMenu.svelte';
   import AuthorFilterPopover from './AuthorFilterPopover.svelte';
   import GraphSearch from './GraphSearch.svelte';
@@ -31,9 +31,10 @@
   let rowsHost: HTMLDivElement;
   /** The funnel of the AUTHOR column: opens the author filter, and the popover hangs from it. */
   let funnel = $state<HTMLButtonElement | null>(null);
+  let stackHost: HTMLDivElement;
 
   onMount(() => {
-    ctrl.mount({ root, viewport, sizer, stage, canvas, rows: rowsHost });
+    ctrl.mount({ root, viewport, sizer, stage, canvas, rows: rowsHost, stack: stackHost });
     return () => ctrl.unmount();
   });
 
@@ -147,11 +148,17 @@
         ondblclick={handleDblClick}
         oncontextmenu={(e) => handleContextMenu(ctrl, e)}
         onpointermove={(e) => handlePointerMove(ctrl, e)}
-        onpointerleave={() => ctrl.setHover(null)}
+        onpointerover={(e) => handleRefStackOver(ctrl, e)}
+        onpointerleave={() => {
+          ctrl.setHover(null);
+          closeRefStackSoon(ctrl);
+        }}
       >
         <!-- Displayed as soon as the first page has arrived: `appReady` specs (graph-canvas visible) therefore awaits the first screen. -->
         <canvas class="gr-canvas" data-testid="graph-canvas" bind:this={canvas} hidden={graph.pages.length === 0} aria-hidden="true"></canvas>
         <div class="gr-rows" bind:this={rowsHost}></div>
+        <!-- The labels of a line that do not fit: always present, shown by `hidden` (no node is added while scrolling). -->
+        <div class="gr-ref-stack" data-testid="graph-ref-stack" bind:this={stackHost} hidden></div>
         <!-- Always present (attribute `hidden`): no nodes are added or removed from the viewport during scrolling. -->
         <div
           class="gr-lane-fade"

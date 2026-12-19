@@ -109,7 +109,8 @@
 }
 .gr-pill-sep { display: inline-flex; align-items: center; padding: 0 2px; font-size: 10px; color: var(--bg); background: var(--c, var(--lane-7)); }
 .gr-ref-icon { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.gr-overflow { flex: none; padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 18px; color: var(--fg-muted); background: var(--bg-sunken); cursor: default; }
+.gr-overflow:hover { color: var(--fg); background: var(--neutral-hover); }
+.gr-overflow { flex: none; transition: background-color var(--duration-base), color var(--duration-base); padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 18px; color: var(--fg-muted); background: var(--bg-sunken); cursor: default; }
 .gr-ref[data-drop-target='true'], [data-testid='sidebar-branch-item'][data-drop-target='true'], [data-testid='sidebar-remote-branch-item'][data-drop-target='true'] {
   outline: 2px solid var(--accent); outline-offset: -1px;
 }
@@ -178,3 +179,13 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
   background: var(--accent); color: var(--accent-fg); box-shadow: var(--shadow-dialog); will-change: transform;
 }
 html.gr-dragging, html.gr-dragging * { cursor: grabbing !important; user-select: none !important; }
+
+/* The whole list of labels of a line, over the lines: the first label stays where it was, the others stack under it, whole names. */
+.gr-ref-stack {
+  position: absolute; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; box-sizing: border-box;
+  min-width: 180px; max-width: 360px; max-height: 240px; padding: 5px 8px 8px; overflow: auto; border-radius: var(--radius-md);
+  background: var(--bg-raised); box-shadow: var(--shadow-menu); animation: menu-in var(--duration-enter) var(--ease-out);
+}
+.gr-ref-stack[hidden] { display: none; }
+.gr-ref-stack .gr-pill { flex: none; max-width: none; margin-right: 0; overflow: visible; }
+.gr-ref-stack .gr-ref { overflow: visible; text-overflow: clip; }
