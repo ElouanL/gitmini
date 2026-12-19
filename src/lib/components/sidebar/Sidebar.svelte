@@ -740,16 +740,15 @@
     background: var(--row-selected);
     box-shadow: inset 0 0 0 2px var(--accent);
   }
-  /* The checked-out branch keeps its alphabetical place: it is told apart by weight, tint and an accent bar. */
+  /* The checked-out branch keeps its alphabetical place: it is told apart by weight, a faint tint and the dot on the right. */
   .item.current {
     font-weight: 600;
-    background: var(--row-selected);
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    box-shadow: inset 3px 0 0 var(--accent);
+    background: var(--row-hover);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
   .item.current:hover {
-    background: var(--row-selected);
-    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    background: var(--row-hover);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .item.remote {
     --base: 8px;
