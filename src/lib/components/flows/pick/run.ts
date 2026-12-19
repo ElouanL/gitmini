@@ -27,7 +27,8 @@ export function selectedCommitOids(): string[] {
 
 /**
  * Merge commits of the selection. Reading in the lines loaded with the graph; `commit_details` only for an oid whose
- * line is not loaded (those reads run together). `null` if a playback fails (error already reported).
+ * line is not loaded (one read at a time, the first failure stops). `null` if a playback fails (error already
+ * reported).
  */
 async function analyzeSelection(
   oids: readonly string[],
@@ -36,18 +37,21 @@ async function analyzeSelection(
   const { reportError, repo } = captureStores(owner);
   const repoId = repo.id;
   if (repoId === null) return null;
-  const entryOf = async (oid: string): Promise<SelectionEntry> => {
+  const entries: SelectionEntry[] = [];
+  for (const oid of oids) {
     const row = findLoadedRow(oid, owner);
-    if (row) return { oid, summary: row.summary, parents: row.parents };
-    const d = await commands.commitDetails({ repoId, oid });
-    return { oid, summary: d.message.split('\n')[0] ?? null, parents: d.parents };
-  };
-  let entries: SelectionEntry[];
-  try {
-    entries = await Promise.all(oids.map(entryOf));
-  } catch (e) {
-    reportError(e, { command: 'commit_details' });
-    return null;
+    if (row) {
+      entries.push({ oid, summary: row.summary, parents: row.parents });
+      continue;
+    }
+    try {
+      // Sequential on purpose: one `commit_details` in flight at a time, and the first failure stops the rest.
+      const d = await commands.commitDetails({ repoId, oid });
+      entries.push({ oid, summary: d.message.split('\n')[0] ?? null, parents: d.parents });
+    } catch (e) {
+      reportError(e, { command: 'commit_details' });
+      return null;
+    }
   }
   return analyzeParents(entries);
 }

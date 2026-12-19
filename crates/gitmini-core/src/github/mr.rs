@@ -108,7 +108,7 @@ mod tests {
             "https://github.com",
         );
         assert!(!i.is_gitlab && i.gitlab_slug.is_none());
-        let i = remote_info("origin", "/srv/x.git", "", "https://github.com");
+        let i = remote_info("origin", "/tmp/x.git", "", "https://github.com");
         assert!(!i.is_gitlab);
         assert_eq!(encode_segment("feat/x y"), "feat%2Fx%20y");
     }

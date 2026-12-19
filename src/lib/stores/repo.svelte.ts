@@ -265,7 +265,6 @@ class RepoStore extends RepoView {
       if (owner.isCurrent(gen)) owner.icon = icon;
     } catch {
       // The tab keeps its letter.
-      if (owner.isCurrent(gen)) owner.icon = null;
     }
   }
 

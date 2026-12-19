@@ -339,12 +339,12 @@ mod tests {
 
     #[test]
     fn local_paths_are_not_remote_urls() {
-        assert!(parse_remote_url("/srv/origin.git").is_none());
+        assert!(parse_remote_url("/tmp/origin.git").is_none());
         assert!(parse_remote_url("../origin.git").is_none());
         assert!(parse_remote_url("C:\\repos\\origin.git").is_none());
         assert!(parse_remote_url("C:/repos/origin.git").is_none());
         assert_eq!(
-            parse_remote_url("file:///srv/o.git").unwrap().scheme,
+            parse_remote_url("file:///tmp/o.git").unwrap().scheme,
             UrlScheme::Other
         );
     }
@@ -367,7 +367,7 @@ mod tests {
         assert!(gh.matches(&parse_remote_url("ssh://git@github.com/o/r.git").unwrap()));
         assert!(!gh.matches(&parse_remote_url("https://gitlab.com/o/r.git").unwrap()));
         assert!(!gh.matches(&parse_remote_url("https://github.com.evil.test/o/r.git").unwrap()));
-        assert!(!gh.matches(&parse_remote_url("file:///srv/github.com").unwrap()));
+        assert!(!gh.matches(&parse_remote_url("file:///tmp/github.com").unwrap()));
         // e2e: host is the mock, including port
         let mock = GithubHost::from_base("http://127.0.0.1:4242").unwrap();
         assert!(
@@ -395,8 +395,8 @@ mod tests {
         assert!(!token_applies(base, "https://gitlab.com/o/r.git"));
         assert!(!token_applies(base, "https://github.com.evil.test/o/r.git"));
         assert!(!token_applies(base, "https://github.com:8443/o/r.git"));
-        assert!(!token_applies(base, "file:///srv/github.com"));
-        assert!(!token_applies(base, "/srv/github.com/o/r.git"));
+        assert!(!token_applies(base, "file:///tmp/github.com"));
+        assert!(!token_applies(base, "/tmp/github.com/o/r.git"));
         assert!(!token_applies(base, ""));
         // e2e: the mock is in http, port included
         let mock = "http://127.0.0.1:4242";
@@ -416,7 +416,7 @@ mod tests {
         );
         assert!(i.is_github);
         assert_eq!(i.github_slug.as_deref(), Some("octo-test/alpha"));
-        let i = remote_info("up", "/srv/o.git", "/srv/o.git", "https://github.com");
+        let i = remote_info("up", "/tmp/o.git", "/tmp/o.git", "https://github.com");
         assert!(!i.is_github);
         assert_eq!(i.github_slug, None);
         assert_eq!(serde_json::to_value(&i).unwrap()["githubSlug"], json!(null));

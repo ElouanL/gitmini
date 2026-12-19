@@ -9,7 +9,7 @@ import {
 import { reportError } from '../errors/report';
 import { beginActivity } from '../activity';
 
-export const SETTINGS_DEBOUNCE_MS = 300;
+const SETTINGS_DEBOUNCE_MS = 300;
 
 export type ResolvedTheme = Exclude<ThemeSetting, 'system'>;
 

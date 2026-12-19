@@ -7,7 +7,7 @@ import { registerBuiltinMenus } from './menus/builtin';
 
 let done = false;
 
-export function registerCore(): void {
+function registerCore(): void {
   if (done) return;
   done = true;
   registerBuiltinActions();

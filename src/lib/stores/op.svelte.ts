@@ -25,7 +25,7 @@ export interface InflightOp {
  */
 export type WriteKind = 'write' | 'index' | 'fetch' | 'control' | 'branch';
 
-export class OpStore {
+class OpStore {
   constructor(readonly owner: Session) {}
   inflight = $state.raw<InflightOp | null>(null);
   state = $state.raw<RepoOpState | null>(null);

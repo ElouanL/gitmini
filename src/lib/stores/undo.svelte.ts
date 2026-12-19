@@ -8,7 +8,7 @@ import { runWrite } from './run-write';
 import { scopedStore, type Session } from './session.svelte';
 import { toast } from './toast.svelte';
 
-export class UndoStore {
+class UndoStore {
   constructor(readonly owner: Session) {}
   status = $state.raw<UndoStatus | null>(null);
 

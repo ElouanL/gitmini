@@ -7,7 +7,7 @@ import { reportError } from '../errors/report';
 import { createCoalescer } from './schedule';
 import { scopedStore, type Session } from './session.svelte';
 
-export function headFromRefs(s: RefsSnapshot): HeadInfo {
+function headFromRefs(s: RefsSnapshot): HeadInfo {
   switch (s.head.kind) {
     case 'branch':
       return { branch: s.head.name, oid: s.local.find((b) => b.isHead)?.oid ?? null, detached: false, unborn: false };

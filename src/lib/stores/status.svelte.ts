@@ -6,7 +6,7 @@ import { createCoalescer } from './schedule';
 import { scopedStore, type Session } from './session.svelte';
 import { stopWatcherDegraded, syncWatcherDegraded } from './watcher-degraded';
 
-export class StatusStore {
+class StatusStore {
   constructor(readonly owner: Session) {}
   snapshot = $state.raw<StatusSnapshot | null>(null);
   loading = $state(false);
