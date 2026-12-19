@@ -461,7 +461,7 @@ describe('sidebar : prefix folders', () => {
     const feature = folderEl('local', 'feature');
     expect(feature).toHaveAttribute('aria-expanded', 'true');
     expect(feature).toHaveTextContent('feature');
-    expect(feature).toHaveTextContent('(1)');
+    expect(feature).toHaveTextContent('1');
     const login = () => screen.queryAllByTestId('sidebar-branch-item').find((e) => e.dataset.ref === 'refs/heads/feature/login');
     expect(login()!.querySelector('.name')!.textContent).toBe('login');
     expect(login()).toHaveAttribute('title', 'feature/login');
@@ -577,10 +577,10 @@ describe('sidebar : filter', () => {
     expect(screen.getAllByTestId('sidebar-remote-branch-item').map((e) => e.dataset.ref)).toEqual(['refs/remotes/origin/feature/login']);
     expect(screen.queryByTestId('sidebar-tags-section')).toBeNull(); // no tag matches: the section leaves
     expect(screen.getAllByTestId('sidebar-stash-item')).toHaveLength(1); // "On feature/login: experiment"
-    expect(tid('sidebar-local-count')).toHaveTextContent('(1/4)');
-    expect(tid('sidebar-stash-count')).toHaveTextContent('(1/2)');
+    expect(tid('sidebar-local-count')).toHaveTextContent('1/4');
+    expect(tid('sidebar-stash-count')).toHaveTextContent('1/2');
     expect(tid('sidebar-filter-status')).toHaveTextContent('3 references match');
-    expect(screen.getByTestId('sidebar-remote-item')).toHaveTextContent('(1/2)');
+    expect(screen.getByTestId('sidebar-remote-item')).toHaveTextContent('1/2');
   });
 
   it("matches every term anywhere in the name, the remote name included", async () => {
@@ -626,7 +626,7 @@ describe('sidebar : filter', () => {
     expect(branchRefs()).not.toContain('refs/heads/feature/login'); // the folder is closed again
     expect(folderEl('local', 'feature')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryAllByTestId('sidebar-tag-item')).toHaveLength(0);
-    expect(tid('sidebar-local-count')).toHaveTextContent('(4)');
+    expect(tid('sidebar-local-count')).toHaveTextContent('4');
   });
 
   it("says so when nothing matches and puts everything back when the filter is cleared", async () => {
@@ -645,7 +645,7 @@ describe('sidebar : filter', () => {
     await openShell();
     await userEvent.type(input(), '   ');
     expect(branchRefs()).toHaveLength(4);
-    expect(tid('sidebar-local-count')).toHaveTextContent('(4)');
+    expect(tid('sidebar-local-count')).toHaveTextContent('4');
     expect(screen.queryByTestId('sidebar-filter-empty')).toBeNull();
   });
 
@@ -655,7 +655,7 @@ describe('sidebar : filter', () => {
     const { refs } = await import('../stores/refs.svelte');
     refs.apply({ ...makeRefs(), local: [...makeRefs().local, makeBranch('feature/login-v2', 20)] });
     await waitFor(() => expect(branchRefs()).toEqual(['refs/heads/feature/login', 'refs/heads/feature/login-v2']));
-    expect(tid('sidebar-local-count')).toHaveTextContent('(2/5)');
+    expect(tid('sidebar-local-count')).toHaveTextContent('2/5');
   });
 
   it("is forgotten when the repository is closed", async () => {

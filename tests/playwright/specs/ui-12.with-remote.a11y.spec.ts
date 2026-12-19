@@ -605,7 +605,7 @@ test.describe('UI-12 — Sidebar: refs changed from outside', () => {
     repo.git('branch', 'epic/extra', 'main');
     await expect(local.getByRole('treeitem', { name: 'epic (4)' }), 'the sidebar should follow a branch created from outside').toHaveAttribute('aria-expanded', 'false');
     await expect(app.byTid('sidebar-branch-item', { ref: 'refs/heads/epic/extra' })).toHaveCount(0);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(8)');
+    await expect(app.byTid('sidebar-local-count')).toHaveText('8');
     await expectValidTrees(app, 'branch added to a closed folder');
 
     // A prefix with one branch is already a folder, and a second branch does not move it.
@@ -636,7 +636,7 @@ test.describe('UI-12 — Sidebar: refs changed from outside', () => {
     // The folder goes with its last branch and the others close ranks.
     repo.git('branch', '-D', 'solo/one', 'solo/two');
     await expect(local.getByRole('treeitem', { name: /^solo/ })).toHaveCount(0);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(8)'); // epic/extra is still there
+    await expect(app.byTid('sidebar-local-count')).toHaveText('8'); // epic/extra is still there
     expect(brief(await rows(local))).toEqual([
       ['bugfix', 1, 1, 4, true],
       ['refs/heads/bugfix/crash', 2, 1, 2, null],

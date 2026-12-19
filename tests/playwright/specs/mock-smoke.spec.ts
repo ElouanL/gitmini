@@ -51,7 +51,7 @@ test.describe('MOCK — ?mock=1 demo mode', () => {
     await mock.type('sidebar-filter-input', 'ui');
     await expect.poll(local).toEqual(['refs/heads/feature/ui/button', 'refs/heads/feature/ui/modal']);
     await expect(mock.byTid('sidebar-remote-branch-item')).toHaveCount(1);
-    await expect(mock.byTid('sidebar-local-count')).toHaveText('(2/11)');
+    await expect(mock.byTid('sidebar-local-count')).toHaveText('2/11');
     await expect(mock.byTid('sidebar-filter-status')).toHaveText('3 references match');
     await expect(mock.byTid('sidebar-tags-section')).toHaveCount(0); // nothing to show there: the section leaves
     await mock.type('sidebar-filter-input', 'release');
@@ -65,7 +65,7 @@ test.describe('MOCK — ?mock=1 demo mode', () => {
     await mock.click('sidebar-filter-clear-btn');
     await expect(mock.byTid('sidebar-filter-empty')).toHaveCount(0);
     await expect(mock.byTid('sidebar-filter-input')).toHaveValue('');
-    await expect(mock.byTid('sidebar-local-count')).toHaveText('(11)');
+    await expect(mock.byTid('sidebar-local-count')).toHaveText('11');
     await expect(mock.byTid('sidebar-tags-section')).toBeVisible();
   });
 

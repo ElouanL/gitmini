@@ -45,7 +45,7 @@ test.describe('UI-12 — Sidebar: prefix folders and filter', () => {
     await expect.poll(remoteRefs).toEqual(['refs/remotes/origin/epic/ui/button']);
     await expect(app.byTid('sidebar-tags-section')).toHaveCount(0); // nothing to show there: the section leaves
     await expect(app.byTid('sidebar-stash-section')).toHaveCount(0);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(2/7)');
+    await expect(app.byTid('sidebar-local-count')).toHaveText('2/7');
     await expect(app.byTid('sidebar-remote-item', { remote: 'origin' })).toContainText('(1/4)');
 
     // Several terms, any order, remote name included.
@@ -66,7 +66,7 @@ test.describe('UI-12 — Sidebar: prefix folders and filter', () => {
     await expect.poll(() => app.activeTestId()).toBe('sidebar-filter-input');
     // The folder closed before filtering is closed again; the rest is back.
     await expect.poll(localRefs).toEqual(['refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature', 'refs/heads/main']);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(7)');
+    await expect(app.byTid('sidebar-local-count')).toHaveText('7');
     await app.click('sidebar-folder-item', folder('local', 'epic'));
     await app.waitFor('sidebar-branch-item', { ref: 'refs/heads/epic/login' });
 

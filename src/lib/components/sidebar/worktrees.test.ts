@@ -42,7 +42,7 @@ describe('section', () => {
   it('lists the main worktree first, with its branch, and marks the one that is open', async () => {
     await openTestRepo({ worktree_list: () => [makeMainWorktree(), login] });
     render(Sidebar);
-    expect(screen.getByTestId('sidebar-worktrees-count')).toHaveTextContent('(2)');
+    expect(screen.getByTestId('sidebar-worktrees-count')).toHaveTextContent('2');
     const [main, other] = items();
     expect(main).toHaveAttribute('data-current', 'true');
     expect(main).toHaveAttribute('data-main', 'true');

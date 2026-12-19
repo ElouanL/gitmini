@@ -268,7 +268,7 @@
   <button type="button" class="head" aria-expanded={expanded} title={expanded ? t('sidebar.collapse') : t('sidebar.expand')} onclick={() => toggleSection(key)}>
     <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
     <span class="title">{title}</span>
-    <span class="count" data-testid="sidebar-{key === 'stashes' ? 'stash' : key}-count">({count})</span>
+    <span class="count" data-testid="sidebar-{key === 'stashes' ? 'stash' : key}-count">{count}</span>
   </button>
 {/snippet}
 
@@ -299,7 +299,7 @@
       <Icon name="folder" size={14} />
       <span class="name truncate">{row.name}</span>
       {#if row.flagged && !row.open}<span class="dot" role="img" aria-label={t('sidebar.folderCurrent')}></span>{/if}
-      <span class="count">({row.count})</span>
+      <span class="count">{row.count}</span>
     </button>
   </li>
 {/snippet}
@@ -494,7 +494,7 @@
                 <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
                 <Icon name="cloud" size={14} />
                 <span class="name truncate">{g.name}</span>
-                <span class="count">({countText(g.shown, g.total)})</span>
+                <span class="count">{countText(g.shown, g.total)}</span>
               </button>
               {#if expanded}
                 <ul class="remote-branches" role={g.rows.length > 0 ? 'group' : undefined}>
@@ -708,11 +708,24 @@
   .head:hover {
     color: var(--fg);
   }
+  /* The number of branches, tags… of a section or a folder: a small pill, not a figure in parentheses. */
   .count {
+    display: inline-flex;
     flex: none;
-    font-weight: 400;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 18px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--neutral);
     color: var(--fg-muted);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0;
+    text-transform: none;
   }
   .icon-btn.small {
     width: 22px;
