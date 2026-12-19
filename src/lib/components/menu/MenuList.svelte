@@ -81,11 +81,9 @@
   .menu {
     min-width: 200px;
     max-width: 360px;
-    padding: 4px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-dialog);
+    padding: 6px;
+    background: var(--bg-raised);
+    border-radius: var(--radius-lg);
   }
   .item {
     display: flex;
@@ -94,9 +92,9 @@
     gap: 16px;
     width: 100%;
     height: 28px;
-    padding: 0 10px;
+    padding: 0 8px;
     border: 0;
-    border-radius: var(--radius-xs);
+    border-radius: var(--radius-sm);
     background: transparent;
     text-align: left;
     color: var(--fg);

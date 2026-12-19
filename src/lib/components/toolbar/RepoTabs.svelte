@@ -180,9 +180,9 @@
 </header>
 
 <style>
-  .tabs-bar { display: flex; flex: none; height: 36px; align-items: stretch; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
+  .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: center; gap: 2px; padding: 0 8px 0 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
   /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
-  .tabs { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .tabs { display: flex; align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
   .tabs.fade-end { -webkit-mask-image: linear-gradient(to left, transparent, #000 24px); mask-image: linear-gradient(to left, transparent, #000 24px); }
@@ -191,22 +191,22 @@
     mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   }
   /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
-  .tab { display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; border-right: 1px solid var(--border); border-top: 2px solid transparent; color: var(--fg-muted); }
-  .tab.active { color: var(--fg); background: var(--bg); border-top-color: var(--accent); }
-  .tab:hover { background: var(--row-hover); }
-  .select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 14px; height: 100%; background: transparent; color: inherit; border: 0; cursor: pointer; }
-  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .tab { display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
+  .tab.active { color: var(--fg); background: var(--bg-raised); box-shadow: var(--shadow-tab); }
+  .tab:hover:not(.active) { background: var(--control-hover); color: var(--fg); }
+  .select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 10px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab.active .name { font-weight: 600; }
   .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
-  .close { width: 26px; height: 26px; margin-right: 5px; border-radius: 4px; }
-  .close:hover, .add-button:hover { background: var(--row-selected); color: var(--fg); }
+  .close { width: 22px; height: 22px; margin-right: 4px; border-radius: var(--radius-sm); transition: background-color var(--duration-base), color var(--duration-base); }
+  .close:hover, .add-button:hover { background: var(--control-hover); color: var(--fg); }
   .close:disabled { opacity: .35; cursor: default; }
   .wt-branch { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--fg-muted); }
   .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
   .add, .list { position: relative; flex: none; }
-  .add-button { position: relative; width: 38px; height: 100%; }
-  .list .add-button { width: 28px; border-left: 1px solid var(--border); }
-  .list-dot { position: absolute; top: 9px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
-  .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow-dialog); }
+  .add-button { position: relative; width: var(--size-tab); height: var(--size-tab); border-radius: var(--radius-md); transition: background-color var(--duration-base), color var(--duration-base); }
+  .list-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+  .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-menu); animation: menu-in var(--duration-enter) var(--ease-out); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 </style>
