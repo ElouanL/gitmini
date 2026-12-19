@@ -3,9 +3,10 @@
 //! Watcher house on `notify` crude, without debunking third party:
 //!
 //! ```text
-//!  reporty (thread OS) - - -Msg - - - - thread "gitmini-watch" - -Raw //!                               classification        150 ms de calme / 1 s max    (+ refresh_index,
-//!                               exclusion stack gix kint fusion + op:state)
-//!                               buffer during writing
+//!  notify (OS thread) --Msg--> thread "gitmini-watch" --Raw--> debounce task
+//!                              classification                  150 ms of calm / 1 s max
+//!                              gix exclusion stack             (+ refresh_index and op:state
+//!                              buffer during writing            before the emission)
 //! ```
 //!
 //! - **repository**: `<git_dir>` and `<common_dir>` (distinct in a linked worktree). Linux: non-recursive watches
@@ -13,7 +14,8 @@
 //!   macOS / Windows: a recursive stream on the root of the worktree (which contains `.git`), plus a folder stream
 //!   of the repository located outside the worktree; what is not in the table is thrown into the classification.
 //! - **Worktree** (Linux): a non-recursive watch per folder not ignored, placed **after** the first screen (as soon as
-//!   The graph index has published its first page, at most [`WatchConfig::worktree_defer`] = 1 s], in the background task; the ignored folders are neither monitored nor searched.
+//!   the graph index has published its first page, at most [`WatchConfig::worktree_defer`] = 1 s), in the background
+//!   task; the ignored folders are neither monitored nor searched.
 //!   macOS / Windows: Events under an ignored path are thrown by the same exclusion stack.
 //!   A tracked path (index) is never ignored; the stack is rebuilt on `.gitignore`, `info/exclude` and config changes.
 //! - **Gitmini writing**: Kinds observed during `repo.write_active` leave in `repo.pending_kinds`
@@ -38,7 +40,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{mpsc as tmpsc, watch as twatch};
 
 use crate::events::{ChangeKindEv, MAX_CHANGED_PATHS};
-use crate::state::RepoHandle;
+use crate::state::{RepoHandle, lock_or_recover, read_or_recover};
 
 pub type KindSet = BTreeSet<ChangeKindEv>;
 
@@ -508,28 +510,31 @@ pub fn walk_worktree(
                 Ok(()) => {
                     watched.insert(dir.clone());
                 }
-                Err(e) => match e.kind {
-                    notify::ErrorKind::MaxFilesWatch => return WalkOutcome::LimitReached,
-                    // missing file entre-temps, insufficient rights...: we move to the next one
-                    _ => continue,
-                },
+                Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => {
+                    return WalkOutcome::LimitReached;
+                }
+                // missing file entre-temps, insufficient rights...: we move to the next one
+                Err(_) => continue,
             }
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            let name = entry.file_name();
-            if name == ".git" {
-                continue;
-            }
-            pending.push(rel.join(name));
-        }
+        push_subdirs(&dir, &rel, &mut pending);
     }
     WalkOutcome::Complete
+}
+
+/// Queues the sub-folders of `dir` (`rel`: its path relative to the workdir) except `.git`.
+fn push_subdirs(dir: &Path, rel: &Path, pending: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    pending.extend(
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|entry| entry.file_name())
+            .filter(|name| name != ".git")
+            .map(|name| rel.join(name)),
+    );
 }
 
 // ── Thread de classification
@@ -538,6 +543,9 @@ enum Msg {
     Event(notify::Result<Event>),
     Stop,
 }
+
+/// Survey period of the graph index while waiting for the first screen.
+const GRAPH_POLL: Duration = Duration::from_millis(25);
 
 struct Worker {
     layout: Layout,
@@ -552,6 +560,53 @@ struct Worker {
     walk_due: Option<Instant>,
     /// Initial lay pending from the first page of the graph, up to this deadline at most (mode `per_dir`).
     graph_wait_until: Option<Instant>,
+}
+
+/// Kinds (and worktree paths) that the paths of one system event add up to.
+struct EventFold {
+    /// The repository, to tell the echoes of a gitmini writing apart (`None`: closed).
+    handle: Option<Arc<RepoHandle>>,
+    found: KindSet,
+    /// Worktree paths behind `found`'s `worktree` (`None` as soon as one is not UTF-8).
+    paths: Option<BTreeSet<String>>,
+}
+
+impl EventFold {
+    fn new(handle: Option<Arc<RepoHandle>>) -> Self {
+        Self {
+            handle,
+            found: KindSet::new(),
+            paths: Some(BTreeSet::new()),
+        }
+    }
+
+    fn is_echo(&self, path: &Path, kinds: &KindSet) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|h| h.is_write_echo(path, kinds))
+    }
+
+    /// Adds `kinds` reported for `path`, unless they are the echo of a gitmini writing.
+    fn add(&mut self, path: &Path, kinds: KindSet) {
+        if !self.is_echo(path, &kinds) {
+            self.found.extend(kinds);
+        }
+    }
+
+    /// Adds a `worktree` change at `rel` (relative to the workdir), unless it is an echo.
+    fn add_worktree(&mut self, path: &Path, rel: &Path) {
+        let worktree = kinds(&[ChangeKindEv::Worktree]);
+        if self.is_echo(path, &worktree) {
+            return;
+        }
+        self.found.extend(worktree);
+        match (self.paths.as_mut(), rel_path_string(rel)) {
+            (Some(set), Some(p)) => {
+                set.insert(p);
+            }
+            _ => self.paths = None,
+        }
+    }
 }
 
 impl Worker {
@@ -617,7 +672,7 @@ impl Worker {
         if !self.per_dir || self.degraded() {
             return;
         }
-        let mut watched = self.watched.lock().unwrap();
+        let mut watched = lock_or_recover(&self.watched);
         let workdir = self.layout.workdir.clone();
         let watcher = &mut self.watcher;
         let outcome = walk_worktree(
@@ -643,7 +698,7 @@ impl Worker {
     }
 
     fn forget_subtree(&self, dir: &Path) {
-        self.watched.lock().unwrap().retain(|p| !p.starts_with(dir));
+        lock_or_recover(&self.watched).retain(|p| !p.starts_with(dir));
     }
 
     fn on_error(&mut self, err: notify::Error) {
@@ -675,60 +730,45 @@ impl Worker {
             ev.kind,
             EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
         );
-        let handle = self.handle.upgrade();
-        let echo = |path: &Path, kinds: &KindSet| {
-            handle
-                .as_ref()
-                .is_some_and(|h| h.is_write_echo(path, kinds))
-        };
-        let mut found = KindSet::new();
-        // Worktree paths behind `found`'s `worktree` (`None` as soon as one is not UTF-8).
-        let mut paths = Some(BTreeSet::new());
+        let mut fold = EventFold::new(self.handle.upgrade());
         for path in &ev.paths {
-            if removal
-                && (*path == self.layout.workdir || *path == self.layout.git_dir)
-                && !path.exists()
-            {
+            if removal && self.root_removed(path) {
                 return self.root_gone();
             }
-            if let Some(source) = ignore_source(&self.layout, path) {
-                // the set of ignored files may change: the status is reread
-                self.on_ignore_source(path, source, &ev.kind);
-                let k = kinds(&[ChangeKindEv::Worktree]);
-                if !echo(path, &k) {
-                    found.extend(k);
+            self.fold_path(path, &ev.kind, &mut fold);
+        }
+        self.send_changes(fold.found, fold.paths);
+    }
+
+    /// `path` is the worktree or `<git_dir>` root, and it no longer exists.
+    fn root_removed(&self, path: &Path) -> bool {
+        (*path == self.layout.workdir || *path == self.layout.git_dir) && !path.exists()
+    }
+
+    /// Reacts to one path of a system event (watches, exclusion stack...) and adds what it reports to `fold`.
+    fn fold_path(&mut self, path: &Path, kind: &EventKind, fold: &mut EventFold) {
+        if let Some(source) = ignore_source(&self.layout, path) {
+            // the set of ignored files may change: the status is reread
+            self.on_ignore_source(path, source, kind);
+            fold.add(path, kinds(&[ChangeKindEv::Worktree]));
+            return;
+        }
+        match classify(&self.layout, path) {
+            Class::Ignored => {}
+            Class::Kinds(k) => {
+                if *path == self.layout.git_dir.join("index") {
+                    self.on_index_changed();
                 }
-                continue;
+                self.on_git_path(path, kind);
+                self.on_worktrees_path(path, kind);
+                fold.add(path, k);
             }
-            match classify(&self.layout, path) {
-                Class::Ignored => {}
-                Class::Kinds(k) => {
-                    if *path == self.layout.git_dir.join("index") {
-                        self.on_index_changed();
-                    }
-                    self.on_git_path(path, &ev.kind);
-                    self.on_worktrees_path(path, &ev.kind);
-                    if !echo(path, &k) {
-                        found.extend(k);
-                    }
-                }
-                Class::Worktree(rel) => {
-                    if self.on_worktree_path(path, &rel, &ev.kind) {
-                        let k = kinds(&[ChangeKindEv::Worktree]);
-                        if !echo(path, &k) {
-                            found.extend(k);
-                            match (paths.as_mut(), rel_path_string(&rel)) {
-                                (Some(set), Some(p)) => {
-                                    set.insert(p);
-                                }
-                                _ => paths = None,
-                            }
-                        }
-                    }
+            Class::Worktree(rel) => {
+                if self.on_worktree_path(path, &rel, kind) {
+                    fold.add_worktree(path, &rel);
                 }
             }
         }
-        self.send_changes(found, paths);
     }
 
     /// `info/exclude` or the config changed: exclusion stack rebuilt, watches re-laid (a folder may no
@@ -817,7 +857,7 @@ impl Worker {
             // ReadDirectoryChangesW reports deletions as Remove(Any); after a
             // removal metadata no longer exists, but our watch set knows folders.
             _ => {
-                self.watched.lock().unwrap().contains(path)
+                lock_or_recover(&self.watched).contains(path)
                     || std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
             }
         };
@@ -831,7 +871,7 @@ impl Worker {
         if self.per_dir && is_dir {
             match kind {
                 EventKind::Remove(_) => self.forget_subtree(path),
-                _ if !self.watched.lock().unwrap().contains(path) => {
+                _ if !lock_or_recover(&self.watched).contains(path) => {
                     self.walk(rel);
                 }
                 _ => {}
@@ -853,39 +893,50 @@ impl Worker {
     fn graph_ready(&self) -> bool {
         self.handle
             .upgrade()
-            .is_none_or(|h| h.graph.read().unwrap().epoch > 0)
+            .is_none_or(|h| read_or_recover(&h.graph).epoch > 0)
+    }
+
+    /// Initial installation: as soon as the first screen is served, or at the latest at the deadline of the wait.
+    fn start_walk_when_graph_ready(&mut self) {
+        if let Some(deadline) = self.graph_wait_until
+            && (Instant::now() >= deadline || self.graph_ready())
+        {
+            self.graph_wait_until = None;
+            self.walk_due = Some(Instant::now());
+        }
+    }
+
+    /// How long the thread may wait for a message before it has something to do; `None`: as long as it takes.
+    fn next_wait(&self) -> Option<Duration> {
+        match (self.walk_due, self.graph_wait_until) {
+            (Some(due), _) => Some(due.saturating_duration_since(Instant::now())),
+            (None, Some(deadline)) => Some(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(GRAPH_POLL),
+            ),
+            (None, None) => None,
+        }
+    }
+
+    /// A wait ran out: lays the worktree watches if their time has come.
+    fn run_walk_if_due(&mut self) {
+        if self.walk_due.is_some_and(|due| Instant::now() >= due) {
+            self.walk_due = None;
+            self.graph_wait_until = None; // the complete course covers the initial laying
+            self.guarded(|w| w.walk(Path::new("")));
+            self.mark_ready();
+        }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
-        /// Survey period of the graph index while waiting for the first screen.
-        const GRAPH_POLL: Duration = Duration::from_millis(25);
         loop {
-            // initial installation: as soon as the first screen is served, or at the latest at the deadline of withdrawal
-            if let Some(deadline) = self.graph_wait_until
-                && (Instant::now() >= deadline || self.graph_ready())
-            {
-                self.graph_wait_until = None;
-                self.walk_due = Some(Instant::now());
-            }
-            let wait = match (self.walk_due, self.graph_wait_until) {
-                (Some(due), _) => Some(due.saturating_duration_since(Instant::now())),
-                (None, Some(deadline)) => Some(
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(GRAPH_POLL),
-                ),
-                (None, None) => None,
-            };
-            let msg = match wait {
+            self.start_walk_when_graph_ready();
+            let msg = match self.next_wait() {
                 Some(wait) => match rx.recv_timeout(wait) {
                     Ok(msg) => msg,
                     Err(RecvTimeoutError::Timeout) => {
-                        if self.walk_due.is_some_and(|due| Instant::now() >= due) {
-                            self.walk_due = None;
-                            self.graph_wait_until = None; // the complete course covers the initial laying
-                            self.guarded(|w| w.walk(Path::new("")));
-                            self.mark_ready();
-                        }
+                        self.run_walk_if_due();
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -927,7 +978,7 @@ impl WatchHandle {
 
     /// worktree folders that carry a watch (`per_dir` mode); empty elsewhere (single recursive stream).
     pub fn watched_dirs(&self) -> Vec<PathBuf> {
-        self.watched.lock().unwrap().iter().cloned().collect()
+        lock_or_recover(&self.watched).iter().cloned().collect()
     }
 
     /// Injects an event as if it came from the OS (tests: simulated overflow...).
@@ -958,8 +1009,8 @@ impl Drop for WatchHandle {
 
 impl RepoHandle {
     /// Waits for the watcher to be started **and** until the watches of the worktree are set (starting is a
-    /// background task launched by `repo_open`, after the first screen). Also give back hand if the repository is closed or
-    /// if the watcher could not be created. Tests call it before changing the repository from the outside.
+    /// background task launched by `repo_open`, after the first screen). Also give back hand if the repository is
+    /// closed or if the watcher could not be created. Tests call it before changing the repository from the outside.
     pub async fn wait_watch_ready(&self) {
         let mut rx = self.watch_ready.subscribe();
         let _ = rx.wait_for(|ready| *ready).await;
@@ -967,31 +1018,28 @@ impl RepoHandle {
 
     /// Individually monitored worktree folders (see [`WatchHandle::watched_dirs`]).
     pub fn watched_dirs(&self) -> Vec<PathBuf> {
-        self.watcher
-            .lock()
-            .unwrap()
+        lock_or_recover(&self.watcher)
             .as_ref()
-            .map(WatchHandle::watched_dirs)
-            .unwrap_or_default()
+            .map_or_else(Vec::new, WatchHandle::watched_dirs)
     }
 
     /// Injects a simulated system event into the watcher of this repository (tests).
     pub fn inject_watch_event(&self, event: Event) {
-        if let Some(w) = self.watcher.lock().unwrap().as_ref() {
+        if let Some(w) = lock_or_recover(&self.watcher).as_ref() {
             w.inject(event);
         }
     }
 
     /// Injects an error of the monitoring system into the watcher of this repository (tests).
     pub fn inject_watch_error(&self, error: notify::Error) {
-        if let Some(w) = self.watcher.lock().unwrap().as_ref() {
+        if let Some(w) = lock_or_recover(&self.watcher).as_ref() {
             w.inject_error(error);
         }
     }
 
     /// Simulates an overflow of the system event queue (tests).
     pub fn simulate_watch_overflow(&self) {
-        if let Some(w) = self.watcher.lock().unwrap().as_ref() {
+        if let Some(w) = lock_or_recover(&self.watcher).as_ref() {
             w.simulate_overflow();
         }
     }
@@ -1068,8 +1116,8 @@ fn install_core(
     }
 }
 
-/// Starts the watcher of an open repository and stores it in `handle.watcher` (it replaces, therefore, the previous one).
-/// Blocking (system flow creation: ~130 ms under macOS): to call from `spawn_blocking`, in a context
+/// Starts the watcher of an open repository and stores it in `handle.watcher` (it replaces, therefore, the previous
+/// one). Blocking (system flow creation: ~130 ms under macOS): to call from `spawn_blocking`, in a context
 /// tokio. Never fail: if the system watcher is impossible to create, the repository will go down
 /// (`RepoHandle::repo_watch_degraded`). `RepoHandle::wait_watch_ready` makes the hand once the watcher is tidy and
 /// its worktree watches placed.
@@ -1082,36 +1130,19 @@ pub fn start(handle: &Arc<RepoHandle>, cfg: WatchConfig) {
     let stop = Arc::new(AtomicBool::new(false));
     let watched = Arc::new(Mutex::new(BTreeSet::new()));
 
-    // 1. the system flow and the watches of the repository itself (immediately inotify side; ~130 ms on the FSEvents side)
-    let callback_tx = msg_tx.clone();
-    let created = notify::recommended_watcher(move |res| {
-        let _ = callback_tx.send(Msg::Event(res));
-    });
-    let worker = match created {
-        Ok(mut watcher) => {
-            let mut degraded = false;
-            install_core(&mut watcher, &layout, cfg.per_dir, &mut degraded);
-            if degraded {
-                handle.set_watch_degraded();
-            }
-            Some(Worker {
-                layout,
-                handle: Arc::downgrade(handle),
-                out: raw_tx,
-                ignore: IgnoreChecker::new(handle.thread_repo()),
-                watcher,
-                watched: watched.clone(),
-                per_dir: cfg.per_dir,
-                walk_due: None,
-                graph_wait_until: cfg.per_dir.then(|| Instant::now() + cfg.worktree_defer),
-            })
-        }
-        Err(e) => {
-            tracing::warn!("watcher impossible to create : {e}");
-            handle.set_watch_degraded();
-            None
-        }
-    };
+    // 1. the system flow and the watches of the repository itself (immediately inotify side; ~130 ms on FSEvents)
+    let worker =
+        create_system_watcher(handle, &layout, cfg.per_dir, &msg_tx).map(|watcher| Worker {
+            layout,
+            handle: Arc::downgrade(handle),
+            out: raw_tx,
+            ignore: IgnoreChecker::new(handle.thread_repo()),
+            watcher,
+            watched: watched.clone(),
+            per_dir: cfg.per_dir,
+            walk_due: None,
+            graph_wait_until: cfg.per_dir.then(|| Instant::now() + cfg.worktree_defer),
+        });
 
     // 2. drop, then the handle is rowed before that the classification thread reports "ready"
     let weak = Arc::downgrade(handle);
@@ -1127,21 +1158,57 @@ pub fn start(handle: &Arc<RepoHandle>, cfg: WatchConfig) {
         watched,
         task: Some(task),
     };
-    let previous = handle.watcher.lock().unwrap().replace(watch_handle);
+    let previous = lock_or_recover(&handle.watcher).replace(watch_handle);
     drop(previous);
     if handle.closed.load(Ordering::SeqCst) {
         // `repo_close` went by during booting: we stop there
-        drop(handle.watcher.lock().unwrap().take());
+        drop(lock_or_recover(&handle.watcher).take());
         handle.watch_ready.send_replace(true);
         return;
     }
 
     // 3. Classification thread (which sets the worktree watches in `per_dir` mode)
-    let Some(worker) = worker else {
-        handle.watch_ready.send_replace(true);
-        return;
-    };
-    let per_dir = cfg.per_dir;
+    match worker {
+        Some(worker) => spawn_worker(handle, worker, msg_rx),
+        None => {
+            handle.watch_ready.send_replace(true);
+        }
+    }
+}
+
+/// Creates the system watcher (its events go to `msg_tx`) and sets the watches of the repository itself. `None`, in
+/// degraded mode, if the system watcher cannot be created.
+fn create_system_watcher(
+    handle: &RepoHandle,
+    layout: &Layout,
+    per_dir: bool,
+    msg_tx: &Sender<Msg>,
+) -> Option<RecommendedWatcher> {
+    let callback_tx = msg_tx.clone();
+    let created = notify::recommended_watcher(move |res| {
+        let _ = callback_tx.send(Msg::Event(res));
+    });
+    match created {
+        Ok(mut watcher) => {
+            let mut degraded = false;
+            install_core(&mut watcher, layout, per_dir, &mut degraded);
+            if degraded {
+                handle.set_watch_degraded();
+            }
+            Some(watcher)
+        }
+        Err(e) => {
+            tracing::warn!("watcher impossible to create : {e}");
+            handle.set_watch_degraded();
+            None
+        }
+    }
+}
+
+/// Starts the classification thread. In `per_dir` mode it marks the handle ready once it has set the worktree
+/// watches; otherwise the handle is ready as soon as the thread runs.
+fn spawn_worker(handle: &RepoHandle, worker: Worker, msg_rx: Receiver<Msg>) {
+    let per_dir = worker.per_dir;
     let spawned = std::thread::Builder::new()
         .name("gitmini-watch".into())
         .spawn(move || worker.run(msg_rx));

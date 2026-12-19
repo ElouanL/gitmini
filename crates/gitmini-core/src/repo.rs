@@ -11,7 +11,7 @@ use specta::Type;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::settings;
-use crate::state::{AppState, RepoHandle, Shared};
+use crate::state::{AppState, RepoHandle, Shared, lock_or_recover, write_or_recover};
 use crate::types::{
     AppInfo, HeadInfo, Identity, IdentityScope, OpenTarget, RecentRepo, RepoId, RepoInfo,
 };
@@ -86,7 +86,8 @@ fn not_a_repo(path: &Path, reason: Option<&str>) -> AppError {
                 .map(|c| c.into_owned())
                 .unwrap_or_else(|_| shown.to_string());
             format!(
-                "The owner of this repository is not sure. To authorize it: git config --global --add safe.directory {quoted}"
+                "The owner of this repository is not sure. To authorize it: \
+                 git config --global --add safe.directory {quoted}"
             )
         }
     };
@@ -138,8 +139,8 @@ fn common_dir_of(git_dir: &Path) -> PathBuf {
     }
 }
 
-/// Refuses the repositories  SHA -256, rebuttable and with unknown extension reading `<common_dir>/config` **before** gix
-/// (no execution: simple file reading).
+/// Refuses the repositories  SHA -256, rebuttable and with unknown extension reading `<common_dir>/config`
+/// **before** gix (no execution: simple file reading).
 fn check_repository_format(git_dir: &Path, shown: &Path) -> AppResult<()> {
     let config_path = common_dir_of(git_dir).join("config");
     let Ok(config) =
@@ -387,11 +388,11 @@ pub fn detect_commit_graph(common_dir: &Path) -> bool {
 
 pub fn repo_info(h: &RepoHandle) -> RepoInfo {
     let repo = h.thread_repo();
+    // a workdir without a final component (a filesystem root) has no name
     let name = h
         .workdir
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     RepoInfo {
         id: h.id,
         workdir: h.workdir.to_string_lossy().into_owned(),
@@ -434,7 +435,7 @@ pub async fn repo_open(state: &AppState, args: RepoOpenArgs) -> AppResult<RepoIn
     let opened = tokio::task::spawn_blocking(move || {
         let handle = open_handle(shared, id, &path)?;
         let op_state = crate::read::opstate::read_opstate(&handle);
-        *handle.last_op_state.lock().unwrap() = op_state;
+        *lock_or_recover(&handle.last_op_state) = op_state;
         let info = repo_info(&handle);
         AppResult::Ok((handle, info))
     })
@@ -455,8 +456,8 @@ pub async fn repo_open(state: &AppState, args: RepoOpenArgs) -> AppResult<RepoIn
         return Ok(repo_info(&registered));
     }
     settings::recent_touch_background(state, &handle.workdir, &info.name);
-    // The watcher is started in the background task: the answer (so the first screen) does not wait for the creation of the
-    // system flow (: worktree watches placed after the first screen).
+    // The watcher is started in the background task: the answer (so the first screen) does not wait for the creation
+    // of the system flow (: worktree watches placed after the first screen).
     tokio::spawn(start_watcher(
         handle.clone(),
         crate::watch::WatchConfig::from_env(state.shared.cfg.e2e),
@@ -490,13 +491,13 @@ pub async fn repo_close(state: &AppState, args: RepoCloseArgs) -> AppResult<()> 
 fn release(h: &RepoHandle) {
     h.closed.store(true, std::sync::atomic::Ordering::SeqCst);
     h.watch_ready.send_replace(true);
-    drop(h.watcher.lock().unwrap().take());
-    *h.cache.lock().unwrap() = Default::default();
-    *h.graph.write().unwrap() = Default::default();
-    *h.status_coalesce.lock().unwrap() = Default::default();
-    *h.undo.lock().unwrap() = Default::default();
-    *h.rebase_ctx.lock().unwrap() = None;
-    *h.last_op_state.lock().unwrap() = None;
+    drop(lock_or_recover(&h.watcher).take());
+    *lock_or_recover(&h.cache) = Default::default();
+    *write_or_recover(&h.graph) = Default::default();
+    *lock_or_recover(&h.status_coalesce) = Default::default();
+    *lock_or_recover(&h.undo) = Default::default();
+    *lock_or_recover(&h.rebase_ctx) = None;
+    *lock_or_recover(&h.last_op_state) = None;
 }
 
 pub async fn repo_recent_list(state: &AppState) -> AppResult<Vec<RecentRepo>> {

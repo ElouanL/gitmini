@@ -50,7 +50,7 @@ use specta::Type;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::read::opstate::read_opstate;
-use crate::state::{AppState, RepoHandle};
+use crate::state::{AppState, RepoHandle, lock_or_recover};
 use crate::types::{Oid, RepoId, UndoBlockReason, UndoEntry, UndoKind, UndoStatus};
 use crate::write::reset::ResetMode;
 
@@ -196,7 +196,7 @@ pub fn begin(repo: &RepoHandle, op: UndoOp) {
     let git = repo.thread_repo();
     // 1. The new operation replaces the old one, even if it then fails.
     {
-        let mut slot = repo.undo.lock().unwrap();
+        let mut slot = lock_or_recover(&repo.undo);
         slot.entry = None;
         slot.pending = None;
     }
@@ -236,12 +236,12 @@ pub fn begin(repo: &RepoHandle, op: UndoOp) {
         started_at: SystemTime::now(),
         reflog_offset,
     };
-    repo.undo.lock().unwrap().pending = Some(pending);
+    lock_or_recover(&repo.undo).pending = Some(pending);
 }
 
 /// Forgets the pending operation and the last entry: an operation that cannot be undone has just replaced them.
 pub fn clear(repo: &RepoHandle) {
-    let mut slot = repo.undo.lock().unwrap();
+    let mut slot = lock_or_recover(&repo.undo);
     slot.entry = None;
     slot.pending = None;
 }
@@ -249,7 +249,7 @@ pub fn clear(repo: &RepoHandle) {
 /// End of an cancelable operation (see the module header). No effect if there is no `pending` , or as long as
 /// status operation (rebase, merge, cherry-pick, revert) is underway.
 pub fn finalize(repo: &RepoHandle) {
-    let Some(pending) = repo.undo.lock().unwrap().pending.clone() else {
+    let Some(pending) = lock_or_recover(&repo.undo).pending.clone() else {
         return;
     };
     if read_opstate(repo).is_some() {
@@ -257,7 +257,7 @@ pub fn finalize(repo: &RepoHandle) {
     }
     let git = repo.thread_repo();
     let entry = settle(repo, &git, &pending);
-    let mut slot = repo.undo.lock().unwrap();
+    let mut slot = lock_or_recover(&repo.undo);
     // Another operation was able to replace `pending` entre-temps: nothing was touched.
     if slot.pending.as_ref().map(|p| p.id) == Some(pending.id) {
         slot.pending = None;
@@ -270,7 +270,7 @@ pub fn finalize(repo: &RepoHandle) {
 /// A successful `remote_push` branch `branch` (short or full name) makes the current input non-cancellable.
 pub fn mark_pushed(repo: &RepoHandle, branch: &str) {
     let full = full_branch(branch);
-    let mut slot = repo.undo.lock().unwrap();
+    let mut slot = lock_or_recover(&repo.undo);
     if let Some(e) = slot.entry.as_mut()
         && moves_a_branch(e.kind)
         && e.ref_name.as_deref() == Some(full.as_str())
@@ -292,8 +292,17 @@ fn moves_a_branch(kind: UndoKind) -> bool {
 /// `Some(entry)` if the operation described by `p` did take place, `None` otherwise (failure, abandonment, writing)
 /// external interlayered, refrog deactivated).
 fn settle(repo: &RepoHandle, git: &gix::Repository, p: &PendingUndo) -> Option<UndoEntry> {
-    let time = now_secs();
-    let base = |label: String, effect: String| UndoEntry {
+    match &p.op {
+        UndoOp::BranchDelete { name, oid } => settle_branch_delete(git, p, name, oid),
+        UndoOp::TagDelete { name, .. } => settle_tag_delete(git, p, name),
+        UndoOp::StashDrop { oid, message } => settle_stash_drop(git, p, oid, message),
+        op => settle_ref_move(repo, git, p, op),
+    }
+}
+
+/// Entry of the operation `p`, with its texts and what is common to every kind (the rest is filled in by the caller).
+fn base_entry(p: &PendingUndo, label: String, effect: String) -> UndoEntry {
+    UndoEntry {
         id: uuid::Uuid::new_v4().to_string(),
         kind: p.op.kind(),
         label,
@@ -306,90 +315,109 @@ fn settle(repo: &RepoHandle, git: &gix::Repository, p: &PendingUndo) -> Option<U
         upstream_ref: None,
         upstream_at_op: None,
         pushed: false,
-        time,
-    };
-    match &p.op {
-        UndoOp::BranchDelete { name, oid } => {
-            // Immediate completion: the ref must have disappeared (if not `git branch -d` failed).
-            if git
-                .try_find_reference(full_branch(name).as_str())
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                return None;
-            }
-            let (label, effect) = texts(&p.op, None, Some(oid), None, None);
-            Some(base(label, effect))
-        }
-        UndoOp::TagDelete { name, .. } => {
-            // Immediate completion: the ref must have disappeared (if not `git tag -d` failed).
-            if git
-                .try_find_reference(format!("refs/tags/{name}").as_str())
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                return None;
-            }
-            let (label, effect) = texts(&p.op, None, p.before.as_ref(), None, None);
-            Some(base(label, effect))
-        }
-        UndoOp::StashDrop { oid, message } => {
-            let still = crate::write::stash::read_stash_log(git)
-                .ok()?
-                .iter()
-                .any(|e| e.oid == *oid);
-            if still {
-                return None;
-            }
-            let (label, effect) = texts(&p.op, None, None, None, None);
-            let mut e = base(label, effect);
-            e.stash_oid = Some(oid.clone());
-            e.stash_message = Some(message.clone());
-            Some(e)
-        }
-        op => {
-            let ref_name = p.ref_name.as_deref()?;
-            let current = ref_target(git, ref_name)?;
-            let current_hex = hex(current);
-            if p.before.as_deref() == Some(current_hex.as_str()) {
-                return None; // ref has not moved: abandonment, failure, or nothing to do
-            }
-            if !reflog_confirms(
-                repo,
-                ref_name,
-                p.reflog_offset,
-                p.before.as_deref(),
-                &current_hex,
-            ) {
-                return None;
-            }
-            let (upstream_ref, upstream_at_op, upstream_short) =
-                match gix::refs::FullName::try_from(ref_name)
-                    .ok()
-                    .and_then(|n| crate::read::refs::resolve_upstream(git, n.as_ref()))
-                {
-                    Some(up) => (Some(up.full.clone()), up.tip.map(hex), Some(up.short)),
-                    None => (None, None, None),
-                };
-            let after_summary = matches!(op, UndoOp::Amend)
-                .then(|| commit_summary(git, current))
-                .flatten();
-            let (label, effect) = texts(
-                op,
-                Some(short_ref(ref_name)),
-                p.before.as_ref(),
-                upstream_short.as_deref(),
-                after_summary.as_deref(),
-            );
-            let mut e = base(label, effect);
-            e.after = Some(current_hex);
-            e.upstream_ref = upstream_ref;
-            e.upstream_at_op = upstream_at_op;
-            Some(e)
-        }
+        time: now_secs(),
     }
+}
+
+/// `branch_delete`: immediate completion, the ref must have disappeared (if not `git branch -d` failed).
+fn settle_branch_delete(
+    git: &gix::Repository,
+    p: &PendingUndo,
+    name: &str,
+    oid: &Oid,
+) -> Option<UndoEntry> {
+    if git
+        .try_find_reference(full_branch(name).as_str())
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return None;
+    }
+    let (label, effect) = texts(&p.op, None, Some(oid), None, None);
+    Some(base_entry(p, label, effect))
+}
+
+/// `tag_delete`: immediate completion, the ref must have disappeared (if not `git tag -d` failed).
+fn settle_tag_delete(git: &gix::Repository, p: &PendingUndo, name: &str) -> Option<UndoEntry> {
+    if git
+        .try_find_reference(format!("refs/tags/{name}").as_str())
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return None;
+    }
+    let (label, effect) = texts(&p.op, None, p.before.as_ref(), None, None);
+    Some(base_entry(p, label, effect))
+}
+
+/// `stash_drop`: the stash must have left the stash reflog.
+fn settle_stash_drop(
+    git: &gix::Repository,
+    p: &PendingUndo,
+    oid: &Oid,
+    message: &str,
+) -> Option<UndoEntry> {
+    let still = crate::write::stash::read_stash_log(git)
+        .ok()?
+        .iter()
+        .any(|e| e.oid == *oid);
+    if still {
+        return None;
+    }
+    let (label, effect) = texts(&p.op, None, None, None, None);
+    let mut e = base_entry(p, label, effect);
+    e.stash_oid = Some(oid.clone());
+    e.stash_message = Some(message.to_string());
+    Some(e)
+}
+
+/// Every other kind moves a branch: the ref moved since `begin` **and** the branch reflog confirms it.
+fn settle_ref_move(
+    repo: &RepoHandle,
+    git: &gix::Repository,
+    p: &PendingUndo,
+    op: &UndoOp,
+) -> Option<UndoEntry> {
+    let ref_name = p.ref_name.as_deref()?;
+    let current = ref_target(git, ref_name)?;
+    let current_hex = hex(current);
+    if p.before.as_deref() == Some(current_hex.as_str()) {
+        return None; // ref has not moved: abandonment, failure, or nothing to do
+    }
+    if !reflog_confirms(
+        repo,
+        ref_name,
+        p.reflog_offset,
+        p.before.as_deref(),
+        &current_hex,
+    ) {
+        return None;
+    }
+    let (upstream_ref, upstream_at_op, upstream_short) =
+        match gix::refs::FullName::try_from(ref_name)
+            .ok()
+            .and_then(|n| crate::read::refs::resolve_upstream(git, n.as_ref()))
+        {
+            Some(up) => (Some(up.full.clone()), up.tip.map(hex), Some(up.short)),
+            None => (None, None, None),
+        };
+    let after_summary = matches!(op, UndoOp::Amend)
+        .then(|| commit_summary(git, current))
+        .flatten();
+    let (label, effect) = texts(
+        op,
+        Some(short_ref(ref_name)),
+        p.before.as_ref(),
+        upstream_short.as_deref(),
+        after_summary.as_deref(),
+    );
+    let mut e = base_entry(p, label, effect);
+    e.after = Some(current_hex);
+    e.upstream_ref = upstream_ref;
+    e.upstream_at_op = upstream_at_op;
+    Some(e)
 }
 
 fn commit_summary(git: &gix::Repository, id: ObjectId) -> Option<String> {
@@ -468,16 +496,7 @@ fn texts(
             let effect = format!("{label}; changes remain indexed.");
             (label, effect)
         }
-        UndoOp::Amend => {
-            let label = match after_summary {
-                Some(s) => format!("Cancel commit \"{s}\" Amend"),
-                None => "Cancel the amend".to_string(),
-            };
-            let effect = format!(
-                "Return to the commit before the amend ({before7}); changes added by the amend remain indexed."
-            );
-            (label, effect)
-        }
+        UndoOp::Amend => amend_texts(before7, after_summary),
         UndoOp::Merge { target } => {
             let label = format!("Cancel {target} merge in {branch}");
             let effect = format!(
@@ -490,61 +509,75 @@ fn texts(
             let effect = format!("{label}; {branch} returns to {before7}.");
             (label, effect)
         }
-        UndoOp::CherryPick { count } | UndoOp::Revert { count } => {
-            let verb = if matches!(op, UndoOp::CherryPick { .. }) {
-                "cherry-pick"
-            } else {
-                "revert"
-            };
-            let label = format!("Cancel {verb} {}", plural_commits(*count));
-            let effect = format!("{label}; {branch} returns to {before7}.");
-            (label, effect)
-        }
-        UndoOp::Pull => {
-            let label = "Cancel pull".to_string();
-            let effect = match upstream {
-                Some(up) => format!(
-                    "{label}; {branch} returns to {before7}. Remote commits remain available in {up}."
-                ),
-                None => format!("{label}; {branch} returns to {before7}."),
-            };
-            (label, effect)
-        }
+        UndoOp::CherryPick { count } => replay_texts("cherry-pick", *count, branch, before7),
+        UndoOp::Revert { count } => replay_texts("revert", *count, branch, before7),
+        UndoOp::Pull => pull_texts(branch, before7, upstream),
         UndoOp::BranchDelete { name, oid } => {
             let label = format!("Restore the {name} branch");
             let effect = format!("{label} on {} (without its upstream).", short7(oid));
             (label, effect)
         }
-        UndoOp::TagDelete {
-            name, oid, target, ..
-        } => {
-            let label = format!("Restore the {name} tag");
-            let annotated = if oid == target { "" } else { " (annotated)" };
-            // Only the local ref comes back: a tag deleted on a remote stays deleted there.
-            let effect = format!("{label}{annotated} on {} (local only).", short7(target));
-            (label, effect)
-        }
+        UndoOp::TagDelete { name, oid, target } => tag_delete_texts(name, oid, target),
         UndoOp::StashDrop { message, .. } => {
             let label = format!("Restore the stash \"{message}\"");
             let effect = format!("{label} to stash@{{0}}.");
             (label, effect)
         }
-        UndoOp::Reset { mode } => {
-            let label = format!("Cancel reset of {branch}");
-            let effect = match mode {
-                ResetMode::Soft => {
-                    format!("{label}; {branch} returns to {before7}. The index is kept.")
-                }
-                ResetMode::Mixed => format!(
-                    "{label}; {branch} returns to {before7} and the index is restored. Working files are kept."
-                ),
-                ResetMode::Keep | ResetMode::Hard => format!(
-                    "{label}; {branch} returns to {before7}. Your local changes are preserved."
-                ),
-            };
-            (label, effect)
-        }
+        UndoOp::Reset { mode } => reset_texts(*mode, branch, before7),
     }
+}
+
+fn amend_texts(before7: &str, after_summary: Option<&str>) -> (String, String) {
+    let label = match after_summary {
+        Some(s) => format!("Cancel commit \"{s}\" Amend"),
+        None => "Cancel the amend".to_string(),
+    };
+    let effect = format!(
+        "Return to the commit before the amend ({before7}); changes added by the amend remain indexed."
+    );
+    (label, effect)
+}
+
+/// `cherry_pick` / `revert_commit`: `verb` names the operation, `count` the commits it replayed.
+fn replay_texts(verb: &str, count: usize, branch: &str, before7: &str) -> (String, String) {
+    let label = format!("Cancel {verb} {}", plural_commits(count));
+    let effect = format!("{label}; {branch} returns to {before7}.");
+    (label, effect)
+}
+
+fn pull_texts(branch: &str, before7: &str, upstream: Option<&str>) -> (String, String) {
+    let label = "Cancel pull".to_string();
+    let effect = match upstream {
+        Some(up) => format!(
+            "{label}; {branch} returns to {before7}. Remote commits remain available in {up}."
+        ),
+        None => format!("{label}; {branch} returns to {before7}."),
+    };
+    (label, effect)
+}
+
+fn tag_delete_texts(name: &str, oid: &Oid, target: &Oid) -> (String, String) {
+    let label = format!("Restore the {name} tag");
+    let annotated = if oid == target { "" } else { " (annotated)" };
+    // Only the local ref comes back: a tag deleted on a remote stays deleted there.
+    let effect = format!("{label}{annotated} on {} (local only).", short7(target));
+    (label, effect)
+}
+
+fn reset_texts(mode: ResetMode, branch: &str, before7: &str) -> (String, String) {
+    let label = format!("Cancel reset of {branch}");
+    let effect = match mode {
+        ResetMode::Soft => {
+            format!("{label}; {branch} returns to {before7}. The index is kept.")
+        }
+        ResetMode::Mixed => format!(
+            "{label}; {branch} returns to {before7} and the index is restored. Working files are kept."
+        ),
+        ResetMode::Keep | ResetMode::Hard => {
+            format!("{label}; {branch} returns to {before7}. Your local changes are preserved.")
+        }
+    };
+    (label, effect)
 }
 
 /// Message from `UNDO_UNAVAILABLE` (11 "In error cases").
@@ -651,8 +684,8 @@ fn object_exists(git: &gix::Repository, oid: &str) -> bool {
     ObjectId::from_hex(oid.as_bytes()).is_ok_and(|id| git.has_object(id))
 }
 
-/// Publication out of gitmini: the upstream has changed since the operation **and** contains `after` (a fetch that brings the
-/// commits of others does not count; a pull fast-forward, where `after` = upstream at the end, either).
+/// Publication out of gitmini: the upstream has changed since the operation **and** contains `after` (a fetch that
+/// brings the commits of others does not count; a pull fast-forward, where `after` = upstream at the end, either).
 fn published_externally(
     repo: &RepoHandle,
     git: &gix::Repository,
@@ -712,7 +745,7 @@ pub fn peek(repo: &RepoHandle) -> UndoStatus {
 pub(crate) fn status_now(repo: &RepoHandle) -> UndoStatus {
     let git = repo.thread_repo();
     let head = head_view(&git).oid.map(hex);
-    let entry = repo.undo.lock().unwrap().entry.clone();
+    let entry = lock_or_recover(&repo.undo).entry.clone();
     let Some(entry) = entry else {
         return UndoStatus {
             entry: None,
@@ -803,6 +836,11 @@ mod tests {
             effect,
             "Cancel feature merge in main; main returns to aaaaaaa. Your local changes are preserved."
         );
+    }
+
+    #[test]
+    fn texts_of_history_rewriting_operations_follow_the_spec_wording() {
+        let before = A.to_string();
         let (_, effect) = texts(
             &UndoOp::Rebase { branch: None },
             Some("feature"),
@@ -844,6 +882,13 @@ mod tests {
             effect,
             "Cancel pull; main returns to aaaaaaa. Remote commits remain available in origin/main."
         );
+        let (_, effect) = texts(&UndoOp::Pull, Some("main"), Some(&before), None, None);
+        assert_eq!(effect, "Cancel pull; main returns to aaaaaaa.");
+    }
+
+    #[test]
+    fn texts_of_deletions_follow_the_spec_wording() {
+        let before = A.to_string();
         let (_, effect) = texts(
             &UndoOp::BranchDelete {
                 name: "feature".into(),

@@ -1,8 +1,9 @@
 //! `settings.json` and list of recent repositories. Property of the
 //!
 //! File format: a flat JSON object.
-//! - a key by setting (`"theme"`, `"pull.mode"`, `"editor.command"`, `"graph.dimUnreachable"`, `"fetch.auto"`, `"diff.contextLines"`, `"palette.recent"`, `"layout"`),
-//!   only those that the user has modified (the default values in §5.5 complete the reading);
+//! - a key by setting (`"theme"`, `"pull.mode"`, `"editor.command"`, `"graph.dimUnreachable"`, `"fetch.auto"`,
+//!   `"diff.contextLines"`, `"palette.recent"`, `"layout"`), only those that the user has modified (the default
+//!   values in §5.5 complete the reading);
 //! - `"recent"`: table `[{ "path", "name", "lastOpened" }]` (10 max, more recent first), managed by the backend
 //!   alone: this is not a setting (`settings_set` refuses it, `settings_get` does not return it).
 //!
@@ -17,7 +18,7 @@ use serde_json::{Map, Value, json};
 use specta::Type;
 
 use crate::error::{AppError, AppResult};
-use crate::state::AppState;
+use crate::state::{AppState, lock_or_recover};
 use crate::types::{RecentRepo, Settings};
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -109,8 +110,8 @@ fn expect_diff_context(key: &str, value: &Value) -> AppResult<Value> {
     }
 }
 
-/// Commands the palette remembers (`palette.recent`), most recent first. The frontend keeps fewer (`MAX_RECENT_COMMANDS`);
-/// this only bounds what a hand-edited or newer `settings.json` can make us hold.
+/// Commands the palette remembers (`palette.recent`), most recent first. The frontend keeps fewer
+/// (`MAX_RECENT_COMMANDS`); this only bounds what a hand-edited or newer `settings.json` can make us hold.
 pub const PALETTE_RECENT_MAX: usize = 20;
 /// Longest action id accepted in `palette.recent` (`git.pullFfOnly`...).
 pub const PALETTE_COMMAND_ID_MAX: usize = 100;
@@ -222,77 +223,88 @@ fn parse_proxy_url(s: &str) -> AppResult<url::Url> {
     Ok(url)
 }
 
+/// Visual themes accepted by the `theme` setting.
+const THEMES: [&str; 7] = [
+    "system",
+    "light",
+    "dark",
+    "octobre-rose",
+    "retro",
+    "ocean",
+    "foret",
+];
+
+/// `editor.command`: `null` or text. Blank text is `null`; anything else must be a valid template.
+fn expect_editor_command(value: &Value) -> AppResult<Value> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
+        Value::String(s) => {
+            parse_editor_template(s)?;
+            Ok(value.clone())
+        }
+        _ => Err(invalid_value(
+            "Invalid value for editor.command: expected text or null.",
+        )),
+    }
+}
+
+/// `network.proxy.url`: `null` or text. Blank text is `null`; anything else must be a valid proxy URL (trimmed).
+fn expect_proxy_url(value: &Value) -> AppResult<Value> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
+        Value::String(s) => {
+            parse_proxy_url(s.trim())?;
+            Ok(json!(s.trim()))
+        }
+        _ => Err(invalid_value(
+            "Invalid value for network.proxy.url: expected text or null.",
+        )),
+    }
+}
+
+/// `workspace.tabs`: `null`, or `{ paths: [non-empty text], activePath: null | text }`.
+fn expect_workspace_tabs(value: &Value) -> AppResult<Value> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    let Some(paths) = value.get("paths").and_then(Value::as_array) else {
+        return Err(invalid_value(
+            "workspace.tabs.paths: list of paths expected.",
+        ));
+    };
+    if !paths
+        .iter()
+        .all(|p| p.as_str().is_some_and(|p| !p.is_empty()))
+        || !matches!(
+            value.get("activePath"),
+            Some(Value::Null | Value::String(_))
+        )
+    {
+        return Err(invalid_value(
+            "workspace.tabs: invalid paths or active tab.",
+        ));
+    }
+    Ok(value.clone())
+}
+
 /// Validates and normalizes a key value. Unknown key (including `recent`) → `INVALID_ARGUMENT { field: "key" }`,
 /// valeur invalide → `INVALID_ARGUMENT { field: "value" }`. `editor.command` vide vaut `null`.
 pub fn validate(key: &str, value: &Value) -> AppResult<Value> {
     match key {
-        "updates.auto" => expect_bool(key, value),
+        "updates.auto" | "graph.dimUnreachable" => expect_bool(key, value),
         "updates.channel" => expect_enum(key, value, &["stable", "beta"]),
-        "theme" => expect_enum(
-            key,
-            value,
-            &[
-                "system",
-                "light",
-                "dark",
-                "octobre-rose",
-                "retro",
-                "ocean",
-                "foret",
-            ],
-        ),
+        "theme" => expect_enum(key, value, &THEMES),
         "pull.mode" => expect_enum(key, value, &["ff-only", "rebase"]),
-        "editor.command" => match value {
-            Value::Null => Ok(Value::Null),
-            Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
-            Value::String(s) => {
-                parse_editor_template(s)?;
-                Ok(value.clone())
-            }
-            _ => Err(invalid_value(
-                "Invalid value for editor.command: expected text or null.",
-            )),
-        },
-        "graph.dimUnreachable" => expect_bool(key, value),
+        "editor.command" => expect_editor_command(value),
         "fetch.auto" => expect_fetch_auto(key, value),
         "diff.contextLines" => expect_diff_context(key, value),
         "palette.recent" => expect_palette_recent(key, value),
         "network.proxy.mode" => expect_enum(key, value, &["system", "none", "manual"]),
-        "network.proxy.url" => match value {
-            Value::Null => Ok(Value::Null),
-            Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
-            Value::String(s) => {
-                parse_proxy_url(s.trim())?;
-                Ok(json!(s.trim()))
-            }
-            _ => Err(invalid_value(
-                "Invalid value for network.proxy.url: expected text or null.",
-            )),
-        },
+        "network.proxy.url" => expect_proxy_url(value),
         "layout" => expect_layout(value),
-        "workspace.tabs" => {
-            if value.is_null() {
-                return Ok(Value::Null);
-            }
-            let Some(paths) = value.get("paths").and_then(Value::as_array) else {
-                return Err(invalid_value(
-                    "workspace.tabs.paths: list of paths expected.",
-                ));
-            };
-            if !paths
-                .iter()
-                .all(|p| p.as_str().is_some_and(|p| !p.is_empty()))
-                || !matches!(
-                    value.get("activePath"),
-                    Some(Value::Null | Value::String(_))
-                )
-            {
-                return Err(invalid_value(
-                    "workspace.tabs: invalid paths or active tab.",
-                ));
-            }
-            Ok(value.clone())
-        }
+        "workspace.tabs" => expect_workspace_tabs(value),
         _ => Err(AppError::invalid_argument(
             "key",
             format!("Unknown setting: \"{key}\"."),
@@ -435,14 +447,14 @@ fn update_file(
 /// Actual settings (default values of §5.5 supplemented by file). A corrupt `settings.json` in
 /// Startup is reported by `AppInfo.settingsRecovered`, not here.
 pub async fn settings_get(state: &AppState) -> AppResult<Settings> {
-    Ok(state.settings.lock().unwrap().clone())
+    Ok(lock_or_recover(&state.settings).clone())
 }
 
 pub async fn settings_set(state: &AppState, args: SettingsSetArgs) -> AppResult<()> {
     let value = validate(&args.key, &args.value)?;
     let io_lock = state.settings_file_lock();
-    let _io = io_lock.lock().unwrap();
-    let mut current = state.settings.lock().unwrap();
+    let _io = lock_or_recover(&io_lock);
+    let mut current = lock_or_recover(&state.settings);
     update_file(&state.shared.cfg.config_dir, true, |map| {
         map.insert(args.key.clone(), value.clone());
     })?;
@@ -456,7 +468,7 @@ pub async fn settings_set(state: &AppState, args: SettingsSetArgs) -> AppResult<
 
 /// Current `editor.command` (uncut gabarit), `None` if not defined.
 pub fn editor_command(state: &AppState) -> Option<String> {
-    match state.settings.lock().unwrap().get("editor.command") {
+    match lock_or_recover(&state.settings).get("editor.command") {
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
         _ => None,
     }
@@ -488,13 +500,13 @@ pub fn proxy_from(settings: &Settings) -> ProxySetting {
 
 /// Current `pull.mode` (`"ff-only"` or `"rebase"`), default `"ff-only"`.
 pub fn pull_mode(state: &AppState) -> String {
-    match state.settings.lock().unwrap().get("pull.mode") {
+    match lock_or_recover(&state.settings).get("pull.mode") {
         Some(Value::String(s)) if s == "rebase" => "rebase".into(),
         _ => "ff-only".into(),
     }
 }
 
-// "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Res" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Recents" "Res" "Recents" "Recents" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res" "Res "Res" "Res" "Res" "Res" "Res "Res "Res" "Res" "Res "Res" "Res" "Res "Res" "s" "Res" "Res" "" "" "s" "" "s" "" "Res "s "s "s "s" "s
+// ── Recents
 
 /// Recent as written in the file (unreadable entries ignored, max 10).
 pub fn recent_list_from_file(config_dir: &Path) -> Vec<RecentRepo> {
@@ -521,20 +533,27 @@ fn same_path(a: &str, b: &str) -> bool {
     }
 }
 
+/// `list` as the JSON array stored under [`RECENT_KEY`]. Plain strings: serialization is not expected to fail; if it
+/// ever did, it is logged and the list is taken as empty.
+fn recent_json(list: &[RecentRepo]) -> Value {
+    serde_json::to_value(list).unwrap_or_else(|e| {
+        tracing::warn!("recent: list not serialized: {e}");
+        Value::Array(Vec::new())
+    })
+}
+
 fn write_recent(config_dir: &Path, f: impl FnOnce(&mut Vec<RecentRepo>)) -> AppResult<()> {
     let mut list = recent_list_from_file(config_dir);
-    let before = serde_json::to_value(&list).unwrap_or_default();
+    let before = recent_json(&list);
     f(&mut list);
     list.truncate(MAX_RECENT);
-    if serde_json::to_value(&list).unwrap_or_default() == before {
+    let after = recent_json(&list);
+    if after == before {
         return Ok(());
     }
     // no `fsync`: a recent lost during a power cut is without consequence
     update_file(config_dir, false, |map| {
-        map.insert(
-            RECENT_KEY.into(),
-            serde_json::to_value(&list).unwrap_or(Value::Array(Vec::new())),
-        );
+        map.insert(RECENT_KEY.into(), after);
     })
 }
 
@@ -553,7 +572,7 @@ fn touch_entry(list: &mut Vec<RecentRepo>, path: String, name: String) {
 /// Place `workdir` at the top of the recent (it replaces its possible previous entry). Synchronous.
 pub fn recent_touch(state: &AppState, workdir: &Path, name: &str) -> AppResult<()> {
     let io_lock = state.settings_file_lock();
-    let _io = io_lock.lock().unwrap();
+    let _io = lock_or_recover(&io_lock);
     let path = workdir.to_string_lossy().into_owned();
     write_recent(&state.shared.cfg.config_dir, |list| {
         touch_entry(list, path, name.to_string())
@@ -563,7 +582,7 @@ pub fn recent_touch(state: &AppState, workdir: &Path, name: &str) -> AppResult<(
 /// Remove `path` from the recent (opening refused: non-repository, repository bare, path disappeared). Synchronous.
 pub fn recent_forget(state: &AppState, path: &str) -> AppResult<()> {
     let io_lock = state.settings_file_lock();
-    let _io = io_lock.lock().unwrap();
+    let _io = lock_or_recover(&io_lock);
     write_recent(&state.shared.cfg.config_dir, |list| {
         list.retain(|r| !same_path(&r.path, path))
     })
@@ -576,7 +595,7 @@ pub fn recent_touch_background(state: &AppState, workdir: &Path, name: &str) {
     let dir = state.shared.cfg.config_dir.clone();
     let (path, name) = (workdir.to_string_lossy().into_owned(), name.to_string());
     state.track_recent_write(tokio::task::spawn_blocking(move || {
-        let _io = lock.lock().unwrap();
+        let _io = lock_or_recover(&lock);
         if let Err(e) = write_recent(&dir, |list| touch_entry(list, path, name)) {
             tracing::warn!("recent: {e}");
         }
@@ -589,7 +608,7 @@ pub fn recent_forget_background(state: &AppState, path: &str) {
     let dir = state.shared.cfg.config_dir.clone();
     let path = path.to_string();
     state.track_recent_write(tokio::task::spawn_blocking(move || {
-        let _io = lock.lock().unwrap();
+        let _io = lock_or_recover(&lock);
         if let Err(e) = write_recent(&dir, |list| list.retain(|r| !same_path(&r.path, &path))) {
             tracing::warn!("recent: {e}");
         }
@@ -599,7 +618,7 @@ pub fn recent_forget_background(state: &AppState, path: &str) {
 /// List of recent (release on disk: also reflects another instance of gitmini).
 pub fn recent_list(state: &AppState) -> Vec<RecentRepo> {
     let io_lock = state.settings_file_lock();
-    let _io = io_lock.lock().unwrap();
+    let _io = lock_or_recover(&io_lock);
     recent_list_from_file(&state.shared.cfg.config_dir)
 }
 
@@ -700,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_types() {
+    fn validate_theme_pull_mode_and_flags() {
         assert!(validate("theme", &json!("dark")).is_ok());
         for named in ["octobre-rose", "retro", "ocean", "foret"] {
             assert!(validate("theme", &json!(named)).is_ok(), "{named}");
@@ -711,6 +730,10 @@ mod tests {
         assert!(validate("pull.mode", &json!("merge")).is_err());
         assert!(validate("graph.dimUnreachable", &json!(false)).is_ok());
         assert!(validate("graph.dimUnreachable", &json!("yes")).is_err());
+    }
+
+    #[test]
+    fn validate_fetch_auto_and_diff_context() {
         for minutes in FETCH_AUTO_MINUTES {
             assert_eq!(
                 validate("fetch.auto", &json!(minutes)).unwrap(),
@@ -746,6 +769,10 @@ mod tests {
             assert!(validate("diff.contextLines", &bad).is_err(), "{bad}");
         }
         assert!(DIFF_CONTEXT_CHOICES.contains(&DIFF_CONTEXT_DEFAULT));
+    }
+
+    #[test]
+    fn validate_palette_recent() {
         assert_eq!(
             validate("palette.recent", &json!(["git.fetch", "theme.toggle"])).unwrap(),
             json!(["git.fetch", "theme.toggle"])
@@ -775,6 +802,10 @@ mod tests {
         ] {
             assert!(validate("palette.recent", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn validate_editor_layout_and_unknown_keys() {
         assert_eq!(
             validate("editor.command", &json!("  ")).unwrap(),
             Value::Null
@@ -803,7 +834,14 @@ mod tests {
 
     #[test]
     fn layout_widths_are_bounded() {
-        let layout = |left: f64, right: f64| json!({ "left": left, "right": right, "leftCollapsed": false, "rightCollapsed": true });
+        let layout = |left: f64, right: f64| {
+            json!({
+                "left": left,
+                "right": right,
+                "leftCollapsed": false,
+                "rightCollapsed": true,
+            })
+        };
         // bornes incluses (160..600, 240..900)
         for (l, r) in [
             (160.0, 240.0),
