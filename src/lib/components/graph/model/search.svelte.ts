@@ -5,8 +5,8 @@ import type { LogMatch, LogSearchResult } from '$lib/ipc/types';
 import { createDebouncer, type Debouncer } from '$lib/stores/schedule';
 
 export const SEARCH_DEBOUNCE_MS = 150;
-export const SEARCH_FIRST_LIMIT = 50;
-export const SEARCH_FULL_LIMIT = 1000;
+const SEARCH_FIRST_LIMIT = 50;
+const SEARCH_FULL_LIMIT = 1000;
 
 /** How many results there are, as the counter says it: `42`, or `1000+` when the list is truncated (more exist). */
 export function totalLabel(n: number, truncated: boolean): string {

@@ -1,10 +1,11 @@
 // Commits not reachable from HEAD (04 "Overview and Selection": text at 0.75 opacity, `graph.dimUnreachable` setting).
-// The log is topological (child before parent): only one passage from top to bottom is enough. We keep the "border": the oids
-// expected because a commit A person who can be reached has them as his parent. commit is reachable if it is HEAD or at the border.
+// The log is topological (child before parent), so a single pass from top to bottom is enough. We keep the
+// "frontier": the oids expected because a reachable commit has them as a parent. A commit is reachable if it is HEAD
+// or on the frontier.
 //
-// The passage can only be made from line 0: only the adjacent pages from the top are classified.
-// (after a distant jump) are "unknown" and are not faded. Flags are worn by the line object (WeakMap):
-// they disappear with the freed pages.
+// The pass can only start from row 0: only the pages adjacent to the top are classified. The others (after a distant
+// jump) are "unknown" and are not faded. Flags are carried by the row object (WeakMap): they disappear with the
+// freed pages.
 import type { GraphRow, LogPage } from '$lib/ipc/types';
 import { pageEnd } from './pages';
 
@@ -15,7 +16,7 @@ export class Reachability {
   #epoch = -1;
   #head: string | null = null;
 
-  /** Classifies adjacent pages from line 0 (takes where the last passage had stopped). Reset to zero if epoch or HEAD changes. */
+  /** Classifies the adjacent pages from row 0 (resumes where the last pass stopped); a new epoch or HEAD restarts. */
   feed(pages: readonly LogPage[], headOid: string | null, epoch: number): void {
     if (epoch !== this.#epoch || headOid !== this.#head) {
       this.#epoch = epoch;
@@ -44,7 +45,7 @@ export class Reachability {
 
   /** `false` only if the line is classified "out of line HEAD"; an unknown line is never blurred. */
   isReachable(row: GraphRow): boolean {
-    return this.#flags.get(row) !== false;
+    return this.#flags.get(row) ?? true;
   }
 
   /** Number of lines classified from the top (diagnosis, tests). */

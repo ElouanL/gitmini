@@ -1,6 +1,7 @@
 // Store `graph`: pages of the loaded log (6 max), epoch, oid selection.
-// Shared state (the selection controls the right panel); the logic of pagination / viewport / search / rendered lives in
-// src/lib/components/graph/** (graph agent), which publishes its pages here and records `registerRefresher` / `registerRevealer`.
+// Shared state (the selection controls the right panel); the logic of pagination / viewport / search / rendering
+// lives in src/lib/components/graph/** (graph agent), which publishes its pages here and records
+// `registerRefresher` / `registerRevealer`.
 import { commands } from '../ipc/commands';
 import type { LogFilter, LogPage } from '../ipc/types';
 import { reportError } from '../errors/report';
@@ -34,7 +35,7 @@ export interface DropRef {
   name: string;
 }
 
-/** Share contract `drag.rebase` / `drag.merge`: posed by the graph during the execution of the action (see src/README.md). */
+/** Shared contract `drag.rebase` / `drag.merge`: set by the graph while the action runs (see src/README.md). */
 export interface DropPayload {
   /** Branch slipped. */
   src: DropRef;
@@ -44,7 +45,13 @@ export interface DropPayload {
 
 export type AddPageResult = 'added' | 'replaced' | 'stale' | 'newer';
 
-export class GraphStore {
+/** The commit a selection is anchored on: where a reload of the visible page should look around. */
+function anchorOidOf(sel: Selection): Oid | undefined {
+  if (sel.kind === 'commits') return sel.anchor;
+  return sel.kind === 'stash' ? sel.oid : undefined;
+}
+
+class GraphStore {
   constructor(readonly owner: Session) {}
   pages = $state.raw<LogPage[]>([]);
   epoch = $state(0);
@@ -73,8 +80,9 @@ export class GraphStore {
   #onIndexComplete: (() => void) | null = null;
 
   /**
-   * Called to the first announcement of a non-zero `total` (graph index is complete). `refs_list` and `status_get` return ahead/behind
-   * to `null` until the index is ready and no event announces it: `stores/wiring.ts` plugs in their rereading.
+   * Called on the first announcement of a non-zero `total` (the graph index is complete). `refs_list` and
+   * `status_get` return ahead/behind as `null` until the index is ready and no event announces it:
+   * `stores/wiring.ts` plugs in their rereading.
    */
   onIndexComplete(fn: (() => void) | null): void {
     this.#onIndexComplete = fn;
@@ -92,12 +100,12 @@ export class GraphStore {
 
   // ── Pages
 
-  /** The filter as an argument of `log_page`: absent when there is none, so that the pages come back without a report. */
+  /** The filter as an argument of `log_page`: absent when there is none, so the pages come back without a report. */
   #filterArg(): { filter?: LogFilter } {
     return this.filter ? { filter: this.filter } : {};
   }
 
-  /** Replaces the loaded pages (6 max, `epoch` of the first) and the metadata (total, lanes) is removed from these pages. */
+  /** Replaces the loaded pages (6 max, `epoch` of the first) and reads the metadata (total, lanes) from them. */
   setPages(pages: LogPage[]): void {
     const kept = pages.length > MAX_PAGES ? pages.slice(-MAX_PAGES) : pages;
     this.pages = kept;
@@ -108,8 +116,9 @@ export class GraphStore {
   }
 
   /**
-   * Adds a page of the same epoch (the most recent one takes precedence over the covered rows) and releases the furthest `centerRow`.
-   * Older Epoch: ignored (`stale`). Newer: not added (`newer`), the caller must reload the visible page.
+   * Adds a page of the same epoch (the most recent one takes precedence over the covered rows) and releases the
+   * pages furthest from `centerRow`. Older epoch: ignored (`stale`). Newer: not added (`newer`), the caller must
+   * reload the visible page.
    */
   addPage(page: LogPage, centerRow: number): AddPageResult {
     if (this.pages.length === 0) {
@@ -156,7 +165,9 @@ export class GraphStore {
     const gen = this.owner.gen;
     this.loading = true;
     try {
-      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
+      const page = await commands.logPage({
+        repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg(),
+      });
       if (this.owner.isCurrent(gen)) this.setPages([page]);
     } catch (e) {
       if (!this.owner.isCurrent(gen)) return;
@@ -183,29 +194,37 @@ export class GraphStore {
     const repoId = this.owner.repoId;
     if (repoId === null) return;
     const gen = this.owner.gen;
-    const sel = this.selection;
-    const aroundOid = sel.kind === 'commits' ? sel.anchor : sel.kind === 'stash' ? sel.oid : undefined;
+    const aroundOid = anchorOidOf(this.selection);
     try {
-      const page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(aroundOid ? { aroundOid } : {}), ...this.#filterArg() });
+      const around = aroundOid ? { aroundOid } : {};
+      const page = await commands.logPage({
+        repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...around, ...this.#filterArg(),
+      });
       if (this.owner.isCurrent(gen)) this.setPages([page]);
     } catch (e) {
       if (!this.owner.isCurrent(gen)) return;
-      if (isAppError(e) && e.code === 'NOT_FOUND' && aroundOid) {
-        // The selection became inaccessible: first page, empty selection (04 "In error cases").
-        this.clearSelection();
-        await this.loadFirstPage();
-        return;
-      }
-      if (isAppError(e) && e.code === 'STALE') return this.refreshVisible();
-      reportError(e, { repoId: this.owner.repoId, command: 'log_page', quiet: true });
+      await this.#recoverRefresh(e, aroundOid);
     }
+  }
+
+  /** A failed `refreshVisible`: first page if the selection became inaccessible, a new try if stale, else reported. */
+  async #recoverRefresh(e: unknown, aroundOid: Oid | undefined): Promise<void> {
+    if (isAppError(e) && e.code === 'NOT_FOUND' && aroundOid) {
+      // The selection became inaccessible: first page, empty selection (04 "In error cases").
+      this.clearSelection();
+      await this.loadFirstPage();
+      return;
+    }
+    if (isAppError(e) && e.code === 'STALE') return this.refreshVisible();
+    reportError(e, { repoId: this.owner.repoId, command: 'log_page', quiet: true });
   }
 
   // - - - Selections . . . . . .
 
   get selectedOids(): Oid[] {
     const s = this.selection;
-    return s.kind === 'commits' ? s.oids : s.kind === 'stash' ? [s.oid] : [];
+    if (s.kind === 'commits') return s.oids;
+    return s.kind === 'stash' ? [s.oid] : [];
   }
 
   /** Unique Oid if exactly a commit is selected. */
@@ -218,7 +237,7 @@ export class GraphStore {
     return this.selectedOids.includes(oid);
   }
 
-  /** Replaces the selection (used by the graph view, which calculates click / range / keyboard with `model/selection.ts`). */
+  /** Replaces the selection (the graph view computes click / range / keyboard with `model/selection.ts`). */
   setSelection(sel: Selection): void {
     this.selection = sel;
   }
@@ -274,7 +293,9 @@ export class GraphStore {
       if (repoId === null) return;
       const gen = this.owner.gen;
       try {
-        const page = await commands.logPage({ repoId, cursor: null, aroundOid: oid, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
+        const page = await commands.logPage({
+          repoId, cursor: null, aroundOid: oid, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg(),
+        });
         if (!this.owner.isCurrent(gen)) return;
         this.setPages([page]);
       } catch (e) {

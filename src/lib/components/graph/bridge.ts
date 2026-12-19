@@ -1,6 +1,6 @@
 // "graph" part of the `window.__gitmini` test deck (, build e2e only): read only, no writing commands.
-// Rectangles are simple objects (x, y, width, height, top, right, bottom, left): serializable by WebDriver, contrary
-// a `DOMRect`. Extras helpers are used for measurements and specs of the domain (virtualization, pages, durations of `draw`).
+// Rectangles are simple objects (x, y, width, height, top, right, bottom, left): serializable by WebDriver, unlike a
+// `DOMRect`. Extra helpers serve the measurements and specs of the domain (virtualization, pages, `draw` durations).
 import { repo } from '$lib/stores/repo.svelte';
 import { graph } from '$lib/stores/graph.svelte';
 import { exposeToBridge } from '$lib/test-bridge-hooks';
@@ -48,7 +48,8 @@ function refRect(refName: string): Rect {
   const c = ctrl();
   const root = c.els?.stage;
   if (!root) throw new Error("graph not assembled");
-  const full = refName.startsWith('refs/') || refName === 'HEAD' ? [refName] : [`refs/heads/${refName}`, `refs/remotes/${refName}`, `refs/tags/${refName}`];
+  const isFull = refName.startsWith('refs/') || refName === 'HEAD';
+  const full = isFull ? [refName] : [`refs/heads/${refName}`, `refs/remotes/${refName}`, `refs/tags/${refName}`];
   for (const f of full) {
     const el = root.querySelector<HTMLElement>(`[data-testid="graph-ref-label"][data-ref="${f}"]:not([hidden])`);
     if (el && !el.closest('[hidden]')) {
@@ -79,7 +80,7 @@ export function exposeGraphBridge(): void {
     resetDrawTimes: () => ctrl().resetDrawTimes(),
     /** Number of `graph-row` nodes in the pool (constant during a scroll). */
     poolSize: () => ctrl().poolSize,
-    /** Requests `log_page` issued by the graph since the assembly, by origin (cursor, startRow, around, refract, probe, total). */
+    /** `log_page` requests issued by the graph since the assembly, by origin (cursor, startRow, around, ...). */
     pageRequests: () => ctrl().requests,
     /** Loaded rows (up to 6 pages). */
     pages: () => graph.pages.map((p) => ({ start: p.start, end: p.start + p.rows.length, epoch: p.epoch })),

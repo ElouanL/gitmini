@@ -15,7 +15,11 @@ export interface Anchor {
  * @param wip 1 if WIP line exists
  * @param commitAt oid of the first commit from the given real rank (downstream), or `null`
  */
-export function captureAnchor(vTop: number, wip: number, commitAt: (row: number) => { oid: string; row: number } | null): Anchor {
+export function captureAnchor(
+  vTop: number,
+  wip: number,
+  commitAt: (row: number) => { oid: string; row: number } | null,
+): Anchor {
   const vFirst = Math.max(0, Math.floor(vTop / ROW_H));
   const hit = commitAt(Math.max(0, vFirst - wip));
   if (!hit) return { oid: null, offset: 0, top: vTop <= 0 };

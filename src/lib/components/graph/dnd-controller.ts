@@ -1,185 +1,225 @@
-// Branch slider ref → ref by Pointer Events — JAMAIS the API HTML5 Drag and Drop (WebDriver does not drive it)
-// under WebKitGTK / WebView2, ) Document level earphones: a source is any element carrying
-// `data-ref="refs/heads|remotes/…"` and one of the ci-dessous identifiers (graph label, `sidebar-branch-item`,
-// `sidebar-remote-branch-item`); no sidebar cooperation is required. The state machine is in model/dnd.ts.
+// Branch drag and drop, ref to ref, by Pointer Events: never the HTML5 Drag and Drop API (WebDriver does not
+// drive it under WebKitGTK / WebView2). The listeners sit at document level: a source is any element carrying
+// `data-ref="refs/heads/..."` or `data-ref="refs/remotes/..."` and one of the identifiers listed in
+// SOURCE_SELECTOR (graph label, `sidebar-branch-item`, `sidebar-remote-branch-item`), so the sidebar does not
+// have to cooperate. The state machine lives in model/dnd.ts.
 //
-// - the slide starts after 4 px of moving button pressed; a ghost follows the cursor;
-// - the pointer is captured on a stable element (the graph's viewport, whose lines are recycled);
-// - automatic scrolling of the graph to less than 40 px of a edge; Escape cancels; an off-target repository has no effect;
-// - does not start if a handwriting is in flight or if a state-of-the-art operation is in progress.
+// The drag starts after the pointer moved 4 px with the button pressed, and a ghost follows the cursor. The
+// pointer is captured on a stable element (the graph viewport, whose rows are recycled). The graph scrolls
+// automatically within 40 px of an edge, Escape cancels, and dropping outside any target has no effect. The drag
+// does not start while a write is in flight or while a state-changing operation is in progress.
 import { op } from '$lib/stores/op.svelte';
 import { refs } from '$lib/stores/refs.svelte';
 import { repo } from '$lib/stores/repo.svelte';
 import { ui } from '$lib/stores/ui.svelte';
 import { dnd } from './dnd.svelte';
 import {
-  IDLE, autoScrollSpeed, canStartDrag, cancel, isDragging, move, parseDragRef, press, release, type DragRef, type DragState,
+  IDLE, autoScrollSpeed, canStartDrag, cancel, isDragging, move, parseDragRef, press, release,
+  type DragRef, type DragState, type PointerPoint,
 } from './model/dnd';
 
-const SOURCE_SELECTOR = '[data-testid="graph-ref-label"], [data-testid="sidebar-branch-item"], [data-testid="sidebar-remote-branch-item"]';
+const SOURCE_SELECTOR =
+  '[data-testid="graph-ref-label"], [data-testid="sidebar-branch-item"], [data-testid="sidebar-remote-branch-item"]';
 const VIEWPORT_SELECTOR = '[data-testid="graph-viewport"]';
+/** Distance (px) between the cursor and the top left corner of the ghost. */
+const GHOST_OFFSET = 12;
 
 function refOf(el: Element | null): DragRef | null {
   const src = el?.closest?.(SOURCE_SELECTOR) ?? null;
   return parseDragRef(src?.getAttribute('data-ref'));
 }
 
-export function installBranchDnd(doc: Document = document): () => void {
-  let state: DragState = IDLE;
-  let ghost: HTMLElement | null = null;
-  let targetEl: Element | null = null;
-  let captureEl: Element | null = null;
-  let pointer = { x: 0, y: 0 };
-  let speed = 0;
-  let raf = 0;
+function pointOf(e: PointerEvent): PointerPoint {
+  return { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+}
 
-  const targetAt = (x: number, y: number): { ref: DragRef; el: Element } | null => {
-    const el = doc.elementFromPoint(x, y);
-    const src = el?.closest?.(SOURCE_SELECTOR) ?? null;
+/** Runs a pointer-capture call; `false` when the browser refuses it (synthetic pointer, capture already gone). */
+function attempt(call: () => void): boolean {
+  try {
+    call();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+class BranchDnd {
+  readonly #doc: Document;
+  readonly #rootClasses: DOMTokenList;
+  #state: DragState = IDLE;
+  #ghost: HTMLElement | null = null;
+  #targetEl: Element | null = null;
+  #captureEl: Element | null = null;
+  #pointer = { x: 0, y: 0 };
+  #raf = 0;
+
+  constructor(doc: Document) {
+    this.#doc = doc;
+    this.#rootClasses = doc.documentElement.classList;
+  }
+
+  /** Starts listening for a press; returns the function that stops everything. */
+  install(): () => void {
+    this.#doc.addEventListener('pointerdown', this.#onDown, true);
+    return () => {
+      this.#doc.removeEventListener('pointerdown', this.#onDown, true);
+      this.#cleanup();
+      this.#state = IDLE;
+    };
+  }
+
+  #targetAt(x: number, y: number): { ref: DragRef; el: Element } | null {
+    const src = this.#doc.elementFromPoint(x, y)?.closest?.(SOURCE_SELECTOR) ?? null;
     const ref = parseDragRef(src?.getAttribute('data-ref'));
     return src && ref ? { ref, el: src } : null;
-  };
+  }
 
-  const setTarget = (el: Element | null): void => {
-    if (el === targetEl) return;
-    targetEl?.removeAttribute('data-drop-target');
-    targetEl = el;
+  #setTarget(el: Element | null): void {
+    if (el === this.#targetEl) return;
+    this.#targetEl?.removeAttribute('data-drop-target');
+    this.#targetEl = el;
     el?.setAttribute('data-drop-target', 'true');
-  };
+  }
 
-  const refresh = (x: number, y: number, pointerId: number): void => {
-    const hit = state.phase === 'pressed' || state.phase === 'dragging' ? targetAt(x, y) : null;
-    const was = state.phase;
-    state = move(state, pointerId, x, y, hit?.ref ?? null);
-    if (state.phase === 'dragging') {
-      if (was !== 'dragging') startDrag();
-      setTarget(state.target ? (hit?.el ?? null) : null);
-      moveGhost();
-    }
-  };
+  #refresh(at: PointerPoint): void {
+    const before = this.#state;
+    const hit = before.phase === 'pressed' || before.phase === 'dragging' ? this.#targetAt(at.x, at.y) : null;
+    const next = move(before, at, hit?.ref ?? null);
+    this.#state = next;
+    if (next.phase !== 'dragging') return;
+    if (before.phase !== 'dragging') this.#startDrag(next.pointerId, next.src.name);
+    this.#setTarget(next.target ? (hit?.el ?? null) : null);
+    this.#moveGhost();
+  }
 
-  const startDrag = (): void => {
-    if (state.phase !== 'dragging') return;
-    // The pointer is captured only here, once he has started it: captured from the support, he would divert the `click` from a simple
-    // click on a label (the target of the `click` would become the capturing element).Stable element: the lines of the graph are recycled.
-    captureEl = viewportEl() ?? doc.body;
-    try {
-      captureEl.setPointerCapture?.(state.pointerId);
-    } catch {
-      /* synthetic pointer without possible capture: the headphones of the document are sufficient */
-    }
-    ghost = doc.createElement('div');
+  /**
+   * The pointer is captured only here, once the drag has started: captured from the press, it would divert the
+   * `click` of a plain click on a label (the `click` target would become the capturing element). The element
+   * is stable because the rows of the graph are recycled.
+   */
+  #startDrag(pointerId: number, name: string): void {
+    const captureEl = this.#viewportEl() ?? this.#doc.body;
+    // A synthetic pointer cannot be captured: the document listeners are enough, so no capture is held.
+    this.#captureEl = attempt(() => captureEl.setPointerCapture?.(pointerId)) ? captureEl : null;
+    const ghost = this.#doc.createElement('div');
     ghost.className = 'gr-ghost';
     ghost.setAttribute('data-testid', 'graph-drag-ghost');
     ghost.setAttribute('aria-hidden', 'true');
-    ghost.textContent = state.src.name;
-    doc.body.appendChild(ghost);
-    doc.documentElement.classList.add('gr-dragging');
-    tickAutoScroll();
-  };
+    ghost.textContent = name;
+    this.#doc.body.appendChild(ghost);
+    this.#ghost = ghost;
+    this.#rootClasses.add('gr-dragging');
+    this.#tickAutoScroll();
+  }
 
-  const moveGhost = (): void => {
-    if (ghost) ghost.style.transform = `translate(${pointer.x + 12}px, ${pointer.y + 12}px)`;
-  };
+  #moveGhost(): void {
+    const { x, y } = this.#pointer;
+    if (this.#ghost) this.#ghost.style.transform = `translate(${x + GHOST_OFFSET}px, ${y + GHOST_OFFSET}px)`;
+  }
 
-  const viewportEl = (): HTMLElement | null => doc.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+  #viewportEl(): HTMLElement | null {
+    return this.#doc.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+  }
 
-  const tickAutoScroll = (): void => {
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      if (!isDragging(state)) return;
-      const vp = viewportEl();
-      if (vp) {
-        const r = vp.getBoundingClientRect();
-        speed = pointer.x >= r.left && pointer.x <= r.right ? autoScrollSpeed(pointer.y, r.top, r.bottom) : 0;
-        if (speed !== 0) {
-          vp.scrollTop += speed;
-          // The content scrolls under the pointer: the target is changing without moving.
-          if (state.phase === 'dragging') refresh(pointer.x, pointer.y, state.pointerId);
-        }
-      }
-      tickAutoScroll();
+  #tickAutoScroll(): void {
+    if (this.#raf) return;
+    this.#raf = requestAnimationFrame(() => {
+      this.#raf = 0;
+      if (!isDragging(this.#state)) return;
+      this.#autoScrollOnce();
+      this.#tickAutoScroll();
     });
-  };
+  }
 
-  const cleanup = (): void => {
-    ghost?.remove();
-    ghost = null;
-    setTarget(null);
-    doc.documentElement.classList.remove('gr-dragging');
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    doc.removeEventListener('pointermove', onMove, true);
-    doc.removeEventListener('pointerup', onUp, true);
-    doc.removeEventListener('pointercancel', onCancel, true);
-    doc.removeEventListener('keydown', onKey, true);
-    captureEl = null;
-  };
+  /** Scrolls the viewport by one frame when the pointer sits near its top or bottom edge. */
+  #autoScrollOnce(): void {
+    const vp = this.#viewportEl();
+    if (!vp) return;
+    const { x, y } = this.#pointer;
+    const r = vp.getBoundingClientRect();
+    const speed = x >= r.left && x <= r.right ? autoScrollSpeed(y, r.top, r.bottom) : 0;
+    if (speed === 0) return;
+    vp.scrollTop += speed;
+    // The content scrolls under the pointer: the target changes without the pointer moving.
+    if (this.#state.phase === 'dragging') this.#refresh({ pointerId: this.#state.pointerId, x, y });
+  }
 
-  /** A `click` follows the release of a slide: it is absorbed (it must not select or open a menu). */
-  const swallowClick = (): void => {
-    const h = (ev: Event): void => {
+  #cleanup(): void {
+    this.#ghost?.remove();
+    this.#ghost = null;
+    this.#setTarget(null);
+    this.#rootClasses.remove('gr-dragging');
+    if (this.#raf) cancelAnimationFrame(this.#raf);
+    this.#raf = 0;
+    this.#doc.removeEventListener('pointermove', this.#onMove, true);
+    this.#doc.removeEventListener('pointerup', this.#onUp, true);
+    this.#doc.removeEventListener('pointercancel', this.#onCancel, true);
+    this.#doc.removeEventListener('keydown', this.#onKey, true);
+    this.#captureEl = null;
+  }
+
+  /** A `click` follows the release of a drag: it is absorbed (it must not select or open a menu). */
+  #swallowClick(): void {
+    const doc = this.#doc;
+    const absorb = (ev: Event): void => {
       ev.stopPropagation();
       ev.preventDefault();
     };
-    doc.addEventListener('click', h, { capture: true, once: true });
-    setTimeout(() => doc.removeEventListener('click', h, true), 0);
+    doc.addEventListener('click', absorb, { capture: true, once: true });
+    setTimeout(() => doc.removeEventListener('click', absorb, true), 0);
+  }
+
+  #openDropMenu(dropped: Extract<DragState, { phase: 'dropped' }>): void {
+    if (!ui.centerIsGraph) ui.closeCenter();
+    const head = refs.head ?? repo.head ?? { branch: null, detached: false };
+    dnd.open(dropped.src, dropped.dst, dropped.x, dropped.y, { branch: head.branch, detached: head.detached });
+  }
+
+  #onMove = (e: PointerEvent): void => {
+    this.#pointer = { x: e.clientX, y: e.clientY };
+    this.#refresh(pointOf(e));
   };
 
-  function onMove(e: PointerEvent): void {
-    pointer = { x: e.clientX, y: e.clientY };
-    refresh(e.clientX, e.clientY, e.pointerId);
-  }
+  #onUp = (e: PointerEvent): void => {
+    const wasDragging = this.#state.phase === 'dragging';
+    const hit = wasDragging ? this.#targetAt(e.clientX, e.clientY) : null;
+    const next = release(this.#state, pointOf(e), hit?.ref ?? null);
+    const captureEl = this.#captureEl;
+    // Releasing can fail when the capture is already gone: nothing is left to undo in that case.
+    attempt(() => captureEl?.releasePointerCapture?.(e.pointerId));
+    this.#cleanup();
+    this.#state = IDLE;
+    if (wasDragging) this.#swallowClick();
+    if (next.phase === 'dropped') this.#openDropMenu(next);
+  };
 
-  function onUp(e: PointerEvent): void {
-    const wasDragging = state.phase === 'dragging';
-    const hit = wasDragging ? targetAt(e.clientX, e.clientY) : null;
-    const next = release(state, e.pointerId, e.clientX, e.clientY, hit?.ref ?? null);
-    try {
-      captureEl?.releasePointerCapture?.(e.pointerId);
-    } catch {
-      /* already released */
-    }
-    cleanup();
-    state = IDLE;
-    if (wasDragging) swallowClick();
-    if (next.phase === 'dropped') {
-      if (!ui.centerIsGraph) ui.closeCenter();
-      const head = refs.head ?? repo.head ?? { branch: null, detached: false };
-      dnd.open(next.src, next.dst, next.x, next.y, { branch: head.branch, detached: head.detached });
-    }
-  }
+  #onCancel = (): void => {
+    this.#cleanup();
+    this.#state = cancel(this.#state);
+  };
 
-  function onCancel(): void {
-    cleanup();
-    state = cancel(state);
-  }
-
-  function onKey(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || (state.phase !== 'pressed' && state.phase !== 'dragging')) return;
+  #onKey = (e: KeyboardEvent): void => {
+    const phase = this.#state.phase;
+    if (e.key !== 'Escape' || (phase !== 'pressed' && phase !== 'dragging')) return;
     e.preventDefault();
     e.stopPropagation();
-    onCancel();
-  }
+    this.#onCancel();
+  };
 
-  const onDown = (e: PointerEvent): void => {
-    if (e.button !== 0 || e.isPrimary === false || dnd.menu) return;
+  #onDown = (e: PointerEvent): void => {
+    if (e.button !== 0 || !e.isPrimary || dnd.menu) return;
     const src = refOf(e.target as Element | null);
     if (!src) return;
     if (!canStartDrag({ busy: op.busy, opInProgress: op.state !== null })) return;
-    pointer = { x: e.clientX, y: e.clientY };
-    state = press(IDLE, src, e.pointerId, e.clientX, e.clientY, true);
-    doc.addEventListener('pointermove', onMove, true);
-    doc.addEventListener('pointerup', onUp, true);
-    doc.addEventListener('pointercancel', onCancel, true);
-    doc.addEventListener('keydown', onKey, true);
+    this.#pointer = { x: e.clientX, y: e.clientY };
+    this.#state = press(IDLE, src, pointOf(e), true);
+    this.#doc.addEventListener('pointermove', this.#onMove, true);
+    this.#doc.addEventListener('pointerup', this.#onUp, true);
+    this.#doc.addEventListener('pointercancel', this.#onCancel, true);
+    this.#doc.addEventListener('keydown', this.#onKey, true);
   };
+}
 
-  doc.addEventListener('pointerdown', onDown, true);
-  return () => {
-    doc.removeEventListener('pointerdown', onDown, true);
-    cleanup();
-    state = IDLE;
-  };
+export function installBranchDnd(doc: Document = document): () => void {
+  return new BranchDnd(doc).install();
 }

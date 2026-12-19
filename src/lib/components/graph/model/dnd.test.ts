@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DRAG_THRESHOLD, EDGE_ZONE, IDLE, MAX_AUTOSCROLL, autoScrollSpeed, cancel, canStartDrag, dropOptions, exceedsThreshold, isDragging, isValidTarget, move,
-  parseDragRef, press, release, type DragRef,
+  DRAG_THRESHOLD, EDGE_ZONE, IDLE, MAX_AUTOSCROLL, autoScrollSpeed, cancel, canStartDrag, dropOptions, exceedsThreshold, isDragging,
+  isValidTarget, move, parseDragRef, press, release, type DragRef, type PointerPoint,
 } from './dnd';
 
 const local = (n: string): DragRef => ({ fullRef: `refs/heads/${n}`, kind: "local", name: n });
 const remote = (n: string): DragRef => ({ fullRef: `refs/remotes/${n}`, kind: 'remote', name: n });
+const pt = (pointerId: number, x: number, y: number): PointerPoint => ({ pointerId, x, y });
 
 describe("slider references", () => {
   it("local and remote branches only, short names", () => {
@@ -39,35 +40,35 @@ describe("start", () => {
 
 describe("state machine", () => {
   it("press → drag after 4 px → repository on a valid target", () => {
-    let s = press(IDLE, local('feature'), 1, 100, 100, true);
+    let s = press(IDLE, local('feature'), pt(1, 100, 100), true);
     expect(s.phase).toBe('pressed');
-    s = move(s, 1, 102, 101, null);
+    s = move(s, pt(1, 102, 101), null);
     expect(s.phase).toBe('pressed'); // below threshold
-    s = move(s, 1, 130, 100, local('main'));
+    s = move(s, pt(1, 130, 100), local('main'));
     expect(s).toMatchObject({ phase: 'dragging', target: local('main') });
-    s = move(s, 1, 140, 100, local('feature')); // the source is not a target
+    s = move(s, pt(1, 140, 100), local('feature')); // the source is not a target
     expect(s).toMatchObject({ phase: 'dragging', target: null });
-    s = move(s, 1, 150, 100, local('main'));
-    const dropped = release(s, 1, 150, 100, local('main'));
+    s = move(s, pt(1, 150, 100), local('main'));
+    const dropped = release(s, pt(1, 150, 100), local('main'));
     expect(dropped).toEqual({ phase: 'dropped', src: local('feature'), dst: local('main'), x: 150, y: 100 });
   });
   it("release off target cancels without effect; a single click is not a drag", () => {
-    let s = press(IDLE, local('a'), 1, 0, 0, true);
-    expect(release(s, 1, 1, 1, null)).toEqual(IDLE);
-    s = move(s, 1, 50, 0, null);
-    expect(release(s, 1, 50, 0, null)).toEqual(IDLE);
+    let s = press(IDLE, local('a'), pt(1, 0, 0), true);
+    expect(release(s, pt(1, 1, 1), null)).toEqual(IDLE);
+    s = move(s, pt(1, 50, 0), null);
+    expect(release(s, pt(1, 50, 0), null)).toEqual(IDLE);
   });
   it("Escape / loss of pointer cancel", () => {
-    let s = press(IDLE, local('a'), 1, 0, 0, true);
-    s = move(s, 1, 50, 0, remote('origin/b'));
+    let s = press(IDLE, local('a'), pt(1, 0, 0), true);
+    s = move(s, pt(1, 50, 0), remote('origin/b'));
     expect(isDragging(s)).toBe(true);
     expect(cancel(s)).toEqual(IDLE);
     expect(cancel(IDLE)).toEqual(IDLE);
   });
   it("ignores another pointer, and unauthorized support", () => {
-    const s = press(IDLE, local('a'), 1, 0, 0, true);
-    expect(move(s, 2, 50, 0, null)).toBe(s);
-    expect(press(IDLE, local('a'), 1, 0, 0, false)).toBe(IDLE);
+    const s = press(IDLE, local('a'), pt(1, 0, 0), true);
+    expect(move(s, pt(2, 50, 0), null)).toBe(s);
+    expect(press(IDLE, local('a'), pt(1, 0, 0), false)).toBe(IDLE);
   });
 });
 

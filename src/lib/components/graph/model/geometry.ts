@@ -8,27 +8,27 @@ export const ROW_H = 28;
 /** Margin lines on either side of the visible area . */
 export const OVERSCAN = 10;
 /** Lines in addition to the lines visible in the DOM pool (: `ceil(height / 28) + 20`). */
-export const POOL_EXTRA = 20;
+const POOL_EXTRA = 20;
 /** Requested page size (500 default backend side). */
 export const PAGE_LIMIT = 500;
 /** Preload when the visible window is less than 200 lines from the loaded data. */
 export const PREFETCH_ROWS = 200;
 export const MAX_PAGES = 6;
 
-export const LANE_W = 16;
-export const LANE_PAD = 16;
+const LANE_W = 16;
+const LANE_PAD = 16;
 export const MAX_LANE_COLS = 12;
-export const MIN_GRAPH_W = 48;
+const MIN_GRAPH_W = 48;
 
 /** Beyond that, the navigators saturate the height of a container (LayoutUnit */
 export const MAX_SCROLL_PX = 30_000_000;
 
-export const COL_REFS = 180;
-export const COL_AUTHOR = 140;
-export const COL_DATE = 120;
-export const COL_SHA = 70;
-export const COL_MESSAGE_MIN = 200;
-export const COL_REFS_MIN = 110;
+const COL_REFS = 180;
+const COL_AUTHOR = 140;
+const COL_DATE = 120;
+const COL_SHA = 70;
+const COL_MESSAGE_MIN = 200;
+const COL_REFS_MIN = 110;
 
 /** Column width Graph: `min(maxLanes, 12) × 16 + 16`, minimum 48 px. */
 export function graphWidth(maxLanes: number): number {
@@ -68,7 +68,8 @@ export function columnLayout(viewW: number, maxLanes: number): ColumnLayout {
   if (viewW < need()) date = 0;
   if (viewW < need()) author = 0;
   const refs = Math.max(COL_REFS_MIN, Math.min(COL_REFS, viewW - graph - COL_MESSAGE_MIN));
-  return { refs, graph, graphX: refs, author, date, sha, message: Math.max(0, viewW - refs - graph - author - date - sha) };
+  const message = Math.max(0, viewW - refs - graph - author - date - sha);
+  return { refs, graph, graphX: refs, author, date, sha, message };
 }
 
 // - - - Scrolling
@@ -81,7 +82,8 @@ export interface ScrollMapping {
 
 export function scrollMapping(vrowCount: number): ScrollMapping {
   const virtual = Math.max(0, vrowCount) * ROW_H;
-  return virtual <= MAX_SCROLL_PX ? { scale: 1, height: virtual } : { scale: virtual / MAX_SCROLL_PX, height: MAX_SCROLL_PX };
+  if (virtual <= MAX_SCROLL_PX) return { scale: 1, height: virtual };
+  return { scale: virtual / MAX_SCROLL_PX, height: MAX_SCROLL_PX };
 }
 
 /** Pool size DOM for a height viewport `viewH` (0 until measured). */
@@ -99,8 +101,8 @@ export interface RowWindow {
 }
 
 /**
- * Window for a virtual scrolling position `vTop` (px): `first = floor(vTop/28) − 10`, then `pool` lines
- * consecutive (`last = first + pool − 1`). A `r` line occupies the `r mod pool` location of the pool: the window is a bijection.
+ * Window for a virtual scrolling position `vTop` (px): `first = floor(vTop/28) − 10`, then `pool` consecutive
+ * rows (`last = first + pool − 1`). Row `r` occupies slot `r mod pool` of the pool: the window is a bijection.
  */
 export function rowWindow(vTop: number, viewH: number, pool: number, vrowCount: number): RowWindow {
   const firstVisible = Math.max(0, Math.floor(vTop / ROW_H));
@@ -119,21 +121,30 @@ export function vrowAtY(y: number, vTop: number): number {
   return Math.floor((y + vTop) / ROW_H);
 }
 
+/** What a scroll target depends on: the virtual scroll offset, the viewport height and the virtual row count. */
+export interface ScrollView {
+  vTop: number;
+  viewH: number;
+  vrowCount: number;
+}
+
 /**
- * New `vTop` to make the line `vrow` visible. `nearest`: minimal scrolling (touches ↑/▼); `center`: centered
+ * New `vTop` to make the line `vrow` visible. `nearest`: minimal scrolling (arrow keys); `center`: centered
  * (search result, click on sidebar). Result limited to `[0, max]`.
  */
-export function scrollToVrow(vrow: number, vTop: number, viewH: number, vrowCount: number, align: 'nearest' | 'center'): number {
+export function scrollToVrow(vrow: number, view: ScrollView, align: 'nearest' | 'center'): number {
+  const { vTop, viewH, vrowCount } = view;
   const maxTop = Math.max(0, vrowCount * ROW_H - viewH);
+  const clamp = (v: number): number => Math.min(maxTop, Math.max(0, v));
   const top = vrow * ROW_H;
   const bottom = top + ROW_H;
-  let next = vTop;
   if (align === 'center') {
     if (top >= vTop && bottom <= vTop + viewH) return vTop; // already fully visible
-    next = top - (viewH - ROW_H) / 2;
-  } else if (top < vTop) next = top;
-  else if (bottom > vTop + viewH) next = bottom - viewH;
-  return Math.min(maxTop, Math.max(0, next));
+    return clamp(top - (viewH - ROW_H) / 2);
+  }
+  if (top < vTop) return clamp(top);
+  if (bottom > vTop + viewH) return clamp(bottom - viewH);
+  return clamp(vTop);
 }
 
 /** Number of entire lines visible (no `PageUp` / `PageDown`). */
