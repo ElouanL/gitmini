@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LogMatch, LogSearchResult } from '$lib/ipc/types';
-import { SEARCH_DEBOUNCE_MS, SearchEngine, countLabel, cycleIndex } from './search.svelte';
+import { SEARCH_DEBOUNCE_MS, SearchEngine, cycleIndex, totalLabel } from './search.svelte';
 
 const m = (n: number): LogMatch => ({ oid: n.toString(16).padStart(40, '0'), row: n });
 const result = (n: number, truncated = false): LogSearchResult => ({ matches: Array.from({ length: n }, (_, i) => m(i * 3)), truncated });
@@ -17,10 +17,10 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("metering and navigation", () => {
-  it('« 3 / 42 », « 1 / 1000+ », « 0 / 0 »', () => {
-    expect(countLabel(2, 42, false)).toBe('3 / 42');
-    expect(countLabel(0, 1000, true)).toBe('1 / 1000+');
-    expect(countLabel(-1, 0, false)).toBe('0 / 0');
+  it('the total is « 42 », or « 1000+ » when the list is truncated', () => {
+    expect(totalLabel(42, false)).toBe('42');
+    expect(totalLabel(1000, true)).toBe('1000+');
+    expect(totalLabel(0, false)).toBe('0');
   });
   it("Next / previous closure", () => {
     expect(cycleIndex(2, 3, 1)).toBe(0);
@@ -43,7 +43,7 @@ describe('recherche', () => {
     expect(search).toHaveBeenCalledWith('commit 7', 50);
     await vi.advanceTimersByTimeAsync(0);
     expect(go).toHaveBeenCalledWith(m(0));
-    expect(engine.label).toBe('1 / 1');
+    expect([engine.index, engine.matches.length, engine.truncated]).toEqual([0, 1, false]);
     expect(engine.empty).toBe(false);
   });
 
@@ -53,7 +53,7 @@ describe('recherche', () => {
     engine.input('sha:abcd');
     await vi.advanceTimersByTimeAsync(400);
     expect(search).toHaveBeenCalledTimes(1);
-    expect(engine.label).toBe('1 / 3');
+    expect([engine.index, engine.matches.length, engine.truncated]).toEqual([0, 3, false]);
   });
 
   it("Truncated result: second call limit 1000 which replaces the first and keeps the position (current oid)", async () => {
@@ -66,15 +66,15 @@ describe('recherche', () => {
     expect(go).toHaveBeenCalledTimes(1); // only the first result is selected, not the full result
     expect(engine.matches).toEqual(full.matches);
     expect(engine.index).toBe(1); // m(0), the selected oid, is now in 2nd position
-    expect(engine.label).toBe('2 / 4');
+    expect([engine.index, engine.matches.length, engine.truncated]).toEqual([1, 4, false]);
   });
 
-  it("1 / 1000+ if the complete list is itself truncated", async () => {
+  it("the list stays marked truncated when the complete list is itself truncated", async () => {
     const search = vi.fn().mockResolvedValue({ matches: Array.from({ length: 1000 }, (_, i) => m(i)), truncated: true });
     const { engine } = setup(search);
     engine.input('a');
     await vi.advanceTimersByTimeAsync(400);
-    expect(engine.label).toBe('1 / 1000+');
+    expect([engine.index, engine.matches.length, engine.truncated]).toEqual([0, 1000, true]);
   });
 
   it("Entry / Shift+Entry: next and previous, with closure, and result selection", async () => {
@@ -91,11 +91,11 @@ describe('recherche', () => {
     expect(go).toHaveBeenLastCalledWith(m(6));
   });
 
-  it("no result : 0 / 0 and data-empty-result", async () => {
+  it("no result : empty list, no selection, empty flag", async () => {
     const { engine, go } = setup(vi.fn().mockResolvedValue(result(0)));
     engine.input('zzz');
     await vi.advanceTimersByTimeAsync(400);
-    expect(engine.label).toBe('0 / 0');
+    expect([engine.index, engine.matches.length]).toEqual([-1, 0]);
     expect(engine.empty).toBe(true);
     expect(go).not.toHaveBeenCalled();
     engine.next();

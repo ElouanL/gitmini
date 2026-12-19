@@ -275,9 +275,6 @@
   <button type="button" class="tb icon" data-testid="toolbar-search-btn" disabled={off('graph.search')} title={tip('graph.search', t('toolbar.search'))} aria-label={t('toolbar.search')} onclick={() => void runAction('graph.search')}>
     <Icon name="search" />
   </button>
-  <button type="button" class="tb icon" data-testid="toolbar-filter-btn" aria-pressed={graph.filterOpen} disabled={off('graph.filter')} title={tip('graph.filter', t('toolbar.filter'))} aria-label={t('toolbar.filter')} onclick={() => void runAction('graph.filter')}>
-    <Icon name="filter" />
-  </button>
   <button type="button" class="tb icon" data-testid="toolbar-palette-btn" title={tip('palette.open', t('toolbar.palette'))} aria-label={t('toolbar.palette')} onclick={() => void runAction('palette.open')}>
     <Icon name="palette" />
   </button>

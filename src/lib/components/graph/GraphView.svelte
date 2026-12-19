@@ -1,13 +1,16 @@
 <script lang="ts">
   import { captureStores } from '$lib/stores/context';
   const { graph, op, refs, repo, status } = captureStores();
-  // Central view "graph" (04): search bar, column headers, virtualized scrollable viewport.
+  // Central view "graph" (04): column headers, virtualized scrollable viewport, and the search box floating over their right end.
   // Structure: `graph-viewport` (native thread) > `.gr-sizer` (virtual height) > `.gr-stage` (sticky, viewport size) which
   // carries the Canvas (`graph-canvas`, Lanes + Background Bands) and the DOM Line Pool. Everything is repositioned in the SAME frame
   // (rAF) from `scrollTop`: Canvas and text never move away from each other.
   import { onMount, untrack } from 'svelte';
   import './graph.css';
+  import Icon from '../ui/Icon.svelte';
   import Spinner from '../ui/Spinner.svelte';
+  import { runAction } from '$lib/actions/registry';
+  import { formatKeys, shortcutFor } from '$lib/actions/shortcuts';
   import { app } from '$lib/stores/app.svelte';
   import { otherWips } from '$lib/stores/worktree-wip';
 
@@ -15,7 +18,7 @@
   import { GraphController } from './controller.svelte';
   import { handleClick, handleContextMenu, handleDblClick, handleKeyDown, handlePointerMove } from './interactions';
   import DropMenu from './DropMenu.svelte';
-  import GraphFilter from './GraphFilter.svelte';
+  import AuthorFilterPopover from './AuthorFilterPopover.svelte';
   import GraphSearch from './GraphSearch.svelte';
 
   const ctrl = new GraphController();
@@ -26,6 +29,8 @@
   let stage: HTMLDivElement;
   let canvas: HTMLCanvasElement;
   let rowsHost: HTMLDivElement;
+  /** The funnel of the AUTHOR column: opens the author filter, and the popover hangs from it. */
+  let funnel = $state<HTMLButtonElement | null>(null);
 
   onMount(() => {
     ctrl.mount({ root, viewport, sizer, stage, canvas, rows: rowsHost });
@@ -88,23 +93,37 @@
     return () => document.documentElement.removeAttribute('data-gr-drag-blocked');
   });
   // The viewport carries `data-zone-focus`: `Mod+2` gives it the focus (`graph` zone).
+  const funnelTip = $derived.by(() => {
+    const keys = shortcutFor('graph.filter');
+    const label = graph.filter?.author ? t('graph.filter.byAuthor.active', { author: graph.filter.author }) : t('graph.filter.byAuthor');
+    return keys ? `${label} (${formatKeys(keys)})` : label;
+  });
   const showLoading = $derived(graph.loading ? ctrl.missingVisible || graph.pages.length === 0 : ctrl.missingVisible);
 </script>
 
-<div class="gr-root" data-testid="graph" bind:this={root}>
+<div class="gr-root" data-testid="graph" data-search-open={graph.searchOpen ? 'true' : undefined} bind:this={root}>
   {#if graph.searchOpen}
     <GraphSearch {ctrl} />
   {/if}
   {#if graph.filterOpen}
-    <GraphFilter />
+    <AuthorFilterPopover anchor={funnel} />
   {/if}
-  <div class="gr-head" aria-hidden="true">
-    <span>{t('graph.col.refs')}</span>
-    <span title={ctrl.hiddenLaneCount > 0 ? tp('graph.lanesHidden', ctrl.hiddenLaneCount) : undefined}>{t('graph.col.graph')}</span>
-    <span>{t('graph.col.message')}</span>
-    <span>{t('graph.col.author')}</span>
-    <span>{t('graph.col.date')}</span>
-    <span>{t('graph.col.sha')}</span>
+  <!-- Column titles are decoration for the screen readers (the rows say it all); the funnel of AUTHOR is a real button. -->
+  <div class="gr-head">
+    <span aria-hidden="true">{t('graph.col.refs')}</span>
+    <span aria-hidden="true" title={ctrl.hiddenLaneCount > 0 ? tp('graph.lanesHidden', ctrl.hiddenLaneCount) : undefined}>{t('graph.col.graph')}</span>
+    <span aria-hidden="true">{t('graph.col.message')}</span>
+    <span class="gr-h-author">
+      <span class="gr-h-title" aria-hidden="true">{t('graph.col.author')}</span>
+      <button
+        bind:this={funnel} type="button" class="gr-h-filter" data-testid="graph-author-filter-btn" data-filter-opener
+        data-lit={graph.filter?.author != null} aria-haspopup="dialog" aria-expanded={graph.filterOpen}
+        title={funnelTip} aria-label={t('graph.filter.byAuthor')}
+        onclick={() => (graph.filterOpen ? graph.closeFilter() : void runAction('graph.filter'))}
+      ><Icon name="filter" size={12} /></button>
+    </span>
+    <span aria-hidden="true">{t('graph.col.date')}</span>
+    <span aria-hidden="true">{t('graph.col.sha')}</span>
   </div>
   <div
     class="gr-viewport"

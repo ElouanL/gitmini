@@ -8,10 +8,9 @@ export const SEARCH_DEBOUNCE_MS = 150;
 export const SEARCH_FIRST_LIMIT = 50;
 export const SEARCH_FULL_LIMIT = 1000;
 
-/** Count "3 / 42"; "1 / 1000+" if the list is truncated; "0 / 0" without result. */
-export function countLabel(index: number, n: number, truncated: boolean): string {
-  if (n === 0) return '0 / 0';
-  return `${index + 1} / ${n}${truncated ? '+' : ''}`;
+/** How many results there are, as the counter says it: `42`, or `1000+` when the list is truncated (more exist). */
+export function totalLabel(n: number, truncated: boolean): string {
+  return `${n}${truncated ? '+' : ''}`;
 }
 
 /** Next (`dir` = 1) or previous (−1) index, with closure. */
@@ -40,9 +39,6 @@ export class SearchEngine {
   /** 0 result for a completed query: `graph-search-input[data-empty-result]`. */
   get empty(): boolean {
     return this.query.trim() !== '' && !this.searching && this.matches.length === 0;
-  }
-  get label(): string {
-    return countLabel(this.index, this.matches.length, this.truncated);
   }
 
   #id = 0;

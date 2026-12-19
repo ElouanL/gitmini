@@ -9,6 +9,8 @@ import type { AppError, GraphRow, LogPage } from '$lib/ipc/types';
 import { createFakeTransport, type FakeTransport } from '$lib/test/fake-transport';
 import { makeMainWorktree, makeRefs, makeRepoInfo, makeStashes, makeStatus, makeWorktree, makeWorktreeChanges } from '$lib/test/fixtures';
 import { resetAll } from '$lib/test/reset';
+import { runAction } from '$lib/actions/registry';
+import { handleGlobalKeydown } from '$lib/actions/dispatcher';
 import { registerMenuItems } from '$lib/menus/registry';
 import { app } from '$lib/stores/app.svelte';
 import { graph } from '$lib/stores/graph.svelte';
@@ -20,6 +22,7 @@ import { status } from '$lib/stores/status.svelte';
 import { ui } from '$lib/stores/ui.svelte';
 import { handleRepoChanged } from '$lib/stores/wiring';
 import '$lib/register-core';
+import './register'; // the `graph.filter` action
 import { activeGraph } from './controller.svelte';
 import GraphView from './GraphView.svelte';
 import { hex } from './test-utils';
@@ -583,15 +586,17 @@ describe('recherche (GRAPH-03)', () => {
     await settle();
   };
   const count = (): string => document.querySelector('[data-testid="graph-search-count"]')!.textContent!;
+  /** Rows pushed back (text opacity, `data-filtered`): by a filter or, here, by a search that has results. */
+  const fadedRows = (): number[] => rowEls().filter((r) => r.dataset.filtered === 'true').map((r) => Number(r.dataset.index)).sort((a, b) => a - b);
 
-  it("input → result is selected and visible, counter 1 / 1 ; close keeps selection", async () => {
+  it("input → result is selected and visible, counter « 1 of 1 » ; close keeps selection", async () => {
     await mount(new Backend(50));
     graph.searchOpen = true;
     await settle();
     const input = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
     expect(document.activeElement).toBe(input);
     await type('commit 7');
-    expect(count()).toBe('1 / 1');
+    expect(count()).toBe('1 of 1');
     expect(graph.selectedOids).toEqual([be.oidAt(43)]); // « commit 7 » = rang 43 de l'historique
     expect(selectedIdx()).toEqual([43]);
     expect(input.dataset.emptyResult).toBeUndefined();
@@ -606,32 +611,60 @@ describe('recherche (GRAPH-03)', () => {
     graph.searchOpen = true;
     await settle();
     await type('commit 1'); // commit 1, 10..19
-    expect(count()).toBe('1 / 11');
+    expect(count()).toBe('1 of 11');
     const first = graph.selectedOids[0];
     const input = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
     await fireEvent.keyDown(input, { key: 'Enter' });
     await settle();
-    expect(count()).toBe('2 / 11');
+    expect(count()).toBe('2 of 11');
     expect(graph.selectedOids[0]).not.toBe(first);
     await fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     await fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     await settle();
-    expect(count()).toBe('11 / 11');
+    expect(count()).toBe('11 of 11');
     await fireEvent.click(document.querySelector('[data-testid="graph-search-next-btn"]')!);
     await settle();
-    expect(count()).toBe('1 / 11');
+    expect(count()).toBe('1 of 11');
     await fireEvent.click(document.querySelector('[data-testid="graph-search-prev-btn"]')!);
     await settle();
-    expect(count()).toBe('11 / 11');
+    expect(count()).toBe('11 of 11');
   });
 
-  it("no result : 0 / 0 and data-empty-result, no error", async () => {
+  it("the results stay in full and every other row fades; closing the search brings them back", async () => {
+    await mount(new Backend(50));
+    graph.searchOpen = true;
+    await settle();
+    expect(fadedRows()).toEqual([]);
+    await type('commit 1'); // 11 results: commit 1, 10..19
+    const loaded = rowEls().filter((r) => r.dataset.loaded === 'true').map((r) => Number(r.dataset.index));
+    const found = new Set(activeGraph()!.search.matches.map((x) => x.row));
+    expect(found.size).toBe(11);
+    expect(fadedRows()).toEqual(loaded.filter((i) => !found.has(i)).sort((a, b) => a - b));
+    expect(fadedRows().length).toBeGreaterThan(0);
+    expect(fadedRows().some((i) => found.has(i))).toBe(false);
+    await fireEvent.click(document.querySelector('[data-testid="graph-search-close-btn"]')!);
+    await settle();
+    expect(fadedRows()).toEqual([]);
+  });
+
+  it("the search box floats over the column titles: it is not a row of the view", async () => {
+    await mount(new Backend(50));
+    graph.searchOpen = true;
+    await settle();
+    const box = document.querySelector('[data-testid="graph-search"]')!;
+    expect(box.parentElement).toBe(document.querySelector('[data-testid="graph"]'));
+    expect(document.querySelector('[data-testid="graph"]')).toHaveAttribute('data-search-open', 'true');
+    expect(box).toHaveAttribute('role', 'search');
+  });
+
+  it("no result : « No results » and data-empty-result, no error", async () => {
     await mount(new Backend(50));
     graph.searchOpen = true;
     await settle();
     await type('introuvable');
-    expect(count()).toBe('0 / 0');
+    expect(count()).toBe('No results');
     expect(document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!.dataset.emptyResult).toBe('true');
+    expect(fadedRows()).toEqual([]); // nothing found: nothing is pushed back
     expect(document.querySelector('[data-testid="toast"]')).toBeNull();
   });
 
@@ -892,94 +925,309 @@ describe("repository empty with files and keyboard resynchronization", () => {
   });
 });
 
-describe('filtre (graph filter)', () => {
-  /** The backend the way the real one answers a filter: the page as it is, plus the ranks of the rows that match (here: by subject). */
+describe('filtre par auteur (author filter popover)', () => {
+  /** The backend the way the real one answers a filter: the page as it is, plus the ranks of the rows that match (here: by author, and by subject). */
   const filtering = (extra: Record<string, (a: Record<string, unknown>) => unknown> = {}): Record<string, (a: Record<string, unknown>) => unknown> => ({
     log_page: (a) => {
       const page = be.logPage(a);
-      const f = a.filter as { message?: string } | undefined;
+      const f = a.filter as { message?: string; author?: string } | undefined;
       if (!f) return page;
-      return { ...page, matched: page.rows.flatMap((r, i) => (r.summary.includes(f.message ?? '') ? [page.start + i] : [])) };
+      const who = (r: GraphRow): string => `${AUTHORS[r.author]!.name} ${AUTHORS[r.author]!.email}`.toLowerCase();
+      const ok = (r: GraphRow): boolean => r.summary.includes(f.message ?? '') && who(r).includes((f.author ?? '').toLowerCase());
+      return { ...page, matched: page.rows.flatMap((r, i) => (ok(r) ? [page.start + i] : [])) };
     },
     ...extra,
   });
-  const field = (id: string): HTMLInputElement => document.querySelector<HTMLInputElement>(`[data-testid="graph-filter-${id}"]`)!;
-  const type = async (id: string, value: string): Promise<void> => {
-    await fireEvent.input(field(id), { target: { value } });
-    await new Promise((r) => setTimeout(r, 320)); // the bar waits 250 ms of calm
+  const funnel = (): HTMLElement => document.querySelector<HTMLElement>('[data-testid="graph-author-filter-btn"]')!;
+  const input = (): HTMLInputElement => document.querySelector<HTMLInputElement>('[data-testid="graph-filter-input"]')!;
+  const popover = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-testid="graph-filter"]');
+  const type = async (value: string): Promise<void> => {
+    await fireEvent.input(input(), { target: { value } });
     await settle();
   };
+  const press = async (key: string): Promise<void> => {
+    await fireEvent.keyDown(input(), { key });
+    await settle();
+  };
+  const options = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="graph-filter-option"]')];
+  const optionsOf = (): string[] => options().map((o) => (o.dataset.kind === 'clear' ? 'clear' : o.dataset.value!));
+  const option = (value: string): HTMLElement => options().find((o) => (value === 'clear' ? o.dataset.kind === 'clear' : o.dataset.value === value))!;
+  const activeOption = (): string => document.querySelector('[data-testid="graph-filter-option"][data-active="true"]')!.getAttribute('data-value') ?? 'clear';
+  const lastLogPage = (): Record<string, unknown> => fake.callsOf('log_page').at(-1)!.args as Record<string, unknown>;
   const dimmed = (): number[] => rowEls().filter((r) => r.dataset.filtered === 'true').map((r) => Number(r.dataset.index)).sort((a, b) => a - b);
   const open = async (): Promise<void> => {
-    graph.filterOpen = true;
+    await fireEvent.click(funnel());
     await settle();
   };
+  /** The popover places itself from the boxes of the graph and of the funnel; jsdom has no layout, so say where they are. */
+  const layout = (root: { width: number }, anchor: { left: number; width: number; top?: number; height?: number }): void => {
+    const box = (b: { left: number; top: number; width: number; height: number }): DOMRect =>
+      ({ ...b, x: b.left, y: b.top, right: b.left + b.width, bottom: b.top + b.height, toJSON: () => ({}) }) as DOMRect;
+    document.querySelector<HTMLElement>('.gr-root')!.getBoundingClientRect = () => box({ left: 100, top: 50, width: root.width, height: 500 });
+    funnel().getBoundingClientRect = () => box({ left: anchor.left, top: anchor.top ?? 50, width: anchor.width, height: anchor.height ?? 24 });
+  };
 
-  it("typing asks the pages again with the criteria and dims the rows that do not match; none is removed", async () => {
+  it("opens from the funnel of the AUTHOR column: focus in the field, the authors of the loaded history once each, no Clear filter yet", async () => {
     await mount(new Backend(100), undefined, filtering());
+    expect(funnel().getAttribute('aria-label')).toBe('Filter by author');
+    expect([funnel().getAttribute('aria-expanded'), funnel().getAttribute('aria-haspopup'), funnel().dataset.lit]).toEqual(['false', 'dialog', 'false']);
+    expect(popover()).toBeNull();
     await open();
-    expect(document.activeElement).toBe(field('author'));
+    expect(popover()).not.toBeNull();
+    expect(popover()!.getAttribute('role')).toBe('dialog');
+    expect(document.activeElement).toBe(input());
+    expect(input().getAttribute('role')).toBe('combobox');
+    expect(input().placeholder).toBe('Filter the graph by author');
+    expect(funnel().getAttribute('aria-expanded')).toBe('true');
+    expect(optionsOf()).toEqual(['alice@example.org', 'bob@example.org']);
+    expect(option('alice@example.org').textContent).toContain('Alice Martin');
+    expect(option('alice@example.org').textContent).toContain('AM');
+    expect(document.querySelector('.pop-h')!.textContent).toBe('Authors');
     expect(dimmed()).toEqual([]);
-    fake.calls.length = 0;
-    await type('message', 'commit 9');
-    expect(graph.filter).toEqual({ message: 'commit 9' });
-    expect(fake.callsOf('log_page').at(-1)!.args).toMatchObject({ filter: { message: 'commit 9' } });
-    // commits 9 and 90..99 match; they are rows 91 and 1..10 of a history of 100.
-    const matching = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 91]);
-    expect(rowEls().filter((r) => matching.has(Number(r.dataset.index))).every((r) => r.dataset.filtered === 'false')).toBe(true);
-    expect(dimmed().length).toBe(rowEls().length - rowEls().filter((r) => matching.has(Number(r.dataset.index))).length);
-    expect(graph.pages[0]!.rows).toHaveLength(100); // dimmed, not hidden
-    expect(document.querySelector('[data-testid="graph-filter-status"]')!.textContent).toContain('1 criterion');
+    // It floats over the rows (absolutely positioned in the graph) and there is no other filter UI any more.
+    expect(popover()!.parentElement!.classList.contains('gr-root')).toBe(true);
+    expect(document.querySelector('[data-testid="toolbar-filter-btn"]')).toBeNull();
+    expect(popover()!.querySelector('[data-testid="graph-filter-chip"], [data-testid="graph-filter-since"], [data-testid="graph-filter-merges-only"]')).toBeNull();
   });
 
-  it("the pages loaded afterwards carry the filter too", async () => {
+  it("picking an author asks the pages again with it, closes the popover, and dims the others; no row is removed", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    fake.calls.length = 0;
+    await fireEvent.click(option('bob@example.org'));
+    await settle();
+    expect(graph.filter).toEqual({ author: 'bob@example.org' });
+    expect(lastLogPage()).toMatchObject({ filter: { author: 'bob@example.org' } });
+    expect(popover()).toBeNull();
+    expect(graph.filterOpen).toBe(false);
+    // Bob wrote the odd rows: the even ones are dimmed, all of them are still there.
+    expect(dimmed().length).toBeGreaterThan(0);
+    expect(dimmed().every((i) => i % 2 === 0)).toBe(true);
+    expect(rowEls().filter((r) => r.dataset.filtered === 'false').every((r) => Number(r.dataset.index) % 2 === 1)).toBe(true);
+    expect(graph.pages[0]!.rows).toHaveLength(100);
+    // The funnel says so, and the focus went back to it.
+    expect(funnel().dataset.lit).toBe('true');
+    expect(funnel().getAttribute('title')).toBe('Filtered by author: bob@example.org');
+    expect(document.activeElement).toBe(funnel());
+  });
+
+  it("with a search that has results on top of the author filter, a row is in full only if it passes the filter AND is a result", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    graph.filter = { author: 'alice' }; // even rows are Alice's, odd rows Bob's
+    await settle();
+    expect(dimmed().every((i) => i % 2 === 1)).toBe(true);
+    graph.searchOpen = true;
+    await settle();
+    const field = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
+    await fireEvent.input(field, { target: { value: 'commit 1' } });
+    await new Promise((r) => setTimeout(r, 200)); // debounce of 150 ms
+    await settle();
+    const found = new Set(activeGraph()!.search.matches.map((x) => x.row));
+    expect(found.size).toBeGreaterThan(1);
+    const loaded = rowEls().filter((r) => r.dataset.loaded === 'true');
+    expect(loaded.length).toBeGreaterThan(10);
+    for (const r of loaded) {
+      const i = Number(r.dataset.index);
+      expect(r.dataset.filtered === 'false', `row ${i}`).toBe(i % 2 === 0 && found.has(i));
+    }
+    // Closing the search leaves the filter's own fade, nothing more.
+    await fireEvent.click(document.querySelector('[data-testid="graph-search-close-btn"]')!);
+    await settle();
+    expect(dimmed().every((i) => i % 2 === 1)).toBe(true);
+    expect(rowEls().filter((r) => r.dataset.loaded === 'true' && r.dataset.index && Number(r.dataset.index) % 2 === 0).every((r) => r.dataset.filtered === 'false')).toBe(true);
+  });
+
+  it("the author in force is marked; picking it again takes the filter off", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
+    await open();
+    expect(option('alice@example.org').dataset.current).toBe('true');
+    expect(option('alice@example.org').getAttribute('aria-selected')).toBe('true');
+    expect(option('alice@example.org').querySelector('svg')).not.toBeNull();
+    expect(option('bob@example.org').dataset.current).toBeUndefined();
+    fake.calls.length = 0;
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
+    expect(graph.filter).toBeNull();
+    expect('filter' in lastLogPage()).toBe(false);
+    expect(dimmed()).toEqual([]);
+    expect(funnel().dataset.lit).toBe('false');
+  });
+
+  it("typing narrows the list by name or e-mail, any case; Enter applies the first author and closes; no match, no filter", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    await type('MART');
+    expect(optionsOf()).toEqual(['alice@example.org']);
+    await type('bob@');
+    expect(optionsOf()).toEqual(['bob@example.org']);
+    await type('EXAMPLE');
+    expect(optionsOf()).toEqual(['alice@example.org', 'bob@example.org']);
+    await type('zzz');
+    expect(optionsOf()).toEqual([]);
+    expect(document.querySelector('[data-testid="graph-filter-empty"]')!.textContent).toBe('No author matches');
+    await press('Enter'); // nothing to apply
+    expect(graph.filter).toBeNull();
+    expect(popover()).not.toBeNull();
+    await type('durand');
+    fake.calls.length = 0;
+    await press('Enter');
+    expect(graph.filter).toEqual({ author: 'bob@example.org' });
+    expect(lastLogPage()).toMatchObject({ filter: { author: 'bob@example.org' } });
+    expect(popover()).toBeNull();
+  });
+
+  it("the arrows walk the rows (and wrap), the field names the highlighted one, Enter applies it", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    expect(activeOption()).toBe('alice@example.org'); // the first author by default
+    expect(input().getAttribute('aria-activedescendant')).toBe(option('alice@example.org').id);
+    await press('ArrowDown');
+    expect(activeOption()).toBe('bob@example.org');
+    expect(input().getAttribute('aria-activedescendant')).toBe(option('bob@example.org').id);
+    await press('ArrowDown');
+    expect(activeOption()).toBe('alice@example.org'); // wraps
+    await press('ArrowUp');
+    expect(activeOption()).toBe('bob@example.org');
+    await press('Enter');
+    expect(graph.filter).toEqual({ author: 'bob@example.org' });
+    // With a filter in force the list starts with "Clear filter": the arrows reach it, Enter does not land on it by default.
+    await open();
+    expect(optionsOf()).toEqual(['clear', 'alice@example.org', 'bob@example.org']);
+    expect(activeOption()).toBe('alice@example.org');
+    await press('ArrowUp');
+    expect(activeOption()).toBe('clear');
+    await press('Enter');
+    expect(graph.filter).toBeNull();
+  });
+
+  it("Clear filter appears only with a filter in force; it drops the criteria, asks again without any, and closes", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    expect(options().some((o) => o.dataset.kind === 'clear')).toBe(false);
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
+    expect(dimmed().length).toBeGreaterThan(0);
+    await open();
+    expect(optionsOf()[0]).toBe('clear');
+    expect(option('clear').textContent).toContain('Clear filter');
+    fake.calls.length = 0;
+    await fireEvent.click(option('clear'));
+    await settle();
+    expect(graph.filter).toBeNull();
+    expect('filter' in lastLogPage()).toBe(false);
+    expect(dimmed()).toEqual([]);
+    expect(popover()).toBeNull();
+  });
+
+  it("Escape closes the popover WITHOUT dropping the filter: the rows stay dimmed, and the focus goes back to the funnel", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    funnel().focus();
+    await open();
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
+    await open();
+    expect(document.activeElement).toBe(input());
+    handleGlobalKeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    await settle();
+    expect(popover()).toBeNull();
+    expect(graph.filter).toEqual({ author: 'alice@example.org' });
+    expect(dimmed().length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(funnel());
+  });
+
+  it("a press outside closes the popover and keeps the filter; a press inside, or on the funnel, does not", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
+    await open();
+    await fireEvent.pointerDown(popover()!.querySelector('.pop-h')!);
+    await fireEvent.pointerDown(funnel());
+    await settle();
+    expect(popover()).not.toBeNull();
+    await fireEvent.pointerDown(viewport());
+    await settle();
+    expect(popover()).toBeNull();
+    expect(graph.filter).toEqual({ author: 'alice@example.org' });
+    expect(dimmed().length).toBeGreaterThan(0);
+  });
+
+  it("the funnel toggles the popover; it is lit for an author only; another criterion in force is still reachable by Clear filter", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    await open();
+    await fireEvent.click(funnel());
+    await settle();
+    expect(popover()).toBeNull();
+    graph.filter = { message: 'commit 9' };
+    await settle();
+    expect(funnel().dataset.lit).toBe('false');
+    await open();
+    expect(optionsOf()[0]).toBe('clear');
+    await fireEvent.click(option('clear'));
+    await settle();
+    expect(graph.filter).toBeNull();
+    expect(dimmed()).toEqual([]);
+  });
+
+  it("the pages loaded afterwards carry the filter too, with the popover closed", async () => {
     await mount(new Backend(5000, false), undefined, filtering());
     await open();
-    await type('message', 'commit 4');
+    await fireEvent.click(option('alice@example.org'));
+    await settle();
     fake.calls.length = 0;
     viewport().scrollTop = 28 * 300;
     await fireEvent.scroll(viewport());
     await settle();
     const next = fake.callsOf('log_page').filter((c) => typeof (c.args as { cursor?: unknown }).cursor === 'string');
     expect(next).toHaveLength(1);
-    expect(next[0]!.args).toMatchObject({ cursor: '1:500', filter: { message: 'commit 4' } });
+    expect(next[0]!.args).toMatchObject({ cursor: '1:500', filter: { author: 'alice@example.org' } });
   });
 
-  it("Clear drops the criteria and asks again without any: nothing is dimmed", async () => {
+  it("the shortcut action opens it, closes it from its field, and brings the focus back to the field from anywhere else", async () => {
     await mount(new Backend(100), undefined, filtering());
-    await open();
-    await type('message', 'commit 9');
-    expect(dimmed().length).toBeGreaterThan(0);
-    fake.calls.length = 0;
-    await fireEvent.click(document.querySelector('[data-testid="graph-filter-clear-btn"]')!);
+    await runAction('graph.filter');
     await settle();
-    expect(graph.filter).toBeNull();
-    expect(field('message').value).toBe('');
-    expect('filter' in (fake.callsOf('log_page').at(-1)!.args as object)).toBe(false);
-    expect(dimmed()).toEqual([]);
+    expect(graph.filterOpen).toBe(true);
+    expect(document.activeElement).toBe(input());
+    viewport().focus();
+    await runAction('graph.filter');
+    await settle();
+    expect(graph.filterOpen).toBe(true);
+    expect(document.activeElement).toBe(input());
+    await runAction('graph.filter');
+    await settle();
+    expect(graph.filterOpen).toBe(false);
+    expect(document.activeElement).toBe(funnel());
   });
 
-  it("closing the bar drops the filter; the merge choice applies at once", async () => {
+  it("hangs under the funnel, 320 px wide, and is pushed back inside the graph at either edge or when the graph is narrow", async () => {
     await mount(new Backend(100), undefined, filtering());
-    await open();
-    const merges = document.querySelector<HTMLSelectElement>('[data-testid="graph-filter-merges"]')!;
-    await fireEvent.change(merges, { target: { value: 'exclude' } });
-    await settle();
-    expect(graph.filter).toEqual({ merges: 'exclude' });
-    await fireEvent.click(document.querySelector('[data-testid="graph-filter-close-btn"]')!);
-    await settle();
-    expect(document.querySelector('[data-testid="graph-filter"]')).toBeNull();
-    expect(graph.filter).toBeNull();
-    expect(dimmed()).toEqual([]);
+    const place = async (root: number, anchor: { left: number; width: number }): Promise<{ left: number; top: number; width: number }> => {
+      layout({ width: root }, anchor);
+      graph.filterOpen = false;
+      await settle();
+      await open();
+      const el = popover()!;
+      return { left: parseFloat(el.style.left), top: parseFloat(el.style.top), width: parseFloat(el.style.width) };
+    };
+    // The graph starts at x=100 and is 800 wide; a funnel of 18 px at x=700 is at 600 in the graph: centred under it.
+    expect(await place(800, { left: 700, width: 18 })).toEqual({ left: 600 + 9 - 160, top: 24 + 6, width: 320 });
+    // Close to the right edge: the popover stops 8 px short of it.
+    expect(await place(800, { left: 880, width: 18 })).toEqual({ left: 800 - 320 - 8, top: 30, width: 320 });
+    // Close to the left edge: the same on the other side.
+    expect(await place(800, { left: 110, width: 18 })).toEqual({ left: 8, top: 30, width: 320 });
+    // A graph narrower than the popover: it shrinks to fit with its margins.
+    expect(await place(250, { left: 200, width: 18 })).toEqual({ left: 8, top: 30, width: 234 });
   });
 
-  it("blank fields are no filter: nothing is asked again", async () => {
-    await mount(new Backend(100), undefined, filtering());
+  it("an empty history has no authors to offer", async () => {
+    await mount(new Backend(0), undefined, filtering());
     await open();
-    fake.calls.length = 0;
-    await type('author', '   ');
-    expect(graph.filter).toBeNull();
-    expect(fake.callsOf('log_page')).toHaveLength(0);
+    expect(options()).toHaveLength(0);
+    expect(document.querySelector('[data-testid="graph-filter-empty"]')!.textContent).toBe('No author in the loaded history');
   });
 });
 

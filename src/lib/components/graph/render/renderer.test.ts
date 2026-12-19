@@ -61,7 +61,7 @@ beforeEach(() => {
 function params(rows: GraphRow[], over: Partial<DrawParams> = {}): DrawParams {
   return {
     w: 900, h: 280, dpr: 2, vTop: 0, first: 0, last: 29, wip: false, others: [], graphX: 180, graphW: 80, maxLanes: 4, rows: new PageView([page(0, 0, { rows })]),
-    rowCount: rows.length, selected: new Set(), stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, filterActive: false, headOid: null, wipLane: 0, wipColor: 0, headRow: -2,
+    rowCount: rows.length, selected: new Set(), stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, matchUpTo: Infinity, filterActive: false, headOid: null, wipLane: 0, wipColor: 0, headRow: -2,
     palette: FALLBACK_PALETTE, ...over,
   };
 }
@@ -200,12 +200,31 @@ describe('draw : bandes de fond', () => {
     expect(bands(sel.calls)[0]!.style).toBe(FALLBACK_PALETTE.selected);
   });
 
-  it("Search results: --warn 25%", () => {
+  it("Search: the rows it did not find fade (destination-out) and the results stay in full, with no band of their own", () => {
     const { ctx, calls } = fakeCtx();
-    draw(ctx, params(rows, { matchRows: new Set([4]) }), mk);
-    const warn = bands(calls).find((b) => b.style === FALLBACK_PALETTE.warn)!;
-    expect(warn.alpha).toBe(0.25);
-    expect(warn.args).toEqual([0, 4 * ROW_H, 900, ROW_H]);
+    draw(ctx, params(rows, { matchRows: new Set([1, 3]) }), mk);
+    const faded = calls.filter((c) => c.op === 'fillRect' && c.mode === 'destination-out').map((c) => (c.args as number[])[1] / ROW_H);
+    expect(faded).toEqual(rows.map((_, i) => i).filter((i) => i !== 1 && i !== 3));
+    expect(bands(calls)).toEqual([]); // no yellow band behind the results any more
+    const none = fakeCtx();
+    draw(none.ctx, params(rows, { matchRows: null }), mk);
+    expect(none.calls.filter((c) => c.mode === 'destination-out')).toEqual([]);
+  });
+
+  it("Search: a truncated list of results fades nothing past its last result", () => {
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(rows, { matchRows: new Set([1, 2]), matchUpTo: 2 }), mk);
+    const faded = calls.filter((c) => c.op === 'fillRect' && c.mode === 'destination-out').map((c) => (c.args as number[])[1] / ROW_H);
+    expect(faded).toEqual([0]); // rows 3.. may be results the list did not reach: they keep their look
+  });
+
+  it("Filter and search together: a row is in full only if it passes the filter AND is a result, and fades once", () => {
+    const filtered = [row(0), row(1), row(2), row(3)];
+    const view = new PageView([{ ...page(0, 0, { rows: filtered }), matched: [1, 3] }]); // the filter keeps 1 and 3
+    const { ctx, calls } = fakeCtx();
+    draw(ctx, params(filtered, { rows: view, filterActive: true, matchRows: new Set([2, 3]) }), mk); // the search found 2 and 3
+    const faded = calls.filter((c) => c.op === 'fillRect' && c.mode === 'destination-out').map((c) => (c.args as number[])[1] / ROW_H);
+    expect(faded).toEqual([0, 1, 2]); // only row 3 does both; 0 fails both, 1 the search, 2 the filter: one fade each
   });
 
   it("Filter: the lanes of the rows a filtered page does not report fade (destination-out), before the backgrounds", () => {
