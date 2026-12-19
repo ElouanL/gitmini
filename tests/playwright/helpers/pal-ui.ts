@@ -5,7 +5,7 @@ import { expect, type Locator } from '@playwright/test';
 import type { App } from '../support';
 
 /** The graph row that is selected (a single one). */
-export const selectedRow = (app: App): Locator => app.byTid('graph-row', { selected: 'true' });
+const selectedRow = (app: App): Locator => app.byTid('graph-row', { selected: 'true' });
 
 /** The commit `oid` is the one selected in the graph and shown in the details panel. */
 export async function expectSelected(app: App, oid: string): Promise<void> {

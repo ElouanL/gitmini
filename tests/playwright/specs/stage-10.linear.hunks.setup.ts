@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { SetupFn } from '../support';
 import { numberedFile } from '../helpers/linediff-patch';
 
-export const FORTY = 40;
+const FORTY = 40;
 
 export const setup: SetupFn = (fx) => {
   writeFileSync(join(fx.repo, 'lines.txt'), numberedFile({}, FORTY));

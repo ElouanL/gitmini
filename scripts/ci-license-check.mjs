@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Checks the licenses of the production npm dependencies against the list of `deny.toml` (only source of the list,
-// and README "Licensure and Trademark"). Equivalent to `license-checker --onlyAllow …`;
-// is based on `pnpm licenses list`, which directly reads the store pnpm (license-checker is lost in its links).
+// Checks the licenses of the production npm dependencies against the list in `deny.toml` (the only source of
+// that list, together with the README section "Licensure and Trademark"). It stands in for
+// `license-checker --onlyAllow`, and is based on `pnpm licenses list`, which reads the pnpm store directly
+// (license-checker gets lost in its links).
 //
-//   node scripts/ci-license-check.mjs [<folder>...] (default: root of repository)
+//   node scripts/ci-license-check.mjs [<folder>...]   (default: the root of the repository)
 //
-// An expression SPDX is accepted if: `A OR B` → one of the terms is; `A AND B` → all are.
+// An SPDX expression is accepted if, for `A OR B`, one of the terms is, and for `A AND B`, all of them are.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -72,11 +73,12 @@ function listLicenses(dir) {
   return JSON.parse(out.slice(out.indexOf('{')));
 }
 
-export function check(dirs, allowed) {
+/** `list` is injectable so that the tests need no pnpm. */
+export function check(dirs, allowed, list = listLicenses) {
   const violations = [];
   let count = 0;
   for (const dir of dirs) {
-    for (const [license, packages] of Object.entries(listLicenses(dir))) {
+    for (const [license, packages] of Object.entries(list(dir))) {
       for (const pkg of packages) {
         count += pkg.versions?.length ?? 1;
         if (!satisfies(license, allowed)) violations.push(`${pkg.name}@${(pkg.versions ?? []).join(',')} : ${license}`);

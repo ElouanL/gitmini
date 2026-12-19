@@ -31,8 +31,8 @@ describe('fichiers de spec', () => {
       const a = join(dir, 'rb-01.divergent.e2e.ts');
       const b = join(dir, 'sub', 'ui-07.linear.e2e.ts');
       const c = join(dir, 'cp-01.cherry-pick.e2e.ts');
-      writeFileSync(a, "it('RB-01', () => {});\n");
-      writeFileSync(b, "it('UI-07', () => {});\n");
+      writeFileSync(a, '// RB-01\n');
+      writeFileSync(b, '// UI-07\n');
       writeFileSync(c, '// @linux-only\nit("CP-01", () => {});\n');
       writeFileSync(join(dir, 'rb-01.divergent.setup.ts'), 'export const setup = () => {};\n');
       writeFileSync(join(dir, 'notes.md'), 'x');

@@ -34,7 +34,8 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern latest.json
           # Missing on the first run: the comparison then writes the manifest.
           # Only a missing release or asset is expected: any other failure stops the job, so beta.json never goes back.
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "channel-beta") | .assets[].name')
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == "channel-beta") | .assets[].name')
           if grep -qx beta.json <<< "$releases"; then
             gh release download channel-beta --repo "$GITHUB_REPOSITORY" --dir dl --pattern beta.json
           fi
@@ -45,9 +46,10 @@ jobs:
         if: steps.compare.outputs.write == 'true'
         run: |
           if ! gh release view channel-beta --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            notes="Rolling release that holds beta.json, the manifest read by the Beta update channel."
             gh release create channel-beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
               --title "Beta update channel" \
-              --notes "Rolling release that holds beta.json, the manifest read by the Beta update channel. Do not install from here."
+              --notes "$notes Do not install from here."
           fi
           cp dl/latest.json dl/beta.json
           gh release upload channel-beta --repo "$GITHUB_REPOSITORY" --clobber dl/beta.json

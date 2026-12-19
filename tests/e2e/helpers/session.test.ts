@@ -62,7 +62,7 @@ describe('session', () => {
     mkdirSync(specs);
     writeFileSync(join(specs, 'package.json'), '{ "type": "module" }\n'); // as tests/e2e: ESM, imports retained
     const specFile = join(specs, 'zz-04.linear.e2e.ts');
-    writeFileSync(specFile, "it('ZZ-04', () => {});\n");
+    writeFileSync(specFile, '// ZZ-04\n'); // only its name and location matter to the session
     writeFileSync(
       join(specs, 'zz-04.linear.setup.ts'),
       `import { startMock } from ${JSON.stringify(MOCK_URL)};
@@ -97,7 +97,7 @@ export async function setup(fx, ctx) {
   it("failure: complete artifacts (git state, mock, archive), no token", async () => {
     const specs = join(base, 'specs');
     const specFile = join(specs, 'zz-05.with-remote.e2e.ts');
-    writeFileSync(specFile, "it('ZZ-05', () => {});\n");
+    writeFileSync(specFile, '// ZZ-05\n');
     writeFileSync(
       join(specs, 'zz-05.with-remote.setup.ts'),
       `import { startMock } from ${JSON.stringify(MOCK_URL)};

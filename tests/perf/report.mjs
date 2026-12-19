@@ -87,7 +87,7 @@ function gitSha() {
   }
 }
 
-export function main(argv) {
+function main(argv) {
   let values;
   try {
     ({ values } = parseArgs({

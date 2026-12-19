@@ -46,7 +46,7 @@ describe("configuration WDIO (13 §9.2: testing discipline)", () => {
     dirs.push(dir);
     mkdirSync(join(dir, 'specs'));
     const names = Array.from({ length: 12 }, (_, i) => `rb-${String(i + 1).padStart(2, '0')}.linear.e2e.ts`);
-    for (const n of names) writeFileSync(join(dir, 'specs', n), `it('${n}', () => {});\n`);
+    for (const n of names) writeFileSync(join(dir, 'specs', n), `// ${n}\n`);
     process.env.GITMINI_TEST_SEED = '2024';
     const a = createConfig({ mode: 'web', specs: join(dir, 'specs') });
     const b = createConfig({ mode: 'web', specs: join(dir, 'specs') });

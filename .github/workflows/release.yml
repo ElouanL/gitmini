@@ -50,7 +50,8 @@ jobs:
       - name: Require a tag on the default branch with a successful ci check
         id: tag
         run: |
-          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" \
+            --jq '.object.type + " " + .object.sha')
           if [ "$type" = tag ]; then sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '.object.sha')"; fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha" --jq '.sha')" = "$sha"
           status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$DEFAULT_BRANCH" --jq '.status')"
@@ -59,11 +60,13 @@ jobs:
             *) echo "::error::$TAG ($sha) is not on $DEFAULT_BRANCH (compare: $status)"; exit 1 ;;
           esac
           # Only check runs created by GitHub Actions count: another app could publish a check named ci.
-          conclusions="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=ci&filter=latest&per_page=100" \
+          conclusions="$(gh api \
+            "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=ci&filter=latest&per_page=100" \
             --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion]')"
           echo "ci on $sha: $conclusions"
           if ! jq -e 'length > 0 and all(. == "success")' <<< "$conclusions" > /dev/null; then
-            echo "::error::$TAG ($sha) has no successful ci check: wait for ci on $DEFAULT_BRANCH, then re-run this workflow"
+            echo "::error::$TAG ($sha) has no successful ci check:" \
+              "wait for ci on $DEFAULT_BRANCH, then re-run this workflow"
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -250,7 +253,8 @@ jobs:
     steps:
       - name: Check the configuration
         run: |
-          for name in APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_ID APPLE_PASSWORD APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD; do
+          for name in APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_ID APPLE_PASSWORD \
+            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD; do
             test -n "${!name}" || { echo "::error::$name is not set (docs/releases.md)"; exit 1; }
           done
       - name: Import the certificate into a temporary keychain
@@ -263,13 +267,15 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/certificate.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
           # The certificate is issued by the Developer ID G2 intermediate, which an identity needs to be valid. Pinned.
           curl --fail --silent --show-error --location --output "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
           fingerprint="$(openssl x509 -inform der -in "$RUNNER_TEMP/g2.cer" -noout -fingerprint -sha256 | cut -d= -f2)"
-          test "$fingerprint" = "F1:6C:D3:C5:4C:7F:83:CE:A4:BF:1A:3E:6A:08:19:C8:AA:A8:E4:A1:52:8F:D1:44:71:5F:35:06:43:D2:DF:3A"
+          expected="F1:6C:D3:C5:4C:7F:83:CE:A4:BF:1A:3E:6A:08:19:C8:AA:A8:E4:A1:52:8F:D1:44:71:5F:35:06:43:D2:DF:3A"
+          test "$fingerprint" = "$expected"
           security add-certificates -k "$keychain" "$RUNNER_TEMP/g2.cer"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security find-identity -v -p codesigning "$keychain" | grep -F "$APPLE_SIGNING_IDENTITY"
@@ -304,7 +310,8 @@ jobs:
           ditto "$app" work/app.app
           hdiutil detach "$mount"
           # Single executable, no nested code: one signature, hardened runtime and a secure timestamp.
-          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" work/app.app
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" \
+            --sign "$APPLE_SIGNING_IDENTITY" work/app.app
           codesign --verify --deep --strict --verbose=2 work/app.app
           ditto -c -k --keepParent work/app.app work/app.zip
           "$RUNNER_TEMP/notarize.sh" work/app.zip
@@ -353,7 +360,9 @@ jobs:
   sign-updater:
     name: sign (updater)
     needs: [prepare, build, sign-windows, sign-macos]
-    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-windows.result) && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
+    if: ${{ !cancelled() && needs.build.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.sign-windows.result)
+      && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -402,7 +411,8 @@ jobs:
 
   verify-macos:
     needs: [build, sign-macos]
-    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
+    if: ${{ !cancelled() && needs.build.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.sign-macos.result) }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
@@ -412,7 +422,8 @@ jobs:
       # Developer ID and notarization when sign-macos ran, ad hoc otherwise.
       EXPECT: ${{ needs.sign-macos.result == 'success' && 'developer-id' || 'adhoc' }}
     steps:
-      - name: Verify both macOS installers have valid ${{ needs.sign-macos.result == 'success' && 'Developer ID' || 'ad hoc' }} signatures
+      - name: Verify both macOS installers have valid ${{ needs.sign-macos.result == 'success' && 'Developer ID'
+          || 'ad hoc' }} signatures
         shell: bash
         run: |
           mkdir dl
@@ -480,7 +491,10 @@ jobs:
     steps:
       - name: Draft ready for manual installation and update checks
         env:
-          WINDOWS_SIGNING: ${{ needs.sign-windows.result == 'success' && 'signed through SignPath' || 'NOT signed (SignPath is not configured)' }}
-          MACOS_SIGNING: ${{ needs.sign-macos.result == 'success' && 'signed with a Developer ID and notarized' || 'ad hoc signed, NOT notarized (no Apple Developer ID is configured)' }}
+          WINDOWS_SIGNING: ${{ needs.sign-windows.result == 'success' && 'signed through SignPath'
+            || 'NOT signed (SignPath is not configured)' }}
+          MACOS_SIGNING: ${{ needs.sign-macos.result == 'success' && 'signed with a Developer ID and notarized'
+            || 'ad hoc signed, NOT notarized (no Apple Developer ID is configured)' }}
         run: |
-          echo "Draft $TAG verified. macOS installers: $MACOS_SIGNING. Windows installer: $WINDOWS_SIGNING. Follow docs/releases.md before publishing manually." >> "$GITHUB_STEP_SUMMARY"
+          echo "Draft $TAG verified. macOS installers: $MACOS_SIGNING. Windows installer: $WINDOWS_SIGNING." \
+            "Follow docs/releases.md before publishing manually." >> "$GITHUB_STEP_SUMMARY"

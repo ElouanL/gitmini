@@ -37,10 +37,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 /** Date of all commits created during a test (author and committer): OID predictable . */
-export const GIT_DATE = '@1800000000 +0000';
+const GIT_DATE = '@1800000000 +0000';
 /** Identity of `home/.gitconfig`. */
-export const TEST_NAME = 'Fixture Bot';
-export const TEST_EMAIL = 'bot@fixtures.gitmini';
+const TEST_NAME = 'Fixture Bot';
+const TEST_EMAIL = 'bot@fixtures.gitmini';
 /** File placed at the root of tmpdir: allows git-state.ts to recover the environment of a repository from its path. */
 export const MARKER = '.gitmini-fixture.json';
 
@@ -116,7 +116,7 @@ export function gitVersion(): [number, number] {
  * commit fixed dates ({@link GIT_DATE}), git >= 2.30 at the top of the `PATH`. Any inherited `GIT_*` variable is removed
  * (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_AUTHOR_NAME...) : the identity comes only from `home/.gitconfig`.
  */
-export function testEnv(home: string, base: NodeJS.ProcessEnv = process.env): Env {
+function testEnv(home: string, base: NodeJS.ProcessEnv = process.env): Env {
   const env: Env = {};
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined || key.startsWith('GIT_')) continue;

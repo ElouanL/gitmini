@@ -130,7 +130,7 @@ export async function stopProcess(proc: Spawned | undefined, graceMs = 2000): Pr
 }
 
 /** Last resort, synchronous: when leaving the worker, leave nothing behind. */
-export function killGroupSync(pid: number): void {
+function killGroupSync(pid: number): void {
   if (pid <= 0) return;
   try {
     if (process.platform === 'win32') {

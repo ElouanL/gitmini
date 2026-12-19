@@ -24,7 +24,7 @@ type GraphWindow = Window & {
 };
 
 /** Centre (viewport coordinates) of the graph line of `oid`, once that line is loaded and laid out. */
-export async function commitRowCenter(app: App, oid: string): Promise<Point> {
+async function commitRowCenter(app: App, oid: string): Promise<Point> {
   const handle = await app.page.waitForFunction(
     (target) => {
       const graph = (window as GraphWindow).__gitmini?.graph;

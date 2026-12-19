@@ -1,12 +1,14 @@
-// Phantom processes: "at the end of the job, the runner checks that no `git` or `gitmini` processes started by the tests
-// ne survit ». Un processus appartient au run s'il
-//   - carries in its command line the run marker (`gitmini-e2e-<id>`, name of the run TMPDIR: `git -C <tmp>/repo …`,
-//     `gitmini <tmp>/repo`, un hook `sh <tmp>/repo/.git/hooks/pre-rebase`…) ; ou
-//   - (on explicit request only, `binaries`) executes the application binary: a `gitmini` run without repository does not have the
-//     marker, but "any process running this binary" is sure only on a dedicated CI runner; or
-//   - was launched by the harness (pids.jsonl: tauri-driver, gitmini-bridge...) and still runs with the same executable; or
+// Ghost processes: at the end of the job, the runner checks that no `git` or `gitmini` process started by the
+// tests survives. A process belongs to the run if it
+//   - carries the run marker in its command line (`gitmini-e2e-<id>`, the name of the run TMPDIR:
+//     `git -C <tmp>/repo ...`, `gitmini <tmp>/repo`, a hook such as `sh <tmp>/repo/.git/hooks/pre-rebase`), or
+//   - (on explicit request only, `binaries`) executes the application binary: a `gitmini` run without
+//     repository does not carry the marker, but "any process running this binary" is only safe on a
+//     dedicated CI runner, or
+//   - was launched by the harness (pids.jsonl: tauri-driver, gitmini-bridge...) and still runs the same
+//     executable, or
 //   - descends from one of the previous ones.
-// Logic is pure (process list is injectable): tests in tests/e2e/helpers/ghosts.test.ts.
+// The logic is pure (the process list is injectable): tests in tests/e2e/helpers/ghosts.test.ts.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -15,7 +17,17 @@ import { descendants, findByExe, killTree, listProcesses } from '../../tests/per
 /**
  * @typedef {{ pid: number; ppid: number; command: string }} ProcInfo
  * @typedef {ProcInfo & { reason: string }} Ghost
+ * @typedef {{ pid: number; command: string }} RecordedPid
  */
+
+/** A truncated trailing line (the harness may be killed mid-write) is not a record. */
+function parseRecord(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
 
 /** @returns {{ pid: number; role: string; command: string; t: number }[]} */
 export function readPidsFile(file) {
@@ -23,31 +35,37 @@ export function readPidsFile(file) {
   const out = [];
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!line.trim()) continue;
-    try {
-      const rec = JSON.parse(line);
-      if (Number.isInteger(rec.pid)) out.push(rec);
-    } catch {
-      /* truncated line */
-    }
+    const rec = parseRecord(line);
+    if (Number.isInteger(rec?.pid)) out.push(rec);
   }
   return out;
 }
 
-const exeName = (command) => basename(String(command).trim().split(/\s+/)[0] ?? '').replace(/\.exe$/i, '').toLowerCase();
+const exeName = (command) => {
+  const first = String(command).trim().split(/\s+/)[0] ?? '';
+  return basename(first).replace(/\.exe$/i, '').toLowerCase();
+};
 
-/**
- * @param {{ list?: ProcInfo[]; marker?: string | null; binaries?: string[]; recorded?: { pid: number; command: string }[]; selfPid?: number }} opts
- * @returns {Ghost[]}
- */
-export function findGhosts({ list = listProcesses(), marker = null, binaries = [], recorded = [], selfPid = process.pid } = {}) {
-  const byPid = new Map(list.map((p) => [p.pid, p]));
-
-  // the script itself and its chain of parents (shell, wdio...) are never ghosts
+/** The script itself and its chain of parents (shell, wdio...) are never ghosts. */
+function ancestry(byPid, selfPid) {
   const safe = new Set();
   for (let pid = selfPid, guard = 0; pid && !safe.has(pid) && guard < 64; guard++) {
     safe.add(pid);
     pid = byPid.get(pid)?.ppid ?? 0;
   }
+  return safe;
+}
+
+/**
+ * @param {{ list?: ProcInfo[], marker?: string | null, binaries?: string[] }
+ *   & { recorded?: RecordedPid[], selfPid?: number }} opts
+ * @returns {Ghost[]}
+ */
+export function findGhosts(
+  { list = listProcesses(), marker = null, binaries = [], recorded = [], selfPid = process.pid } = {},
+) {
+  const byPid = new Map(list.map((p) => [p.pid, p]));
+  const safe = ancestry(byPid, selfPid);
 
   /** @type {Map<number, Ghost>} */
   const found = new Map();
@@ -55,9 +73,8 @@ export function findGhosts({ list = listProcesses(), marker = null, binaries = [
     if (!safe.has(p.pid) && !found.has(p.pid)) found.set(p.pid, { ...p, reason });
   };
 
-  for (const p of list) {
-    if (marker && p.command.includes(marker) && !p.command.includes('check-ghosts')) add(p, `command line containing ${marker}`);
-  }
+  const bearsMarker = (p) => marker && p.command.includes(marker) && !p.command.includes('check-ghosts');
+  for (const p of list.filter(bearsMarker)) add(p, `command line containing ${marker}`);
   for (const bin of binaries.filter(Boolean)) {
     for (const p of findByExe(list, bin)) add(p, `Executable ${basename(bin)} Run`);
   }
@@ -78,7 +95,7 @@ export function findGhosts({ list = listProcesses(), marker = null, binaries = [
 export async function killGhosts(ghosts) {
   const pids = new Set(ghosts.map((g) => g.pid));
   const roots = ghosts.filter((g) => !pids.has(g.ppid));
-  for (const g of roots.length > 0 ? roots : ghosts) await killTree(g.pid, { graceMs: 1000 });
+  await Promise.all((roots.length > 0 ? roots : ghosts).map((g) => killTree(g.pid, { graceMs: 1000 })));
   return roots.length;
 }
 

@@ -1,7 +1,7 @@
 // An e2e session = an isolated fixture + its environment + the state prepared by `setup` . This module does not run
 // no application process: the executors (`runners/`) do it from a `Session`.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Env, prepareFixture } from '../../support/fixture';
 import { assertNoLocksAndFsck } from '../../support/git-state';
@@ -30,7 +30,7 @@ export interface CreateSessionOptions {
 }
 
 /** Variables posed by the harness in addition to the fixture environment (, §9.3). */
-export function harnessEnv(session: { tmp: string; home: string }, mode: Mode, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+function harnessEnv(session: { tmp: string; home: string }, mode: Mode, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {
     // no real browser opening; test reads file (GH-01, GH-06)
     GITMINI_OPEN_URL_LOG: join(session.tmp, 'open-url.log'),
@@ -234,11 +234,4 @@ export function readOpenedUrls(session: Session): string[] {
   } catch {
     return [];
   }
-}
-
-/** For harness tests: writes a file in the session tmpdir. */
-export function writeSessionFile(session: Session, name: string, content: string): string {
-  const path = join(session.tmp, name);
-  writeFileSync(path, content);
-  return path;
 }

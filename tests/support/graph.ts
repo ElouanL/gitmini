@@ -86,9 +86,8 @@ export const rowRect = (oid: string): Promise<Rect> => graphCall<Rect>('rowRect'
 /** Rectangle of the ref label (`feature`, `refs/heads/main`) in the graph. */
 export const refRect = (refName: string): Promise<Rect> => graphCall<Rect>('refRect', refName);
 export const visibleRange = (): Promise<{ first: number; last: number }> => graphCall('visibleRange');
-export const lanesOf = (oid: string): Promise<{ lane: number; color: number }> => graphCall('lanesOf', oid);
 
-export function center(rect: Rect): Point {
+function center(rect: Rect): Point {
   return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
 }
 
@@ -195,11 +194,6 @@ export async function clickRow(oid: string, opts: ClickOptions = {}): Promise<vo
   // A native click must target the row of the current render, including after refresh/abort.
   await waitForTestId('graph-row', { attrs: { oid, loaded: true } });
   await clickAt(await rowCenter(oid), opts);
-}
-
-/** Click on the label of a ref in the graph. */
-export async function clickRef(refName: string, opts: ClickOptions = {}): Promise<void> {
-  await clickAt(await refCenter(refName), opts);
 }
 
 export interface DragOptions {

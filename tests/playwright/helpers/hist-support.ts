@@ -381,11 +381,11 @@ export const ASSET_SUMMARY = {
 } as const;
 
 /** Deterministic bytes with NULs, so that git and gitmini both call the file binary. */
-export function logoBytes(version: number): Buffer {
+function logoBytes(version: number): Buffer {
   return Buffer.from(Array.from({ length: 512 }, (_, i) => (i % 7 === 0 ? 0 : (i * 31 + version * 17) % 251)));
 }
 
-export function largeTable(fixRow?: number): string {
+function largeTable(fixRow?: number): string {
   let out = '';
   for (let i = 1; i <= LARGE_LINES; i++) out += i === fixRow ? `row ${i} (fixed)\n` : `row ${i}\n`;
   return out;

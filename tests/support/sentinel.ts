@@ -19,9 +19,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { git } from './git-state';
 
 /** Hook watch: a time frame without release beyond which he is misled. */
-export const SENTINEL_WATCHDOG_SECS = 60;
+const SENTINEL_WATCHDOG_SECS = 60;
 /** Maximum duration of a wait (: 10 s per wait). */
-export const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface Sentinel {
   /** Path of the sentinel: `release` creates it, the hook awaits its existence. */
@@ -78,7 +78,7 @@ function sentinelPathOf(s: string | Sentinel): string {
 }
 
 /** The hook started and waits. */
-export function isReached(sentinel: string | Sentinel): boolean {
+function isReached(sentinel: string | Sentinel): boolean {
   return existsSync(`${sentinelPathOf(sentinel)}.reached`);
 }
 

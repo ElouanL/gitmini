@@ -50,7 +50,7 @@ export function gitOk(repo: string, ...args: string[]): GitResult {
 }
 
 /** `git` with an additional environment variable (e.g. `GIT_INDEX_FILE`), output without final line ends. */
-export function gitWithEnv(repo: string, extraEnv: Env, ...args: string[]): string {
+function gitWithEnv(repo: string, extraEnv: Env, ...args: string[]): string {
   const r = spawnGit(repo, args, { env: { ...envFor(repo), ...extraEnv } });
   if (r.status !== 0) throw new GitError(repo, args, r);
   return r.stdout.replace(/\n+$/, '');
@@ -125,7 +125,7 @@ export function gitDir(repo: string): string {
 }
 
 /** `<common_dir>`: different from {@link gitDir} in a related worktree. */
-export function commonDir(repo: string): string {
+function commonDir(repo: string): string {
   const p = git(repo, 'rev-parse', '--git-common-dir');
   return realpathSync.native(isAbsolute(p) ? p : resolve(repo, p));
 }

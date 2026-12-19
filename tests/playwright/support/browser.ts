@@ -77,7 +77,7 @@ export function compareVersionsDesc(a: string, b: string): number {
   return 0;
 }
 
-export function driverCacheDir(p: BrowserProbe): string {
+function driverCacheDir(p: BrowserProbe): string {
   return p.env.GITMINI_E2E_DRIVER_CACHE ?? join(p.env.XDG_CACHE_HOME ?? join(p.home, '.cache'), 'gitmini-e2e-drivers');
 }
 
