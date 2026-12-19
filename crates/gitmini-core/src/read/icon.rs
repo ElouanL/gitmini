@@ -1,9 +1,10 @@
-//! `repo_icon`: the picture that stands for a repository on its tab (the favicon of the site it is, or the icon of the app).
+//! `repo_icon`: the picture that stands for a repository on its tab (the favicon of the site it is, or the icon of
+//! the app).
 //!
-//! Looked for in the working tree, with no subprocess, in this order: the `<link rel="icon">` of its page, the icons its
-//! Tauri configuration lists, then the usual file names. The answer is a `data:` URL: the page's policy lets images in
-//! with `data:` only, and the front has no access to files. Nothing found, or anything doubtful (too big, not what its
-//! bytes say, outside the repository), is `None`: the tab keeps its letter.
+//! Looked for in the working tree, with no subprocess, in this order: the `<link rel="icon">` of its page, the icons
+//! its Tauri configuration lists, then the usual file names. The answer is a `data:` URL: the page's policy lets
+//! images in with `data:` only, and the front has no access to files. Nothing found, or anything doubtful (too big,
+//! not what its bytes say, outside the repository), is `None`: the tab keeps its letter.
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -47,11 +48,20 @@ const NAMES: [&str; 8] = [
     "favicon.ico",
 ];
 
-static LINK_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<link\b[^>]*>").expect("regex"));
-static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\b(rel|href)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("regex")
-});
+/// Compiles one of the built-in patterns. One that does not compile is logged, once, and its users find no icon.
+fn compile(pattern: &str) -> Option<Regex> {
+    match Regex::new(pattern) {
+        Ok(re) => Some(re),
+        Err(e) => {
+            tracing::error!(error = %e, pattern, "A repository icon pattern does not compile");
+            None
+        }
+    }
+}
+
+static LINK_TAG: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"(?is)<link\b[^>]*>"));
+static ATTRIBUTE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile(r#"(?is)\b(rel|href)\s*=\s*(?:"([^"]*)"|'([^']*)')"#));
 
 pub async fn repo_icon(state: &AppState, args: RepoArgs) -> AppResult<Option<String>> {
     let repo = state.repo(args.repo_id)?;
@@ -70,43 +80,57 @@ pub fn find_icon(root: &Path) -> Option<String> {
 
 /// The icons the `index.html` of the front end declares: `rel="icon"` first, then the touch icons.
 fn from_pages(root: &Path) -> Option<String> {
+    let (link_tag, attribute) = (LINK_TAG.as_ref()?, ATTRIBUTE.as_ref()?);
     for dir in PAGE_DIRS {
         let page_dir = root.join(dir);
         let Some(html) = read_text(&page_dir.join("index.html"), root) else {
             continue;
         };
-        let mut links: Vec<(bool, String)> = Vec::new();
-        for tag in LINK_TAG.find_iter(&html) {
-            let (mut rel, mut href) = (None, None);
-            for cap in ATTRIBUTE.captures_iter(tag.as_str()) {
-                let value = cap
-                    .get(2)
-                    .or_else(|| cap.get(3))
-                    .map_or("", |m| m.as_str())
-                    .to_string();
-                match cap[1].to_ascii_lowercase().as_str() {
-                    "rel" => rel = Some(value.to_ascii_lowercase()),
-                    _ => href = Some(value),
-                }
-            }
-            if let (Some(rel), Some(href)) = (rel, href) {
-                if rel.split_whitespace().any(|r| r == "icon") {
-                    links.push((false, href));
-                } else if rel.split_whitespace().any(|r| r == "apple-touch-icon") {
-                    links.push((true, href));
-                }
-            }
-        }
-        links.sort_by_key(|(touch, _)| *touch); // stable: the document order is kept inside each kind
-        for (_, href) in links {
-            for path in page_paths(root, &page_dir, &href) {
-                if let Some(url) = load(root, &path) {
-                    return Some(url);
-                }
-            }
+        let found = icon_links(link_tag, attribute, &html)
+            .iter()
+            .flat_map(|href| page_paths(root, &page_dir, href))
+            .find_map(|path| load(root, &path));
+        if found.is_some() {
+            return found;
         }
     }
     None
+}
+
+/// The `href`s of the icon links of `html`: the `rel="icon"` ones first, then the touch icons, in document order
+/// inside each kind.
+fn icon_links(link_tag: &Regex, attribute: &Regex, html: &str) -> Vec<String> {
+    let mut links: Vec<(bool, String)> = Vec::new();
+    for tag in link_tag.find_iter(html) {
+        let (Some(rel), Some(href)) = rel_and_href(attribute, tag.as_str()) else {
+            continue;
+        };
+        let has = |kind: &str| rel.split_whitespace().any(|r| r == kind);
+        if has("icon") {
+            links.push((false, href));
+        } else if has("apple-touch-icon") {
+            links.push((true, href));
+        }
+    }
+    links.sort_by_key(|(touch, _)| *touch); // stable: the document order is kept inside each kind
+    links.into_iter().map(|(_, href)| href).collect()
+}
+
+/// The `rel` (lower-cased) and the `href` of a `<link>` tag; the last occurrence of an attribute wins.
+fn rel_and_href(attribute: &Regex, tag: &str) -> (Option<String>, Option<String>) {
+    let (mut rel, mut href) = (None, None);
+    for cap in attribute.captures_iter(tag) {
+        let value = cap
+            .get(2)
+            .or_else(|| cap.get(3))
+            .map_or("", |m| m.as_str())
+            .to_string();
+        match cap[1].to_ascii_lowercase().as_str() {
+            "rel" => rel = Some(value.to_ascii_lowercase()),
+            _ => href = Some(value),
+        }
+    }
+    (rel, href)
 }
 
 /// Where the file a page's `href` names can be: next to the page, or where the build serves `/…` from.

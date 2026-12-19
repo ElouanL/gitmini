@@ -1,7 +1,7 @@
 //! `diff_file`, `commit_details` (, ).
 //!
-//! * `build_hunks` (pur): histogram of imara-diff + git slip heuristic, 3 context lines by default (`contextLines`), hunks and lines
-//!   in contract format (`FileDiff`), marker `noeol`.
+//! * `build_hunks` (pur): histogram of imara-diff + git slip heuristic, 3 context lines by default (`contextLines`),
+//!   hunks and lines in contract format (`FileDiff`), marker `noeol`.
 //! * `hunk_to_patch` (pur): patch of** one** hunk for `git apply` (used by `stage_hunk` & co, which never receive any
 //!   patch text of the front).
 //! * `diff_for`: solves both sides according to `DiffSource` (index, worktree converted "to git", trees), applies the
@@ -21,7 +21,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::cache::{commit_key, diff_key};
 use crate::error::{AppError, AppResult, ErrorCode, gix_err};
 use crate::read::refs::fresh_repo;
-use crate::state::{AppState, RepoHandle};
+use crate::state::{AppState, RepoHandle, lock_or_recover};
 use crate::types::{
     ChangeKind, CommitDetails, ConflictView, DiffFileReply, DiffLine, DiffLineKind, DiffSource,
     DiffStats, DiffUnchanged, FileChange, FileDiff, Hunk, Oid, RepoId, Signature, StashPart,
@@ -192,110 +192,146 @@ fn group_changes(changes: &[(Range<u32>, Range<u32>)], ctx: usize) -> Vec<Range<
     groups
 }
 
+/// One side of a diff cut into lines.
+struct SideLines<'a> {
+    lines: Vec<&'a [u8]>,
+    /// The last line lacks its `\n`.
+    noeol: bool,
+}
+
+impl<'a> SideLines<'a> {
+    fn new(lines: Vec<&'a [u8]>) -> Self {
+        let noeol = lines.last().is_some_and(|l| !l.ends_with(b"\n"));
+        Self { lines, noeol }
+    }
+
+    /// Line `i` as a diff line numbered `(old, new)`, then the `noeol` marker if it is the last line of a side that
+    /// lacks its `\n`.
+    fn push(
+        &self,
+        out: &mut Vec<DiffLine>,
+        kind: DiffLineKind,
+        i: usize,
+        (old_no, new_no): (Option<u32>, Option<u32>),
+    ) {
+        out.push(DiffLine {
+            kind,
+            old_no,
+            new_no,
+            text: line_text(self.lines[i]),
+        });
+        if self.noeol && i + 1 == self.lines.len() {
+            out.push(noeol_line());
+        }
+    }
+}
+
+/// Context lines from the old line `cursor.0` (new line `cursor.1`) up to the old line `until`.
+fn push_context(
+    old: &SideLines<'_>,
+    out: &mut Vec<DiffLine>,
+    cursor: (usize, usize),
+    until: usize,
+) {
+    let (mut ob, mut oa) = cursor;
+    while ob < until {
+        let numbers = (Some(ob as u32 + 1), Some(oa as u32 + 1));
+        old.push(out, DiffLineKind::Ctx, ob, numbers);
+        ob += 1;
+        oa += 1;
+    }
+}
+
+/// Lines of one hunk: the context from `start` (old and new line indexes), the lines of each change of the group
+/// and the context up to the old line `end_before`.
+fn hunk_lines(
+    old: &SideLines<'_>,
+    new: &SideLines<'_>,
+    changes: &[(Range<u32>, Range<u32>)],
+    start: (usize, usize),
+    end_before: usize,
+) -> Vec<DiffLine> {
+    let mut lines: Vec<DiffLine> = Vec::new();
+    let mut cursor = start;
+    for (before, after) in changes {
+        push_context(old, &mut lines, cursor, before.start as usize);
+        for i in before.start as usize..before.end as usize {
+            old.push(&mut lines, DiffLineKind::Del, i, (Some(i as u32 + 1), None));
+        }
+        for i in after.start as usize..after.end as usize {
+            new.push(&mut lines, DiffLineKind::Add, i, (None, Some(i as u32 + 1)));
+        }
+        cursor = (before.end as usize, after.end as usize);
+    }
+    push_context(old, &mut lines, cursor, end_before);
+    lines
+}
+
+/// The hunk of one group of `changes`, with `ctx` lines of context around it.
+fn build_hunk(
+    old: &SideLines<'_>,
+    new: &SideLines<'_>,
+    changes: &[(Range<u32>, Range<u32>)],
+    ctx: usize,
+) -> Hunk {
+    let first = &changes[0];
+    let last = &changes[changes.len() - 1];
+    let start_before = (first.0.start as usize).saturating_sub(ctx);
+    let lead = first.0.start as usize - start_before;
+    let start_after = first.1.start as usize - lead;
+    let end_before = (last.0.end as usize + ctx).min(old.lines.len());
+    let end_after = last.1.end as usize + (end_before - last.0.end as usize);
+    let lines = hunk_lines(old, new, changes, (start_before, start_after), end_before);
+
+    let old_count = (end_before - start_before) as u32;
+    let new_count = (end_after - start_after) as u32;
+    // an empty range is anchored on the line before it
+    let old_start = if old_count == 0 {
+        start_before as u32
+    } else {
+        start_before as u32 + 1
+    };
+    let new_start = if new_count == 0 {
+        start_after as u32
+    } else {
+        start_after as u32 + 1
+    };
+    let mut header = format!(
+        "@@ -{} +{} @@",
+        fmt_range(old_start, old_count),
+        fmt_range(new_start, new_count)
+    );
+    if let Some(func) = funcname(&old.lines, start_before) {
+        header.push(' ');
+        header.push_str(&func);
+    }
+    Hunk {
+        header,
+        old_start,
+        old_lines: old_count,
+        new_start,
+        new_lines: new_count,
+        lines,
+    }
+}
+
 /// Line Diff (histogram) from `old` to `new`: hunks with `ctx` context and statistical lines.
 pub fn build_hunks(old: &[u8], new: &[u8], ctx: usize) -> (Vec<Hunk>, DiffStats) {
     let input = InternedInput::new(old, new);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
-    let old_lines: Vec<&[u8]> = input.before.iter().map(|t| input.interner[*t]).collect();
-    let new_lines: Vec<&[u8]> = input.after.iter().map(|t| input.interner[*t]).collect();
-    let old_noeol = old_lines.last().is_some_and(|l| !l.ends_with(b"\n"));
-    let new_noeol = new_lines.last().is_some_and(|l| !l.ends_with(b"\n"));
+    let old_side = SideLines::new(input.before.iter().map(|t| input.interner[*t]).collect());
+    let new_side = SideLines::new(input.after.iter().map(|t| input.interner[*t]).collect());
     let changes: Vec<(Range<u32>, Range<u32>)> =
         diff.hunks().map(|h| (h.before, h.after)).collect();
     let stats = DiffStats {
         added: diff.count_additions(),
         removed: diff.count_removals(),
     };
-
-    let mut hunks = Vec::new();
-    for g in group_changes(&changes, ctx) {
-        let first = &changes[g.start];
-        let last = &changes[g.end - 1];
-        let start_before = (first.0.start as usize).saturating_sub(ctx);
-        let lead = first.0.start as usize - start_before;
-        let start_after = first.1.start as usize - lead;
-        let end_before = (last.0.end as usize + ctx).min(old_lines.len());
-        let end_after = last.1.end as usize + (end_before - last.0.end as usize);
-
-        let mut lines: Vec<DiffLine> = Vec::new();
-        let (mut ob, mut oa) = (start_before, start_after);
-        let ctx_line = |ob: usize, oa: usize, lines: &mut Vec<DiffLine>| {
-            lines.push(DiffLine {
-                kind: DiffLineKind::Ctx,
-                old_no: Some(ob as u32 + 1),
-                new_no: Some(oa as u32 + 1),
-                text: line_text(old_lines[ob]),
-            });
-            if old_noeol && ob + 1 == old_lines.len() {
-                lines.push(noeol_line());
-            }
-        };
-        for (before, after) in &changes[g.clone()] {
-            while ob < before.start as usize {
-                ctx_line(ob, oa, &mut lines);
-                ob += 1;
-                oa += 1;
-            }
-            for i in before.start as usize..before.end as usize {
-                lines.push(DiffLine {
-                    kind: DiffLineKind::Del,
-                    old_no: Some(i as u32 + 1),
-                    new_no: None,
-                    text: line_text(old_lines[i]),
-                });
-                if old_noeol && i + 1 == old_lines.len() {
-                    lines.push(noeol_line());
-                }
-            }
-            for i in after.start as usize..after.end as usize {
-                lines.push(DiffLine {
-                    kind: DiffLineKind::Add,
-                    old_no: None,
-                    new_no: Some(i as u32 + 1),
-                    text: line_text(new_lines[i]),
-                });
-                if new_noeol && i + 1 == new_lines.len() {
-                    lines.push(noeol_line());
-                }
-            }
-            ob = before.end as usize;
-            oa = after.end as usize;
-        }
-        while ob < end_before {
-            ctx_line(ob, oa, &mut lines);
-            ob += 1;
-            oa += 1;
-        }
-
-        let old_count = (end_before - start_before) as u32;
-        let new_count = (end_after - start_after) as u32;
-        let old_start = if old_count == 0 {
-            start_before as u32
-        } else {
-            start_before as u32 + 1
-        };
-        let new_start = if new_count == 0 {
-            start_after as u32
-        } else {
-            start_after as u32 + 1
-        };
-        let func = funcname(&old_lines, start_before)
-            .map(|f| format!(" {f}"))
-            .unwrap_or_default();
-        hunks.push(Hunk {
-            header: format!(
-                "@@ -{} +{} @@{func}",
-                fmt_range(old_start, old_count),
-                fmt_range(new_start, new_count)
-            ),
-            old_start,
-            old_lines: old_count,
-            new_start,
-            new_lines: new_count,
-            lines,
-        });
-    }
+    let hunks = group_changes(&changes, ctx)
+        .into_iter()
+        .map(|g| build_hunk(&old_side, &new_side, &changes[g], ctx))
+        .collect();
     (hunks, stats)
 }
 
@@ -571,27 +607,33 @@ pub fn find_commit<'r>(repo: &'r gix::Repository, id: gix::ObjectId) -> AppResul
     repo.find_commit(id).map_err(|_| commit_not_found(id))
 }
 
-/// The commits at the border of a shallow repository (`<common_dir>/shallow`); empty for any other.
-pub(crate) fn shallow_border(repo: &gix::Repository) -> std::collections::HashSet<gix::ObjectId> {
-    repo.shallow_commits()
-        .ok()
-        .flatten()
-        .map(|c| c.iter().copied().collect())
-        .unwrap_or_default()
+/// The shallow border of `repo`: `None` for a complete repository. A `shallow` file that cannot be read is logged and
+/// leaves the repository read as complete.
+fn shallow_commits(repo: &gix::Repository) -> Option<gix::shallow::Commits> {
+    match repo.shallow_commits() {
+        Ok(commits) => commits,
+        Err(e) => {
+            tracing::debug!(error = %e, "The shallow file cannot be read: the repository is read as complete");
+            None
+        }
+    }
 }
 
-/// Parents of `commit` as the history sees them: none for a commit at the border of a shallow repository, whose parents'
-/// objects are not there (git reads it as a root, and so does the graph).
+/// The commits at the border of a shallow repository (`<common_dir>/shallow`); empty for any other.
+pub(crate) fn shallow_border(repo: &gix::Repository) -> std::collections::HashSet<gix::ObjectId> {
+    shallow_commits(repo).map_or_else(std::collections::HashSet::new, |c| {
+        c.iter().copied().collect()
+    })
+}
+
+/// Parents of `commit` as the history sees them: none for a commit at the border of a shallow repository, whose
+/// parents' objects are not there (git reads it as a root, and so does the graph).
 pub(crate) fn parent_ids_of(
     repo: &gix::Repository,
     commit: &gix::Commit<'_>,
 ) -> Vec<gix::ObjectId> {
     let id = commit.id;
-    let border = repo
-        .shallow_commits()
-        .ok()
-        .flatten()
-        .is_some_and(|c| c.iter().any(|b| *b == id));
+    let border = shallow_commits(repo).is_some_and(|c| c.iter().any(|b| *b == id));
     if border {
         Vec::new()
     } else {
@@ -729,6 +771,17 @@ struct Resolved {
     old_path: Option<String>,
     /// `markers` view of a conflict: the worktree is displayed as is.
     plain: bool,
+    /// The path as stored, see [`real_path`].
+    path: BString,
+}
+
+/// How a diff is read.
+#[derive(Debug, Clone, Copy)]
+struct DiffOptions {
+    /// Lifts the `tooLarge` limits (not the hard one).
+    force: bool,
+    /// Unchanged lines around each change.
+    context: usize,
 }
 
 fn diff_blocking(
@@ -741,25 +794,22 @@ fn diff_blocking(
     let _span = tracing::info_span!("diff").entered();
     let cache_key = immutable_key(source).map(|s| diff_key(&s, path, force, context));
     if let Some(key) = &cache_key {
-        let mut cache = h.cache.lock().unwrap();
+        let mut cache = lock_or_recover(&h.cache);
         cache.sync_shallow(&h.common_dir);
         if let Some(hit) = cache.get_diff(key) {
             return Ok((*hit).clone());
         }
     }
-    let repo = if cache_key.is_some() {
+    let mut repo = if cache_key.is_some() {
         h.thread_repo()
     } else {
         fresh_repo(h)?
     };
-    let mut repo = repo;
     repo.object_cache_size_if_unset(16 * 1024 * 1024);
-    let diff = compute_diff(h, &repo, path, source, force, context)?;
+    let opts = DiffOptions { force, context };
+    let diff = compute_diff(h, &repo, path, source, opts)?;
     if let Some(key) = cache_key {
-        h.cache
-            .lock()
-            .unwrap()
-            .put_diff(key, Arc::new(diff.clone()));
+        lock_or_recover(&h.cache).put_diff(key, Arc::new(diff.clone()));
     }
     Ok(diff)
 }
@@ -769,120 +819,149 @@ fn resolve_sides(
     repo: &gix::Repository,
     path: &str,
     source: &DiffSource,
-) -> AppResult<(Resolved, BString)> {
-    use gix::index::entry::Stage;
-    let open_index = || -> gix::index::File {
-        repo.open_index().unwrap_or_else(|_| {
-            gix::index::File::from_state(
-                gix::index::State::new(repo.object_hash()),
-                repo.index_path(),
-            )
-        })
-    };
+) -> AppResult<Resolved> {
     match source {
         DiffSource::Unstaged | DiffSource::Conflict { .. } => {
-            let index = open_index();
-            let bpath = real_path(&index, path);
-            let wt = |index_mode| worktree_side(repo, &h.workdir, bpath.as_ref(), index_mode);
-            let (old, plain) = match source {
-                DiffSource::Unstaged => (
-                    index_side(&index, bpath.as_ref(), Stage::Unconflicted),
-                    false,
-                ),
-                DiffSource::Conflict {
-                    view: ConflictView::Ours,
-                } => (index_side(&index, bpath.as_ref(), Stage::Ours), false),
-                DiffSource::Conflict {
-                    view: ConflictView::Theirs,
-                } => (index_side(&index, bpath.as_ref(), Stage::Theirs), false),
-                _ => (Side::missing(), true),
-            };
-            let new = wt(old.mode);
-            Ok((
-                Resolved {
-                    old,
-                    new,
-                    old_path: None,
-                    plain,
-                },
-                bpath,
-            ))
+            Ok(resolve_worktree(h, repo, path, source))
         }
-        DiffSource::Staged => {
-            let index = open_index();
-            let bpath = real_path(&index, path);
-            let head_tree = repo.head_tree_id_or_empty().map_err(gix_err)?.detach();
-            let old = tree_entry_side(repo, head_tree, bpath.as_ref())?;
-            let new = index_side(&index, bpath.as_ref(), Stage::Unconflicted);
-            // File added to index: Rename detected against HEAD?
-            let old_path = if !old.exists() && new.exists() && !new.is_gitlink() {
-                staged_rename_source(repo, head_tree, &index, bpath.as_ref())?
-            } else {
-                None
-            };
-            let mut old = old;
-            if let Some(src) = &old_path {
-                old = tree_entry_side(repo, head_tree, BStr::new(src.as_bytes()))?;
-            }
-            Ok((
-                Resolved {
-                    old,
-                    new,
-                    old_path,
-                    plain: false,
-                },
-                bpath,
-            ))
+        DiffSource::Staged => resolve_staged(repo, path),
+        DiffSource::Commit { oid, parent } => resolve_commit(repo, path, oid, *parent),
+        DiffSource::Range { from, to } => resolve_range(repo, path, from, to),
+        DiffSource::Stash { oid, part } => resolve_stash(repo, path, oid, *part),
+    }
+}
+
+/// The index of `repo`, or an empty one when there is none (a repository without a commit, for one).
+fn open_index(repo: &gix::Repository) -> gix::index::File {
+    repo.open_index().unwrap_or_else(|_| {
+        gix::index::File::from_state(
+            gix::index::State::new(repo.object_hash()),
+            repo.index_path(),
+        )
+    })
+}
+
+/// `unstaged` and `conflict`: a side of the index against the worktree file.
+fn resolve_worktree(
+    h: &RepoHandle,
+    repo: &gix::Repository,
+    path: &str,
+    source: &DiffSource,
+) -> Resolved {
+    use gix::index::entry::Stage;
+    let index = open_index(repo);
+    let bpath = real_path(&index, path);
+    let (old, plain) = match source {
+        DiffSource::Unstaged => (
+            index_side(&index, bpath.as_ref(), Stage::Unconflicted),
+            false,
+        ),
+        DiffSource::Conflict {
+            view: ConflictView::Ours,
+        } => (index_side(&index, bpath.as_ref(), Stage::Ours), false),
+        DiffSource::Conflict {
+            view: ConflictView::Theirs,
+        } => (index_side(&index, bpath.as_ref(), Stage::Theirs), false),
+        _ => (Side::missing(), true),
+    };
+    let new = worktree_side(repo, &h.workdir, bpath.as_ref(), old.mode);
+    Resolved {
+        old,
+        new,
+        old_path: None,
+        plain,
+        path: bpath,
+    }
+}
+
+/// `staged`: HEAD against the index.
+fn resolve_staged(repo: &gix::Repository, path: &str) -> AppResult<Resolved> {
+    let index = open_index(repo);
+    let bpath = real_path(&index, path);
+    let head_tree = repo.head_tree_id_or_empty().map_err(gix_err)?.detach();
+    let mut old = tree_entry_side(repo, head_tree, bpath.as_ref())?;
+    let new = index_side(
+        &index,
+        bpath.as_ref(),
+        gix::index::entry::Stage::Unconflicted,
+    );
+    // File added to index: Rename detected against HEAD?
+    let old_path = if !old.exists() && new.exists() && !new.is_gitlink() {
+        staged_rename_source(repo, head_tree, &index, bpath.as_ref())?
+    } else {
+        None
+    };
+    if let Some(src) = &old_path {
+        old = tree_entry_side(repo, head_tree, BStr::new(src.as_bytes()))?;
+    }
+    Ok(Resolved {
+        old,
+        new,
+        old_path,
+        plain: false,
+        path: bpath,
+    })
+}
+
+/// A commit against its `parent`-th parent (the first by default).
+fn resolve_commit(
+    repo: &gix::Repository,
+    path: &str,
+    oid: &str,
+    parent: Option<u32>,
+) -> AppResult<Resolved> {
+    let id = resolve_commit_oid(repo, oid)?;
+    let commit = find_commit(repo, id)?;
+    let parents = parent_ids_of(repo, &commit);
+    let n = parent.unwrap_or(1) as usize;
+    if n == 0 || (n > parents.len() && !(parents.is_empty() && n == 1)) {
+        return Err(AppError::invalid_argument_reason(
+            "parent",
+            "out-of-range",
+            format!("The commit has no parent number {n}."),
+        ));
+    }
+    let new_tree = commit_tree(repo, id)?;
+    let old_tree = parents
+        .get(n - 1)
+        .map(|p| commit_tree(repo, *p))
+        .transpose()?;
+    tree_pair(repo, path, old_tree, Some(new_tree))
+}
+
+fn resolve_range(repo: &gix::Repository, path: &str, from: &str, to: &str) -> AppResult<Resolved> {
+    let from = resolve_commit_oid(repo, from)?;
+    let to = resolve_commit_oid(repo, to)?;
+    tree_pair(
+        repo,
+        path,
+        Some(commit_tree(repo, from)?),
+        Some(commit_tree(repo, to)?),
+    )
+}
+
+/// One part of a stash against the commit it was made on.
+fn resolve_stash(
+    repo: &gix::Repository,
+    path: &str,
+    oid: &str,
+    part: StashPart,
+) -> AppResult<Resolved> {
+    let p = crate::read::refs::stash_parts(repo, oid)?;
+    let base = commit_tree(repo, p.base)?;
+    match part {
+        StashPart::Worktree => tree_pair(repo, path, Some(base), Some(commit_tree(repo, p.stash)?)),
+        StashPart::Index => {
+            let idx = p
+                .index
+                .ok_or_else(|| AppError::not_found("stash", "This stash has no index."))?;
+            tree_pair(repo, path, Some(base), Some(commit_tree(repo, idx)?))
         }
-        DiffSource::Commit { oid, parent } => {
-            let id = resolve_commit_oid(repo, oid)?;
-            let commit = find_commit(repo, id)?;
-            let parents = parent_ids_of(repo, &commit);
-            let n = parent.unwrap_or(1) as usize;
-            if n == 0 || (n > parents.len() && !(parents.is_empty() && n == 1)) {
-                return Err(AppError::invalid_argument_reason(
-                    "parent",
-                    "out-of-range",
-                    format!("The commit has no parent number {n}."),
-                ));
-            }
-            let new_tree = commit_tree(repo, id)?;
-            let old_tree = parents
-                .get(n - 1)
-                .map(|p| commit_tree(repo, *p))
-                .transpose()?;
-            tree_pair(repo, path, old_tree, Some(new_tree))
-        }
-        DiffSource::Range { from, to } => {
-            let from = resolve_commit_oid(repo, from)?;
-            let to = resolve_commit_oid(repo, to)?;
-            tree_pair(
-                repo,
-                path,
-                Some(commit_tree(repo, from)?),
-                Some(commit_tree(repo, to)?),
-            )
-        }
-        DiffSource::Stash { oid, part } => {
-            let p = crate::read::refs::stash_parts(repo, oid)?;
-            let base = commit_tree(repo, p.base)?;
-            match part {
-                StashPart::Worktree => {
-                    tree_pair(repo, path, Some(base), Some(commit_tree(repo, p.stash)?))
-                }
-                StashPart::Index => {
-                    let idx = p
-                        .index
-                        .ok_or_else(|| AppError::not_found("stash", "This stash has no index."))?;
-                    tree_pair(repo, path, Some(base), Some(commit_tree(repo, idx)?))
-                }
-                StashPart::Untracked => {
-                    let u = p.untracked.ok_or_else(|| {
-                        AppError::not_found("stash", "This stash has no untracked files.")
-                    })?;
-                    tree_pair(repo, path, None, Some(commit_tree(repo, u)?))
-                }
-            }
+        StashPart::Untracked => {
+            let u = p.untracked.ok_or_else(|| {
+                AppError::not_found("stash", "This stash has no untracked files.")
+            })?;
+            tree_pair(repo, path, None, Some(commit_tree(repo, u)?))
         }
     }
 }
@@ -893,7 +972,7 @@ fn tree_pair(
     path: &str,
     old_tree: Option<gix::ObjectId>,
     new_tree: Option<gix::ObjectId>,
-) -> AppResult<(Resolved, BString)> {
+) -> AppResult<Resolved> {
     let bpath = BString::from(path);
     let side = |t: Option<gix::ObjectId>| -> AppResult<Side> {
         match t {
@@ -913,15 +992,13 @@ fn tree_pair(
         old = tree_entry_side(repo, ot, BStr::new(src.as_bytes()))?;
         old_path = Some(src);
     }
-    Ok((
-        Resolved {
-            old,
-            new,
-            old_path,
-            plain: false,
-        },
-        bpath,
-    ))
+    Ok(Resolved {
+        old,
+        new,
+        old_path,
+        plain: false,
+        path: bpath,
+    })
 }
 
 /// Source of renaming (or copying) that produced `dest`, if trees detect one.
@@ -979,26 +1056,41 @@ fn compute_diff(
     repo: &gix::Repository,
     path: &str,
     source: &DiffSource,
-    force: bool,
-    context: usize,
+    opts: DiffOptions,
 ) -> AppResult<FileDiff> {
-    let (r, bpath) = resolve_sides(h, repo, path, source)?;
-    let Resolved {
-        old,
-        new,
-        old_path,
-        plain,
-    } = r;
+    let r = resolve_sides(h, repo, path, source)?;
     let in_conflict = matches!(source, DiffSource::Conflict { .. });
-    if !old.exists() && !new.exists() && !in_conflict {
+    if !r.old.exists() && !r.new.exists() && !in_conflict {
         return Err(AppError::not_found(
             "path",
             format!("File not found: {path}"),
         ));
     }
+    let mut base = base_diff(path, &r);
+    if !r.old.exists() && !r.new.exists() {
+        // conflict resolved by file deletion: nothing to display
+        return Ok(sealed(base));
+    }
+    // Submodule: No content, only the two oids.
+    if r.old.is_gitlink() || r.new.is_gitlink() {
+        base.submodule = Some(submodule_diff(h, &r, source));
+        return Ok(sealed(base));
+    }
+    fill_content(&mut base, repo, h, &r, opts)?;
+    Ok(sealed(base))
+}
+
+/// `diff` with its `hash`, the last thing computed.
+fn sealed(mut diff: FileDiff) -> FileDiff {
+    diff.hash = diff_hash(&diff);
+    diff
+}
+
+/// The diff of `path` before any content is read: no hunk, and the modes only if they differ.
+fn base_diff(path: &str, r: &Resolved) -> FileDiff {
     let mut base = FileDiff {
         path: path.to_string(),
-        old_path: old_path.clone(),
+        old_path: r.old_path.clone(),
         old_mode: None,
         new_mode: None,
         binary: false,
@@ -1015,55 +1107,35 @@ fn compute_diff(
         submodule: None,
         lfs_pointer: None,
     };
-    if let (Some(o), Some(n)) = (old.mode, new.mode)
+    if let (Some(o), Some(n)) = (r.old.mode, r.new.mode)
         && o != n
     {
         base.old_mode = Some(o);
         base.new_mode = Some(n);
     }
+    base
+}
 
-    if !old.exists() && !new.exists() {
-        // conflict resolved by file deletion: nothing to display
-        base.hash = diff_hash(&base);
-        return Ok(base);
+/// Size of a side known without reading its content (object header, file metadata).
+fn side_size(repo: &gix::Repository, side: &Side) -> Option<u64> {
+    if !side.exists() {
+        return None;
     }
+    side.size.or_else(|| {
+        side.id
+            .and_then(|id| repo.find_header(id).ok().map(|hd| hd.size()))
+    })
+}
 
-    // Submodule: No content, only the two oids.
-    if old.is_gitlink() || new.is_gitlink() {
-        base.submodule = Some(submodule_diff(h, repo, &old, &new, &bpath, source));
-        base.hash = diff_hash(&base);
-        return Ok(base);
-    }
-
-    // Known sizes without reading the content (object header, file metadata).
-    let size_of = |s: &Side| -> Option<u64> {
-        if !s.exists() {
-            return None;
-        }
-        s.size.or_else(|| {
-            s.id.and_then(|id| repo.find_header(id).ok().map(|hd| hd.size()))
-        })
-    };
-    let (old_size, new_size) = (size_of(&old), size_of(&new));
-    base.old_size = old_size;
-    base.new_size = new_size;
-    let max_size = old_size.unwrap_or(0).max(new_size.unwrap_or(0));
-    if max_size > HARD_LIMIT_BYTES {
-        // A binary remains a binary, regardless of its size: we test it before talking about `tooLarge`.
-        let (binary, lines) = probe_large(repo, h, &old, &new, &bpath, max_size);
-        if binary {
-            base.binary = true;
-        } else {
-            base.too_large = Some(tooled(max_size, lines, true));
-        }
-        base.hash = diff_hash(&base);
-        return Ok(base);
-    }
-
-    // Content converted "to git" (filters, CRLF) by the gix pipeline; binary by attribute or byte NUL.
+/// The content of both sides, converted "to git" (filters, CRLF) by the gix pipeline.
+fn resource_cache(
+    repo: &gix::Repository,
+    h: &RepoHandle,
+    r: &Resolved,
+) -> AppResult<gix::diff::blob::Platform> {
     let roots = WorktreeRoots {
         old_root: None,
-        new_root: new.worktree.then(|| h.workdir.clone()),
+        new_root: r.new.worktree.then(|| h.workdir.clone()),
     };
     let mut platform = repo
         .diff_resource_cache(Mode::ToGit, roots)
@@ -1071,32 +1143,55 @@ fn compute_diff(
     let null = repo.object_hash().null();
     platform
         .set_resource(
-            old.id.unwrap_or(null),
-            old.kind(),
-            bpath.as_ref(),
+            r.old.id.unwrap_or(null),
+            r.old.kind(),
+            r.path.as_ref(),
             gix::diff::blob::ResourceKind::OldOrSource,
             &repo.objects,
         )
         .map_err(gix_err)?;
     platform
         .set_resource(
-            new.id.unwrap_or(null),
-            new.kind(),
-            bpath.as_ref(),
+            r.new.id.unwrap_or(null),
+            r.new.kind(),
+            r.path.as_ref(),
             gix::diff::blob::ResourceKind::NewOrDestination,
             &repo.objects,
         )
         .map_err(gix_err)?;
-    let prepared = match platform.prepare_diff() {
-        Ok(p) => p,
-        Err(_) => {
-            return Err(AppError::not_found(
-                "path",
-                format!("File not found: {path}"),
-            ));
-        }
-    };
+    Ok(platform)
+}
+
+/// The sizes, the verdict (binary, `tooLarge`, LFS pointer) and the hunks of a file with text or binary content.
+fn fill_content(
+    base: &mut FileDiff,
+    repo: &gix::Repository,
+    h: &RepoHandle,
+    r: &Resolved,
+    opts: DiffOptions,
+) -> AppResult<()> {
     use gix::diff::blob::platform::{prepare_diff::Operation, resource::Data};
+    // Known sizes without reading the content (object header, file metadata).
+    let (old_size, new_size) = (side_size(repo, &r.old), side_size(repo, &r.new));
+    base.old_size = old_size;
+    base.new_size = new_size;
+    let max_size = old_size.unwrap_or(0).max(new_size.unwrap_or(0));
+    if max_size > HARD_LIMIT_BYTES {
+        // A binary remains a binary, regardless of its size: we test it before talking about `tooLarge`.
+        let (binary, lines) = probe_large(repo, h, r, max_size);
+        if binary {
+            base.binary = true;
+        } else {
+            base.too_large = Some(tooled(max_size, lines, true));
+        }
+        return Ok(());
+    }
+
+    // Binary by attribute or byte NUL.
+    let mut platform = resource_cache(repo, h, r)?;
+    let prepared = platform
+        .prepare_diff()
+        .map_err(|_| AppError::not_found("path", format!("File not found: {}", base.path)))?;
     let size_from = |d: Data<'_>| -> Option<u64> {
         match d {
             Data::Missing => None,
@@ -1108,15 +1203,25 @@ fn compute_diff(
     base.new_size = size_from(prepared.new.data).or(base.new_size);
     if matches!(prepared.operation, Operation::SourceOrDestinationIsBinary) {
         base.binary = true;
-        base.hash = diff_hash(&base);
-        return Ok(base);
+        return Ok(());
     }
-    let old_bytes = prepared.old.data.as_slice().unwrap_or_default();
-    let new_bytes = prepared.new.data.as_slice().unwrap_or_default();
+    let old_bytes = prepared.old.data.as_slice().unwrap_or(&[]);
+    let new_bytes = prepared.new.data.as_slice().unwrap_or(&[]);
+    apply_content(base, old_bytes, new_bytes, r.plain, opts);
+    Ok(())
+}
+
+/// What the bytes of both sides say: binary, LFS pointer, `tooLarge`, else the hunks.
+fn apply_content(
+    base: &mut FileDiff,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    plain: bool,
+    opts: DiffOptions,
+) {
     if looks_binary(old_bytes) || looks_binary(new_bytes) {
         base.binary = true;
-        base.hash = diff_hash(&base);
-        return Ok(base);
+        return;
     }
     if is_lfs_pointer(old_bytes) || is_lfs_pointer(new_bytes) {
         base.lfs_pointer = Some(true);
@@ -1124,10 +1229,9 @@ fn compute_diff(
 
     let bytes = (old_bytes.len() as u64).max(new_bytes.len() as u64);
     let lines = count_lines(old_bytes).max(count_lines(new_bytes));
-    if !force && (bytes > TOO_LARGE_BYTES || lines > TOO_LARGE_LINES) {
+    if !opts.force && (bytes > TOO_LARGE_BYTES || lines > TOO_LARGE_LINES) {
         base.too_large = Some(tooled(bytes, lines, false));
-        base.hash = diff_hash(&base);
-        return Ok(base);
+        return;
     }
 
     // Lines are shown with `from_utf8_lossy`: an invalid byte (Latin-1 `\xe9`...) would come back as U+FFFD
@@ -1136,25 +1240,16 @@ fn compute_diff(
     if plain {
         base.hunks = build_plain_hunk(new_bytes);
     } else {
-        let (hunks, stats) = build_hunks(old_bytes, new_bytes, context);
+        let (hunks, stats) = build_hunks(old_bytes, new_bytes, opts.context);
         base.hunks = hunks;
         base.stats = stats;
     }
-    base.hash = diff_hash(&base);
-    Ok(base)
 }
 
 /// File beyond the hard limit: `(binary, lines)` without drawing more than necessary. Binary = byte NUL in
 /// The first 8 000 bytes on one side. Up to 64 Mio is read the whole side (line count); beyond, only the
 /// start is read (worktree) or side is ignored (blob: gix does not read partially) and `lines` is 0.
-fn probe_large(
-    repo: &gix::Repository,
-    h: &RepoHandle,
-    old: &Side,
-    new: &Side,
-    path: &BString,
-    max_size: u64,
-) -> (bool, u64) {
+fn probe_large(repo: &gix::Repository, h: &RepoHandle, r: &Resolved, max_size: u64) -> (bool, u64) {
     use std::io::Read;
     const COUNT_CAP: u64 = 64 * 1024 * 1024;
     let probe_side = |s: &Side| -> (bool, u64) {
@@ -1162,7 +1257,7 @@ fn probe_large(
             return (false, 0);
         }
         if s.worktree {
-            let full = h.workdir.join(gix::path::from_bstr(path.as_bstr()));
+            let full = h.workdir.join(gix::path::from_bstr(r.path.as_bstr()));
             if s.size.unwrap_or(0) > COUNT_CAP {
                 let mut head = vec![0u8; BINARY_PROBE];
                 let n = std::fs::File::open(&full)
@@ -1181,19 +1276,13 @@ fn probe_large(
             .map(|o| (looks_binary(&o.data), count_lines(&o.data)))
             .unwrap_or((false, 0))
     };
-    let (ob, ol) = probe_side(old);
-    let (nb, nl) = probe_side(new);
+    let (ob, ol) = probe_side(&r.old);
+    let (nb, nl) = probe_side(&r.new);
     (ob || nb, ol.max(nl))
 }
 
-fn submodule_diff(
-    h: &RepoHandle,
-    repo: &gix::Repository,
-    old: &Side,
-    new: &Side,
-    path: &BString,
-    source: &DiffSource,
-) -> SubmoduleDiff {
+fn submodule_diff(h: &RepoHandle, r: &Resolved, source: &DiffSource) -> SubmoduleDiff {
+    let (old, new) = (&r.old, &r.new);
     let old_oid = old
         .is_gitlink()
         .then(|| old.id.map(|i| i.to_string()))
@@ -1205,14 +1294,13 @@ fn submodule_diff(
     let mut dirty = false;
     if matches!(source, DiffSource::Unstaged) {
         // worktree side : HEAD of submodule extracted, and sound state worktree
-        let sub_dir = h.workdir.join(gix::path::from_bstr(path.as_bstr()));
+        let sub_dir = h.workdir.join(gix::path::from_bstr(r.path.as_bstr()));
         if let Ok(sub) = gix::open(&sub_dir) {
             new_oid = sub.head_id().ok().map(|i| i.to_string());
             dirty = sub.is_dirty().unwrap_or(false);
         } else {
             new_oid = None;
         }
-        let _ = repo;
     }
     SubmoduleDiff {
         old_oid,
@@ -1270,22 +1358,21 @@ pub(crate) fn blob_stats(
     old: Option<gix::ObjectId>,
     new: Option<gix::ObjectId>,
 ) -> BlobStats {
-    let read = |id: Option<gix::ObjectId>| -> Option<Option<Vec<u8>>> {
-        match id {
-            None => Some(None),
-            Some(id) => {
-                let size = repo.find_header(id).ok()?.size();
-                if size > HARD_LIMIT_BYTES {
-                    return None; // trop gros : ni binaire ni compteurs
-                }
-                Some(Some(repo.find_object(id).ok()?.detach().data))
-            }
+    // The content of a side: empty when the side is absent, `None` when it cannot be read or is too big (neither
+    // binary nor counters).
+    let read = |id: Option<gix::ObjectId>| -> Option<Vec<u8>> {
+        let Some(id) = id else {
+            return Some(Vec::new());
+        };
+        let size = repo.find_header(id).ok()?.size();
+        if size > HARD_LIMIT_BYTES {
+            return None;
         }
+        Some(repo.find_object(id).ok()?.detach().data)
     };
     let (Some(o), Some(n)) = (read(old), read(new)) else {
         return (false, None);
     };
-    let (o, n) = (o.unwrap_or_default(), n.unwrap_or_default());
     if looks_binary(&o) || looks_binary(&n) {
         return (true, None);
     }
@@ -1325,6 +1412,112 @@ struct Row {
     new_id: Option<gix::ObjectId>,
 }
 
+/// One side of an entry of a tree comparison: its mode and its object.
+type EntrySide = Option<(gix::object::tree::EntryMode, gix::ObjectId)>;
+
+/// An entry of a tree comparison, flattened out of the `Change` of gix.
+struct RawChange {
+    path: BString,
+    old_path: Option<BString>,
+    kind: ChangeKind,
+    old: EntrySide,
+    new: EntrySide,
+}
+
+/// A change of mode class (file, link, ...) is a type change, any other modification a plain one.
+fn modification_kind(
+    previous: gix::object::tree::EntryMode,
+    current: gix::object::tree::EntryMode,
+) -> ChangeKind {
+    if mode_class(previous.value() as u32) != mode_class(current.value() as u32) {
+        ChangeKind::Typechange
+    } else {
+        ChangeKind::Modified
+    }
+}
+
+fn flatten(change: gix::diff::tree_with_rewrites::Change) -> RawChange {
+    use gix::diff::tree_with_rewrites::Change;
+    let plain = |path: BString, kind: ChangeKind, old: EntrySide, new: EntrySide| RawChange {
+        path,
+        old_path: None,
+        kind,
+        old,
+        new,
+    };
+    match change {
+        Change::Addition {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => plain(location, ChangeKind::Added, None, Some((entry_mode, id))),
+        Change::Deletion {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => plain(location, ChangeKind::Deleted, Some((entry_mode, id)), None),
+        Change::Modification {
+            location,
+            previous_entry_mode,
+            previous_id,
+            entry_mode,
+            id,
+        } => {
+            let kind = modification_kind(previous_entry_mode, entry_mode);
+            let old = Some((previous_entry_mode, previous_id));
+            plain(location, kind, old, Some((entry_mode, id)))
+        }
+        Change::Rewrite {
+            source_location,
+            source_entry_mode,
+            source_id,
+            location,
+            entry_mode,
+            id,
+            copy,
+            ..
+        } => RawChange {
+            path: location,
+            old_path: Some(source_location),
+            kind: if copy {
+                ChangeKind::Copied
+            } else {
+                ChangeKind::Renamed
+            },
+            old: Some((source_entry_mode, source_id)),
+            new: Some((entry_mode, id)),
+        },
+    }
+}
+
+/// The row of a changed file; `None` for a tree entry (its files are listed separately).
+fn row_of(change: gix::diff::tree_with_rewrites::Change) -> Option<Row> {
+    let c = flatten(change);
+    let mode_of = |side: &EntrySide| side.as_ref().map(|(mode, _)| mode.value() as u32);
+    let (old_mode, new_mode) = (mode_of(&c.old), mode_of(&c.new));
+    if old_mode == Some(0o040000) || new_mode == Some(0o040000) {
+        return None;
+    }
+    let submodule = old_mode == Some(MODE_COMMIT) || new_mode == Some(MODE_COMMIT);
+    Some(Row {
+        fc: FileChange {
+            path: c.path.to_str_lossy().into_owned(),
+            old_path: c.old_path.map(|p| p.to_str_lossy().into_owned()),
+            change: c.kind,
+            additions: None,
+            deletions: None,
+            binary: false,
+            submodule: submodule.then_some(true),
+        },
+        path: c.path,
+        submodule,
+        old_id: c.old.map(|(_, id)| id),
+        new_id: c.new.map(|(_, id)| id),
+    })
+}
+
 /// [`tree_changes`] whose line counts stop as soon as `cancel` is raised: the files not yet counted keep
 /// `additions` / `deletions` at `None`. Third boolean: `true` if every count was computed (result cacheable).
 pub fn tree_changes_cancellable(
@@ -1334,108 +1527,8 @@ pub fn tree_changes_cancellable(
     renames: Renames,
     cancel: &AtomicBool,
 ) -> AppResult<(Vec<FileChange>, bool, bool)> {
-    use gix::diff::tree_with_rewrites::Change;
     let changes = raw_tree_changes(repo, old, new, renames)?;
-    let mut rows: Vec<Row> = Vec::with_capacity(changes.len());
-    for c in changes {
-        let (path, old_path, kind, old_mode, new_mode, old_id, new_id) = match c {
-            Change::Addition {
-                location,
-                entry_mode,
-                id,
-                ..
-            } => (
-                location,
-                None,
-                ChangeKind::Added,
-                None,
-                Some(entry_mode),
-                None,
-                Some(id),
-            ),
-            Change::Deletion {
-                location,
-                entry_mode,
-                id,
-                ..
-            } => (
-                location,
-                None,
-                ChangeKind::Deleted,
-                Some(entry_mode),
-                None,
-                Some(id),
-                None,
-            ),
-            Change::Modification {
-                location,
-                previous_entry_mode,
-                previous_id,
-                entry_mode,
-                id,
-            } => {
-                let kind = if mode_class(previous_entry_mode.value() as u32)
-                    != mode_class(entry_mode.value() as u32)
-                {
-                    ChangeKind::Typechange
-                } else {
-                    ChangeKind::Modified
-                };
-                (
-                    location,
-                    None,
-                    kind,
-                    Some(previous_entry_mode),
-                    Some(entry_mode),
-                    Some(previous_id),
-                    Some(id),
-                )
-            }
-            Change::Rewrite {
-                source_location,
-                source_entry_mode,
-                source_id,
-                location,
-                entry_mode,
-                id,
-                copy,
-                ..
-            } => (
-                location,
-                Some(source_location),
-                if copy {
-                    ChangeKind::Copied
-                } else {
-                    ChangeKind::Renamed
-                },
-                Some(source_entry_mode),
-                Some(entry_mode),
-                Some(source_id),
-                Some(id),
-            ),
-        };
-        let mode_of = |m: Option<gix::object::tree::EntryMode>| m.map(|m| m.value() as u32);
-        if mode_of(old_mode) == Some(0o040000) || mode_of(new_mode) == Some(0o040000) {
-            continue; // tree input: its files are listed separately
-        }
-        let submodule =
-            mode_of(old_mode) == Some(MODE_COMMIT) || mode_of(new_mode) == Some(MODE_COMMIT);
-        rows.push(Row {
-            fc: FileChange {
-                path: path.to_str_lossy().into_owned(),
-                old_path: old_path.map(|p| p.to_str_lossy().into_owned()),
-                change: kind,
-                additions: None,
-                deletions: None,
-                binary: false,
-                submodule: submodule.then_some(true),
-            },
-            path,
-            submodule,
-            old_id,
-            new_id,
-        });
-    }
+    let mut rows: Vec<Row> = changes.into_iter().filter_map(row_of).collect();
     rows.sort_by(|a, b| a.path.cmp(&b.path));
     let truncated = rows.len() > MAX_COMMIT_FILES;
     rows.truncate(MAX_COMMIT_FILES);
@@ -1473,17 +1566,37 @@ fn fill_stats(repo: &gix::Repository, rows: &mut [Row], cancel: &AtomicBool) -> 
         }
         return true;
     }
-    // `gix::Repository` is not `Sync`: one thread-local repository per thread, from the same shared handle
-    let shared = repo.clone().into_sync();
-    let ids: Vec<(Option<gix::ObjectId>, Option<gix::ObjectId>)> = jobs
+    let ids: Vec<BlobIds> = jobs
         .iter()
         .map(|i| (rows[*i].old_id, rows[*i].new_id))
         .collect();
+    let results = parallel_blob_stats(repo, &ids, threads, cancel);
+    let mut done = 0;
+    for (k, stats) in results.into_iter().flatten() {
+        apply(&mut rows[jobs[k]], stats);
+        done += 1;
+    }
+    done == jobs.len()
+}
+
+/// The old and the new blob of a file of a tree comparison.
+type BlobIds = (Option<gix::ObjectId>, Option<gix::ObjectId>);
+
+/// [`blob_stats`] of each of `ids` on `threads` threads sharing a counter of jobs: per thread, the `(index in ids,
+/// stats)` it computed. A thread that panicked is logged and counts for nothing: its files stay uncounted.
+fn parallel_blob_stats(
+    repo: &gix::Repository,
+    ids: &[BlobIds],
+    threads: usize,
+    cancel: &AtomicBool,
+) -> Vec<Vec<(usize, BlobStats)>> {
+    // `gix::Repository` is not `Sync`: one thread-local repository per thread, from the same shared handle
+    let shared = repo.clone().into_sync();
     let next = AtomicUsize::new(0);
-    let results: Vec<Vec<(usize, BlobStats)>> = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
-                let (shared, ids, next) = (&shared, &ids, &next);
+                let (shared, next) = (&shared, &next);
                 scope.spawn(move || {
                     let mut repo = shared.to_thread_local();
                     repo.object_cache_size_if_unset(STATS_THREAD_CACHE_BYTES);
@@ -1501,15 +1614,14 @@ fn fill_stats(repo: &gix::Repository, rows: &mut [Row], cancel: &AtomicBool) -> 
             .collect();
         workers
             .into_iter()
-            .map(|w| w.join().unwrap_or_default())
+            .map(|w| {
+                w.join().unwrap_or_else(|_| {
+                    tracing::warn!("A line count thread panicked: its files keep no counts");
+                    Vec::new()
+                })
+            })
             .collect()
-    });
-    let mut done = 0;
-    for (k, stats) in results.into_iter().flatten() {
-        apply(&mut rows[jobs[k]], stats);
-        done += 1;
-    }
-    done == jobs.len()
+    })
 }
 
 //
@@ -1517,7 +1629,10 @@ fn fill_stats(repo: &gix::Repository, rows: &mut [Row], cancel: &AtomicBool) -> 
 //
 
 pub(crate) fn signature_of(sig: gix::actor::SignatureRef<'_>) -> Signature {
-    let time = sig.time().unwrap_or_default();
+    let time = sig.time().unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "Unreadable signature time, read as the epoch");
+        Default::default()
+    });
     Signature {
         name: sig.name.to_str_lossy().into_owned(),
         email: sig.email.to_str_lossy().into_owned(),
@@ -1535,7 +1650,7 @@ pub fn commit_details_blocking(
     let _span = tracing::info_span!("commit_details").entered();
     let key = commit_key(oid, against);
     {
-        let mut cache = h.cache.lock().unwrap();
+        let mut cache = lock_or_recover(&h.cache);
         cache.sync_shallow(&h.common_dir);
         if let Some(hit) = cache.commits.get(&key).cloned() {
             return Ok(hit);
@@ -1576,7 +1691,7 @@ pub fn commit_details_blocking(
         truncated,
     });
     if complete {
-        h.cache.lock().unwrap().commits.put(key, details.clone());
+        lock_or_recover(&h.cache).commits.put(key, details.clone());
     }
     Ok(details)
 }
@@ -1779,7 +1894,13 @@ mod tests {
         let d = sample_diff();
         assert_eq!(d.hunks.len(), 2);
         let p = hunk_to_patch(&d, 1);
-        assert!(p.starts_with("diff --git a/dir/f.txt b/dir/f.txt\n--- a/dir/f.txt\n+++ b/dir/f.txt\n@@ -22,7 +22,7 @@"), "{p}");
+        let header = concat!(
+            "diff --git a/dir/f.txt b/dir/f.txt\n",
+            "--- a/dir/f.txt\n",
+            "+++ b/dir/f.txt\n",
+            "@@ -22,7 +22,7 @@",
+        );
+        assert!(p.starts_with(header), "{p}");
         assert!(p.contains("-line 25\n+TWENTY-FIVE\n"));
         assert!(!p.contains("FIVE\n+") && !p.contains("-line 5\n"));
         assert!(p.ends_with('\n'));
@@ -1792,7 +1913,12 @@ mod tests {
         let mut d = sample_diff();
         d.path = "dir avec espace/é.txt".into();
         let p = hunk_to_patch(&d, 0);
-        assert!(p.starts_with("diff --git a/dir avec espace/é.txt b/dir avec espace/é.txt\n--- a/dir avec espace/é.txt\t\n+++ b/dir avec espace/é.txt\t\n"), "{p}");
+        let header = concat!(
+            "diff --git a/dir avec espace/é.txt b/dir avec espace/é.txt\n",
+            "--- a/dir avec espace/é.txt\t\n",
+            "+++ b/dir avec espace/é.txt\t\n",
+        );
+        assert!(p.starts_with(header), "{p}");
         d.path = "a\"b.txt".into();
         let p = hunk_to_patch(&d, 0);
         assert!(
