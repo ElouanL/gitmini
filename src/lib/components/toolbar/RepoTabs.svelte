@@ -130,7 +130,7 @@
       {@const operation = opFor(owner).inflight}
       {@const branch = worktreeBranch(owner)}
       <div class="tab" class:active={owner === active} role="presentation">
-        <button type="button" role="tab" class="select" id={`repo-tab-${owner.repoId}`}
+        <button type="button" role="tab" class="go" id={`repo-tab-${owner.repoId}`}
           data-testid="repo-tab" data-repo-id={owner.repoId} data-path={owner.info?.workdir}
           aria-selected={owner === active} aria-controls="repo-panel" tabindex={owner === active ? 0 : -1}
           title={owner.info?.workdir} onclick={() => void select(owner)}>
@@ -194,12 +194,13 @@
   }
   /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
   .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; height: 100%; border-radius: var(--radius-md) var(--radius-md) 0 0; color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
-  .tab.active { color: var(--fg); background: var(--bg-elev); box-shadow: inset 1px 0 0 var(--border), inset -1px 0 0 var(--border), inset 0 1px 0 var(--border); }
+  .tab.active { color: var(--fg); background: var(--bg-elev); box-shadow: inset 1px 0 0 var(--border), inset -1px 0 0 var(--border), inset 0 2px 0 var(--accent); }
+  .tab.active .go > :global(svg) { color: var(--accent); }
   .tab:hover:not(.active) { background: var(--control-hover); color: var(--fg); }
   /* A hairline between two resting tabs; none next to the active one, under the pointer or at the end. */
   .tab:not(.active):not(:hover)::after { content: ''; position: absolute; right: -2px; top: 9px; bottom: 9px; width: 1px; background: var(--border); }
   .tab:has(+ .tab.active)::after, .tab:last-child::after { display: none; }
-  .select { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 10px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
+  .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 10px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .name { font-weight: 600; }
   .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
