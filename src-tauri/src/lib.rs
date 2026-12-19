@@ -33,10 +33,10 @@ pub(crate) fn context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 /// Tao (0.35) places the traffic lights where `traffic_light_position` says only when its own view is drawn, and the web
 /// view that covers it never makes it draw. A resize does: a change of the size and back in one go is not seen, and Tao
-/// places the buttons. AppKit puts them back where they were by default whenever the title changes, so this is also done
-/// after each one (`ipc::set_window_title`).
+/// places the buttons. AppKit puts them back where they were by default whenever the title changes, which is why the title
+/// is not changed on macOS (`ipc::set_window_title`).
 #[cfg(target_os = "macos")]
-pub(crate) fn place_traffic_lights<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+fn place_traffic_lights<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
@@ -46,10 +46,9 @@ pub(crate) fn place_traffic_lights<R: tauri::Runtime>(window: &tauri::WebviewWin
     }
 }
 
-/// [`place_traffic_lights`] after each delay (in ms), from another thread: the window may not be laid out, or AppKit not
-/// be done with the title, at the first one.
+/// [`place_traffic_lights`] after each delay (in ms), from another thread: the window may not be laid out at the first one.
 #[cfg(target_os = "macos")]
-pub(crate) fn place_traffic_lights_later<R: tauri::Runtime>(
+fn place_traffic_lights_later<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     delays: &'static [u64],
 ) {

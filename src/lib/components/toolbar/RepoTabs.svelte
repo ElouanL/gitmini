@@ -214,7 +214,7 @@
   .mg.picture, .tab.active .mg.picture { object-fit: contain; background: transparent; -webkit-user-drag: none; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .name { font-weight: 600; }
-  .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
+  .close, .add-button { display: grid; place-items: center; flex: none; padding: 0; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
   /* The close button is part of the tab: it takes the place of the status mark, in the same 24px, on hover or focus. */
   .tail { position: relative; flex: none; width: 24px; height: 24px; margin-right: 4px; }
   .tail .mark, .tail .close { position: absolute; inset: 0; margin: auto; }
