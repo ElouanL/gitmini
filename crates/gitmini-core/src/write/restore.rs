@@ -1,8 +1,8 @@
 //! `discard_restore`: puts files of the trash (`crate::trash`) back in the worktree.
 //!
-//! The content comes from the blob that `backup_files` stored when the file was discarded. It is written as it was: same
-//! bytes, same execute bit, a symbolic link as a link. Only the worktree changes; the index is left alone, so a restored
-//! file shows up as an ordinary local change.
+//! The content comes from the blob that `backup_files` stored when the file was discarded. It is written as it was:
+//! same bytes, same execute bit, a symbolic link as a link. Only the worktree changes; the index is left alone, so a
+//! restored file shows up as an ordinary local change.
 //!
 //! Nothing a restore overwrites is lost: when the file exists with other content, that content is saved to the trash
 //! first (source `restore`), so a restore can itself be taken back from the list.
@@ -201,25 +201,9 @@ fn plan(repo: &RepoHandle, entries: Vec<DiscardedFile>) -> AppResult<Vec<Planned
         let data = git.find_blob(id).map_err(|_| gone())?.data.clone();
         let current = match inspect(&repo.workdir, &entry)? {
             None => Current::Absent,
-            Some(found) => {
-                let same_content = found.content == data;
-                let same_kind = match entry.kind {
-                    DiscardKind::Symlink => found.symlink || !cfg!(unix),
-                    DiscardKind::Executable => !found.symlink && found.executable,
-                    DiscardKind::File => !found.symlink && !found.executable,
-                };
-                if same_content && same_kind {
-                    Current::Identical
-                } else if same_content {
-                    Current::SameContent
-                } else if !found.symlink
-                    && in_index(&git, index.as_ref(), &entry.path, &found.content)
-                {
-                    Current::Tracked
-                } else {
-                    Current::Different
-                }
-            }
+            Some(found) => classify(&found, &entry, &data, |content| {
+                in_index(&git, index.as_ref(), &entry.path, content)
+            }),
         };
         out.push(Planned {
             entry,
@@ -228,6 +212,31 @@ fn plan(repo: &RepoHandle, entries: Vec<DiscardedFile>) -> AppResult<Vec<Planned
         });
     }
     Ok(out)
+}
+
+/// Compares what the worktree holds (`found`) with the entry being restored (`data`). `tracked` tells whether some
+/// bytes are exactly the stage 0 version of the entry's path in the index.
+fn classify(
+    found: &Found,
+    entry: &DiscardedFile,
+    data: &[u8],
+    tracked: impl FnOnce(&[u8]) -> bool,
+) -> Current {
+    let same_content = found.content == data;
+    let same_kind = match entry.kind {
+        DiscardKind::Symlink => found.symlink || !cfg!(unix),
+        DiscardKind::Executable => !found.symlink && found.executable,
+        DiscardKind::File => !found.symlink && !found.executable,
+    };
+    if same_content && same_kind {
+        Current::Identical
+    } else if same_content {
+        Current::SameContent
+    } else if !found.symlink && tracked(&found.content) {
+        Current::Tracked
+    } else {
+        Current::Different
+    }
 }
 
 /// `content` is the stage 0 version of `path` in the index.

@@ -57,15 +57,16 @@ impl Reject {
             Reject::NoEol => AppError::invalid_argument_reason(
                 "lines",
                 "no-eol",
-                "This selection splits a change around a missing newline at the end of the file: select both lines of the change.",
+                "This selection splits a change around a missing newline at the end of the file: select both \
+                 lines of the change.",
             ),
         }
     }
 }
 
 /// Copy of `diff` reduced to hunk `hunk_index` and, when `picked` is given, to those of its lines (indexes into the
-/// hunk's `lines`). Without `picked` the whole hunk is kept: its patch is built the same way, so that it too is anchored
-/// where the hunk sits in the target.
+/// hunk's `lines`). Without `picked` the whole hunk is kept: its patch is built the same way, so that it too is
+/// anchored where the hunk sits in the target.
 pub(super) fn narrow_hunk(
     diff: &FileDiff,
     hunk_index: usize,
@@ -118,6 +119,13 @@ fn changes_of(hunk: &Hunk) -> Vec<u32> {
 
 /// The pure core of [`narrow_hunk`].
 pub(super) fn narrow(hunk: &Hunk, picked: &[u32], dir: Direction) -> Result<Hunk, Reject> {
+    let chosen = chosen_lines(hunk, picked)?;
+    let lines = convert_lines(hunk, &chosen, dir)?;
+    Ok(renumbered(hunk, lines, dir))
+}
+
+/// The picked indexes as a set, after checking that each one is a changed line of the hunk.
+fn chosen_lines(hunk: &Hunk, picked: &[u32]) -> Result<BTreeSet<usize>, Reject> {
     if picked.is_empty() {
         return Err(Reject::Empty);
     }
@@ -130,41 +138,70 @@ pub(super) fn narrow(hunk: &Hunk, picked: &[u32], dir: Direction) -> Result<Hunk
             _ => return Err(Reject::BadLine(i)),
         }
     }
+    Ok(chosen)
+}
 
+/// Sides that ended with a line lacking its end-of-line: nothing may follow on that side.
+#[derive(Default)]
+struct Ended {
+    old: bool,
+    new: bool,
+}
+
+impl Ended {
+    /// A "no newline" marker applies to the sides of the line it follows (already converted).
+    fn mark(&mut self, after: Option<DiffLineKind>) {
+        match after {
+            Some(DiffLineKind::Ctx) => (self.old, self.new) = (true, true),
+            Some(DiffLineKind::Del) => self.old = true,
+            Some(DiffLineKind::Add) => self.new = true,
+            _ => {}
+        }
+    }
+
+    /// Whether a line of `kind` would come after the end of one of its sides.
+    fn blocks(&self, kind: DiffLineKind) -> bool {
+        let on_old = matches!(kind, DiffLineKind::Ctx | DiffLineKind::Del);
+        let on_new = matches!(kind, DiffLineKind::Ctx | DiffLineKind::Add);
+        (on_old && self.old) || (on_new && self.new)
+    }
+}
+
+/// What a line becomes in the patch: itself, a context line, or nothing (see the table at the top of this file).
+fn converted_kind(dir: Direction, kind: DiffLineKind, pick: bool) -> Option<DiffLineKind> {
+    match (dir, kind, pick) {
+        (_, DiffLineKind::Ctx, _) => Some(DiffLineKind::Ctx),
+        (_, k, true) => Some(k),
+        (Direction::Forward, DiffLineKind::Add, false)
+        | (Direction::Reverse, DiffLineKind::Del, false) => None,
+        (Direction::Forward, DiffLineKind::Del, false)
+        | (Direction::Reverse, DiffLineKind::Add, false) => Some(DiffLineKind::Ctx),
+        (_, k, false) => Some(k),
+    }
+}
+
+/// The lines of the narrowed hunk: each unpicked change is turned into context or dropped, as the target needs.
+fn convert_lines(
+    hunk: &Hunk,
+    chosen: &BTreeSet<usize>,
+    dir: Direction,
+) -> Result<Vec<DiffLine>, Reject> {
     let mut out: Vec<DiffLine> = Vec::with_capacity(hunk.lines.len());
     // A "no newline" marker belongs to the line before it: it is emitted only if that line is.
     let mut emitted_last = false;
-    // Sides that ended with a line lacking its end-of-line: nothing may follow on that side.
-    let (mut old_ended, mut new_ended) = (false, false);
+    let mut ended = Ended::default();
     for (i, line) in hunk.lines.iter().enumerate() {
         if line.kind == DiffLineKind::Noeol {
             if emitted_last {
-                // The marker applies to the sides of the line it follows (already converted).
-                match out.last().map(|l| l.kind) {
-                    Some(DiffLineKind::Ctx) => (old_ended, new_ended) = (true, true),
-                    Some(DiffLineKind::Del) => old_ended = true,
-                    Some(DiffLineKind::Add) => new_ended = true,
-                    _ => {}
-                }
+                ended.mark(out.last().map(|l| l.kind));
                 out.push(line.clone());
             }
             continue;
         }
-        let pick = chosen.contains(&i);
-        let kind = match (dir, line.kind, pick) {
-            (_, DiffLineKind::Ctx, _) => Some(DiffLineKind::Ctx),
-            (_, k, true) => Some(k),
-            (Direction::Forward, DiffLineKind::Add, false)
-            | (Direction::Reverse, DiffLineKind::Del, false) => None,
-            (Direction::Forward, DiffLineKind::Del, false)
-            | (Direction::Reverse, DiffLineKind::Add, false) => Some(DiffLineKind::Ctx),
-            (_, k, false) => Some(k),
-        };
+        let kind = converted_kind(dir, line.kind, chosen.contains(&i));
         emitted_last = kind.is_some();
         let Some(kind) = kind else { continue };
-        let on_old = matches!(kind, DiffLineKind::Ctx | DiffLineKind::Del);
-        let on_new = matches!(kind, DiffLineKind::Ctx | DiffLineKind::Add);
-        if (on_old && old_ended) || (on_new && new_ended) {
+        if ended.blocks(kind) {
             return Err(Reject::NoEol);
         }
         out.push(DiffLine {
@@ -172,8 +209,12 @@ pub(super) fn narrow(hunk: &Hunk, picked: &[u32], dir: Direction) -> Result<Hunk
             ..line.clone()
         });
     }
+    Ok(out)
+}
 
-    let count = |f: fn(DiffLineKind) -> bool| out.iter().filter(|l| f(l.kind)).count() as u32;
+/// `hunk` with its lines replaced by `lines` and its header rebuilt around them.
+fn renumbered(hunk: &Hunk, lines: Vec<DiffLine>, dir: Direction) -> Hunk {
+    let count = |f: fn(DiffLineKind) -> bool| lines.iter().filter(|l| f(l.kind)).count() as u32;
     let old_lines = count(|k| matches!(k, DiffLineKind::Ctx | DiffLineKind::Del));
     let new_lines = count(|k| matches!(k, DiffLineKind::Ctx | DiffLineKind::Add));
     // The side the patch is applied to keeps its numbers (the hunk sits there for real); the other side starts at
@@ -188,19 +229,25 @@ pub(super) fn narrow(hunk: &Hunk, picked: &[u32], dir: Direction) -> Result<Hunk
             (start_for(old_lines, at), hunk.new_start)
         }
     };
-    let heading = hunk
-        .header
-        .strip_prefix("@@")
-        .and_then(|rest| rest.find("@@").map(|i| &rest[i + 2..]))
-        .unwrap_or("");
-    Ok(Hunk {
-        header: format!("@@ -{old_start},{old_lines} +{new_start},{new_lines} @@{heading}"),
+    Hunk {
+        header: format!(
+            "@@ -{old_start},{old_lines} +{new_start},{new_lines} @@{}",
+            heading_of(&hunk.header)
+        ),
         old_start,
         old_lines,
         new_start,
         new_lines,
-        lines: out,
-    })
+        lines,
+    }
+}
+
+/// What follows the closing `@@` of a hunk header (the function context git prints there, with its leading space).
+fn heading_of(header: &str) -> &str {
+    header
+        .strip_prefix("@@")
+        .and_then(|rest| rest.find("@@").map(|i| &rest[i + 2..]))
+        .unwrap_or("")
 }
 
 /// First line the hunk covers in its target file (a zero-length range is written as the line before it).
