@@ -154,11 +154,3 @@ export function summarize(rows: readonly TodoRow[]): TodoSummary {
     dropped: rows.filter((r) => r.action === 'drop').length,
   };
 }
-
-/**
- * `true` if the list is identical to the original (same order, all `pick`, no message entered): nothing will change.
- */
-export function isUnchanged(original: readonly TodoPreviewItem[], rows: readonly TodoRow[]): boolean {
-  if (original.length !== rows.length) return false;
-  return rows.every((r, i) => r.item.oid === original[i]!.oid && r.action === 'pick');
-}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTops, FALLBACK_VIEWPORT, rowAt, shouldVirtualize, windowFromTops, windowRange } from './virtual';
+import { buildTops, FALLBACK_VIEWPORT, rowAt, windowFromTops, windowRange } from './virtual';
 
 describe("windowRange (lines 28 px)", () => {
   it("window visible plus margin", () => {
@@ -56,14 +56,5 @@ describe('hauteurs variables (diff)', () => {
     const w = windowFromTops({ tops: big.tops, scrollTop: 200_000, viewport: 800 });
     expect(w.end - w.first).toBeLessThan(70);
     expect(w.first).toBeGreaterThan(9_900);
-  });
-});
-
-describe('seuils', () => {
-  it("lists from 500, diff from 2,000", () => {
-    expect(shouldVirtualize(499, 500)).toBe(false);
-    expect(shouldVirtualize(500, 500)).toBe(true);
-    expect(shouldVirtualize(1999, 2000)).toBe(false);
-    expect(shouldVirtualize(2000, 2000)).toBe(true);
   });
 });

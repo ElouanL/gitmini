@@ -34,11 +34,6 @@ export function nextLoginState(state: LoginState, ev: LoginEvent): LoginState {
   }
 }
 
-/** Terminal states: the poll loop stops. `expired`, `denied` and `error` offer `github-login-retry-btn`. */
-export function isTerminalLoginState(state: LoginState): boolean {
-  return state !== 'starting' && state !== 'waiting';
-}
-
 export function canRetryLogin(state: LoginState): boolean {
   return state === 'expired' || state === 'denied' || state === 'error';
 }

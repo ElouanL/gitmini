@@ -1,7 +1,7 @@
 // Pure logic of the file history: which name a file is looked up under, how a commit of the list reads, paging.
 import { t, tp } from '$i18n/index';
-import { formatDate, formatRelative, shortOid } from '$lib/format';
-import type { ChangeKind, DiffSource, FileLogEntry, FileStatus } from '$lib/ipc/types';
+import { formatDate } from '$lib/format';
+import type { ChangeKind, FileLogEntry, FileStatus } from '$lib/ipc/types';
 
 export const CHANGE_LETTER: Record<ChangeKind, string> = {
   added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', typechange: 'T', untracked: 'U',
@@ -35,11 +35,6 @@ export function entryParent(entry: Pick<FileLogEntry, 'parent'>): number | null 
   return entry.parent !== null && entry.parent > 1 ? entry.parent : null;
 }
 
-/** The `commit` diff source that shows what an entry changed (against the parent the backend computed it with). */
-export function entryDiffSource(entry: Pick<FileLogEntry, 'oid' | 'parent'>): DiffSource {
-  return { kind: 'commit', oid: entry.oid, parent: entryParent(entry) };
-}
-
 /**
  * `list` followed by the entries of `page` it does not hold yet (clocks that disagree can make the walk meet a commit
  * twice).
@@ -53,22 +48,6 @@ export function appendEntries(list: readonly FileLogEntry[], page: readonly File
     fresh.push(e);
   }
   return fresh.length === 0 ? [...list] : [...list, ...fresh];
-}
-
-/**
- * The oid `delta` places from `oid` in `list` (clamped), `null` for an empty list; an unknown `oid` starts from the
- * first entry.
- */
-export function stepSelection(list: readonly FileLogEntry[], oid: string | null, delta: number): string | null {
-  if (list.length === 0) return null;
-  const at = oid === null ? -1 : list.findIndex((e) => e.oid === oid);
-  const next = Math.min(list.length - 1, Math.max(0, (at < 0 ? (delta > 0 ? -1 : list.length) : at) + delta));
-  return list[next]!.oid;
-}
-
-/** `abc1234 · Alice Martin · 3 days ago`. */
-export function entryLine(entry: Pick<FileLogEntry, 'oid' | 'author'>, now: number = Date.now()): string {
-  return [shortOid(entry.oid), entry.author.name, formatRelative(entry.author.time, now)].join(' · ');
 }
 
 /** Full date of an entry, for its tooltip. */

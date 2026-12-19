@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GithubLoginPoll, GithubLoginStart } from '$lib/ipc/types';
-import { canRetryLogin, driveDeviceFlow, isTerminalLoginState, nextLoginState, type LoginState } from './device-flow';
+import { canRetryLogin, driveDeviceFlow, nextLoginState, type LoginState } from './device-flow';
 
 const START: GithubLoginStart = { loginId: 'l1', userCode: 'ABCD-1234', verificationUri: 'http://x/login/device', expiresIn: 900, interval: 1 };
 const poll = (status: GithubLoginPoll['status'], login?: string): GithubLoginPoll => ({ status, interval: 1, login: login ?? null });
@@ -22,10 +22,7 @@ describe('nextLoginState : table de 10', () => {
   it("terminal states: unchanged", () => {
     for (const s of ['success', 'expired', 'denied', 'error'] as LoginState[]) {
       expect(nextLoginState(s, { type: 'poll', status: 'pending' })).toBe(s);
-      expect(isTerminalLoginState(s)).toBe(true);
     }
-    expect(isTerminalLoginState('starting')).toBe(false);
-    expect(isTerminalLoginState('waiting')).toBe(false);
   });
   it("github-login-retry-btn: expired, denied, error only", () => {
     expect(['starting', 'waiting', 'success', 'expired', 'denied', 'error'].filter((s) => canRetryLogin(s as LoginState))).toEqual(['expired', 'denied', 'error']);

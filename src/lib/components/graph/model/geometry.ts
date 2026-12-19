@@ -111,11 +111,6 @@ export function rowWindow(vTop: number, viewH: number, pool: number, vrowCount: 
   return { firstVisible, lastVisible, first, last: first + Math.max(pool, 1) - 1 };
 }
 
-/** Ordained (px, in viewport) from the top of the `vrow` virtual line. */
-export function vrowTop(vrow: number, vTop: number): number {
-  return vrow * ROW_H - vTop;
-}
-
 /** Virtual line under the `y` command (px from the top of the viewport). */
 export function vrowAtY(y: number, vTop: number): number {
   return Math.floor((y + vTop) / ROW_H);

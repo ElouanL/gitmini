@@ -34,11 +34,6 @@ export interface LabelLayout {
 /** Labels shown on the row itself; the others open as a list over it. */
 const MAX_SHOWN_PILLS = 1;
 
-/** Name of the `<remote>/<name>` remote branch of a `refs/remotes/<remote>/<name>` ref. */
-export function remoteShortName(fullRef: string): string {
-  return fullRef.startsWith('refs/remotes/') ? fullRef.slice('refs/remotes/'.length) : fullRef;
-}
-
 function part(l: RefLabel, text = l.name): PillPart {
   return { ref: l.fullRef, kind: l.kind, text, isHead: l.isHead, branch: l.kind === "local" || l.kind === 'remote' };
 }

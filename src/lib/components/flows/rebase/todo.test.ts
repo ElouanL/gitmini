@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TodoAction, TodoPreviewItem } from '$lib/ipc/types';
-import { buildRows, isUnchanged, summarize, toTodoItems, validateTodo, type TodoEdits } from './todo';
+import { buildRows, summarize, toTodoItems, validateTodo, type TodoEdits } from './todo';
 
 const item = (n: number, summary: string, message = summary): TodoPreviewItem => ({
   oid: n.toString(16).padStart(40, '0'), shortOid: n.toString(16).padStart(7, '0'), summary, message, author: 'Bot', pushed: false,
@@ -115,16 +115,10 @@ describe('toTodoItems', () => {
   });
 });
 
-describe("summarize and isUnchanged", () => {
+describe("summarize", () => {
   it("5 commits → 3 commits (groupe de 3) ; 1 deleted", () => {
     const rows = buildRows([A, FX, B, D, C], acts({ [FX.oid]: 'fixup', [B.oid]: 'squash', [C.oid]: 'drop' }), none);
     expect(summarize(rows)).toEqual({ before: 5, after: 2, dropped: 1 });
     expect(summarize(buildRows([A, FX, B, D, C], acts({ [FX.oid]: 'fixup', [B.oid]: 'squash' }), none))).toEqual({ before: 5, after: 3, dropped: 0 });
-  });
-
-  it("detects an unchanged list", () => {
-    expect(isUnchanged(ORIGINAL, buildRows(ORIGINAL, acts(), none))).toBe(true);
-    expect(isUnchanged(ORIGINAL, buildRows([B, A, C, FX, D], acts(), none))).toBe(false);
-    expect(isUnchanged(ORIGINAL, buildRows(ORIGINAL, acts({ [A.oid]: 'reword' }), none))).toBe(false);
   });
 });

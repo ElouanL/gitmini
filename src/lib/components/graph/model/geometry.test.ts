@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_SCROLL_PX, OVERSCAN, ROW_H, columnLayout, estimateRowCount, graphWidth, hiddenLanes, laneX, pageStep, poolSize, rowWindow, scrollMapping,
-  scrollToVrow, vrowAtY, vrowTop,
+  scrollToVrow, vrowAtY,
 } from './geometry';
 
 describe('colonne Graphe', () => {
@@ -90,8 +90,7 @@ describe("scrolling", () => {
     expect(m.scale).toBeCloseTo((1_300_000 * ROW_H) / MAX_SCROLL_PX, 6);
     expect(m.height * m.scale).toBeCloseTo(1_300_000 * ROW_H, 0);
   });
-  it("orderly and line under a point (pure collision test)", () => {
-    expect(vrowTop(10, 280)).toBe(0);
+  it("the virtual line under a point (pure collision test)", () => {
     expect(vrowAtY(0, 280)).toBe(10);
     expect(vrowAtY(27, 280)).toBe(10);
     expect(vrowAtY(28, 280)).toBe(11);

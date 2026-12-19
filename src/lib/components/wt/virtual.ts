@@ -75,7 +75,3 @@ export function windowFromTops(o: VariableWindowInput): RowWindow {
   const last = rowAt(o.tops, scrollTop + viewport);
   return { first, end: Math.min(count, last + 1 + overscan) };
 }
-
-export function shouldVirtualize(count: number, threshold: number): boolean {
-  return count >= threshold;
-}
