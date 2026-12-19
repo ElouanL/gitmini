@@ -198,7 +198,7 @@
     mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   }
   /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
-  .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
+  .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 112px; max-width: 250px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
   .tab.active { color: var(--fg); background: var(--bg-raised); box-shadow: var(--shadow-tab); }
   .tab:hover:not(.active) { background: var(--control-hover); color: var(--fg); }
   .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 6px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }

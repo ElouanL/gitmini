@@ -123,7 +123,7 @@ pub fn run() {
                     window = window
                         .title_bar_style(tauri::TitleBarStyle::Overlay)
                         .hidden_title(true)
-                        .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+                        .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0));
                 }
                 if perf.is_some() {
                     window = window.initialization_script(perf::INIT_SCRIPT);
