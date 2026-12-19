@@ -118,25 +118,24 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
     // Local: what is drawn is what git lists, and the levels and positions are those of the folders.
     const local = await rows(tree(app, 'Local'));
     expect(brief(local)).toEqual([
-      ['refs/heads/main', 1, 1, 4, null],
-      ['bugfix', 1, 2, 4, true],
+      ['bugfix', 1, 1, 4, true],
       ['refs/heads/bugfix/crash', 2, 1, 2, null],
       ['refs/heads/bugfix/typo', 2, 2, 2, null],
-      ['epic', 1, 3, 4, true],
+      ['epic', 1, 2, 4, true],
       ['refs/heads/epic/login', 2, 1, 2, null],
       ['epic/ui', 2, 2, 2, true],
       ['refs/heads/epic/ui/button', 3, 1, 2, null],
       ['refs/heads/epic/ui/modal', 3, 2, 2, null],
-      ['refs/heads/feature', 1, 4, 4, null],
+      ['refs/heads/feature', 1, 3, 4, null],
+      ['refs/heads/main', 1, 4, 4, null],
     ]);
     expect(positionProblems(local)).toEqual([]);
     const branches = repo.git('for-each-ref', '--format=%(refname)', 'refs/heads').split('\n');
     expect(local.map((r) => r.key).filter((k) => k.startsWith('refs/')).sort()).toEqual([...branches].sort());
-    expect(local.map((r) => r.text)).toEqual(['main ↓2', 'bugfix (2)', 'crash', 'typo', 'epic (3)', 'login', 'ui (2)', 'button', 'modal', 'feature']);
+    expect(local.map((r) => r.text)).toEqual(['bugfix (2)', 'crash', 'typo', 'epic (3)', 'login', 'ui (2)', 'button', 'modal', 'feature', 'main ↓2']);
     await expect(tree(app, 'Local')).toMatchAriaSnapshot(`
       - tree "Local":
         - /children: equal
-        - treeitem /^main .*current branch$/ [level=1]
         - treeitem "bugfix (2)" [expanded] [level=1]
         - treeitem "crash" [level=2]
         - treeitem "typo" [level=2]
@@ -146,6 +145,7 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
         - treeitem "button" [level=3]
         - treeitem "modal" [level=3]
         - treeitem "feature" [level=1]
+        - treeitem /^main .*current branch$/ [level=1]
     `);
     // The row shows the last segment; the full name is what a screen reader gets as the description.
     await expect(tree(app, 'Local').getByRole('treeitem', { name: 'button', exact: true })).toHaveAccessibleDescription('epic/ui/button');
@@ -201,12 +201,12 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
     await expect(epic).toHaveAttribute('aria-expanded', 'false');
     await expect(local.getByRole('treeitem', { name: 'login' })).toHaveCount(0);
     expect(brief(await rows(local))).toEqual([
-      ['refs/heads/main', 1, 1, 4, null],
-      ['bugfix', 1, 2, 4, true],
+      ['bugfix', 1, 1, 4, true],
       ['refs/heads/bugfix/crash', 2, 1, 2, null],
       ['refs/heads/bugfix/typo', 2, 2, 2, null],
-      ['epic', 1, 3, 4, false],
-      ['refs/heads/feature', 1, 4, 4, null],
+      ['epic', 1, 2, 4, false],
+      ['refs/heads/feature', 1, 3, 4, null],
+      ['refs/heads/main', 1, 4, 4, null],
     ]);
     await expectValidTrees(app, 'epic folded');
     // The other lists have their own folders: the remote `epic` and the local one are not the same state.
@@ -245,11 +245,11 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
     await app.click('sidebar-folder-item', folder('local', 'epic/ui'));
     await expect(local.getByRole('treeitem', { name: 'ui (2)' })).toHaveAttribute('aria-expanded', 'false');
     await expect(local.getByRole('treeitem', { name: 'button', exact: true })).toHaveCount(0);
-    expect(brief(await rows(local)).slice(4, 8)).toEqual([
-      ['epic', 1, 3, 4, true],
+    expect(brief(await rows(local)).slice(3, 7)).toEqual([
+      ['epic', 1, 2, 4, true],
       ['refs/heads/epic/login', 2, 1, 2, null],
       ['epic/ui', 2, 2, 2, false],
-      ['refs/heads/feature', 1, 4, 4, null],
+      ['refs/heads/feature', 1, 3, 4, null],
     ]);
     await expectValidTrees(app, 'epic/ui folded');
     // Closing the parent hides the whole subtree and keeps what the child had: it is still closed when the parent opens.
@@ -315,15 +315,15 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
       }),
     );
     expect(order).toEqual([
-      'refs/heads/main', 'bugfix', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'epic', 'refs/heads/epic/login', 'epic/ui', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature',
+      'bugfix', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'epic', 'refs/heads/epic/login', 'epic/ui', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature', 'refs/heads/main',
       'origin', 'refs/remotes/origin/dev', 'epic', 'refs/remotes/origin/epic/login', 'epic/ui', 'refs/remotes/origin/epic/ui/button', 'refs/remotes/origin/main',
       'refs/tags/v1.0', 'release', 'refs/tags/release/1.1', 'refs/tags/release/1.0',
       'stash@{0}', 'stash@{1}',
     ]);
 
-    // One tab stop for the whole sidebar's rows, on the first (the current branch) until the focus goes elsewhere; it follows the focus.
+    // One tab stop for the whole sidebar's rows, on the first one (the branches are by name, the current one keeps its place) until the focus goes elsewhere; it follows the focus.
     await expect(stops).toHaveCount(1);
-    await expect(stops).toHaveAttribute('data-ref', 'refs/heads/main');
+    await expect(stops).toHaveAttribute('data-folder', 'bugfix');
     await app.click('sidebar-branch-item', { ref: 'refs/heads/epic/login' });
     await expect(stops).toHaveCount(1);
     await expect(stops).toHaveAttribute('data-ref', 'refs/heads/epic/login');
@@ -352,7 +352,7 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
     await app.press('End');
     await expect.poll(() => focusedKey(app)).toBe('stash@{1}');
     await app.press('Home');
-    await expect.poll(() => focusedKey(app)).toBe('refs/heads/main');
+    await expect.poll(() => focusedKey(app)).toBe('bugfix');
     await app.press('PageDown');
     await expect.poll(() => focusedKey(app)).toBe(order[10]);
     await app.press('PageDown');
@@ -361,7 +361,7 @@ test.describe('UI-12 — Sidebar: accessibility of the prefix folders', () => {
     await expect.poll(() => focusedKey(app)).toBe(order[10]);
 
     // Folding changes the walk: the rows of a closed folder are not there to be visited.
-    await app.press('Home', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown'); // epic (local)
+    await app.press('Home', 'ArrowDown', 'ArrowDown', 'ArrowDown'); // bugfix, crash, typo, epic (local)
     await expect.poll(() => focusedKey(app)).toBe('epic');
     await app.press('ArrowLeft');
     await expect(app.byTid('sidebar-branch-item', { ref: 'refs/heads/epic/login' })).toHaveCount(0);
@@ -478,14 +478,14 @@ test.describe('UI-12 — Sidebar: the filter, beyond the lists of branches and t
     await expect(status).toHaveText('');
     await expect(app.byTid('sidebar-filter-input')).toHaveValue('');
     expect(brief(await rows(tree(app, 'Local')))).toEqual([
-      ['refs/heads/main', 1, 1, 4, null],
-      ['bugfix', 1, 2, 4, false],
-      ['epic', 1, 3, 4, true],
+      ['bugfix', 1, 1, 4, false],
+      ['epic', 1, 2, 4, true],
       ['refs/heads/epic/login', 2, 1, 2, null],
       ['epic/ui', 2, 2, 2, true],
       ['refs/heads/epic/ui/button', 3, 1, 2, null],
       ['refs/heads/epic/ui/modal', 3, 2, 2, null],
-      ['refs/heads/feature', 1, 4, 4, null],
+      ['refs/heads/feature', 1, 3, 4, null],
+      ['refs/heads/main', 1, 4, 4, null],
     ]);
     await expect(tree(app, 'Tags')).toBeVisible();
     await expect(app.byTid('sidebar-stash-item')).toHaveCount(2);
@@ -605,26 +605,27 @@ test.describe('UI-12 — Sidebar: refs changed from outside', () => {
     repo.git('branch', 'epic/extra', 'main');
     await expect(local.getByRole('treeitem', { name: 'epic (4)' }), 'the sidebar should follow a branch created from outside').toHaveAttribute('aria-expanded', 'false');
     await expect(app.byTid('sidebar-branch-item', { ref: 'refs/heads/epic/extra' })).toHaveCount(0);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(8)');
+    await expect(app.byTid('sidebar-local-count')).toHaveText('8');
     await expectValidTrees(app, 'branch added to a closed folder');
 
     // A prefix with one branch is already a folder, and a second branch does not move it.
     repo.git('branch', 'solo/one', 'main');
     await expect(local.getByRole('treeitem', { name: 'solo (1)' })).toHaveAttribute('aria-expanded', 'true');
     expect(brief(await rows(local))).toEqual([
-      ['refs/heads/main', 1, 1, 5, null],
-      ['bugfix', 1, 2, 5, true],
+      ['bugfix', 1, 1, 5, true],
       ['refs/heads/bugfix/crash', 2, 1, 2, null],
       ['refs/heads/bugfix/typo', 2, 2, 2, null],
-      ['epic', 1, 3, 5, false],
-      ['refs/heads/feature', 1, 4, 5, null],
+      ['epic', 1, 2, 5, false],
+      ['refs/heads/feature', 1, 3, 5, null],
+      ['refs/heads/main', 1, 4, 5, null],
       ['solo', 1, 5, 5, true],
       ['refs/heads/solo/one', 2, 1, 1, null],
     ]);
     repo.git('branch', 'solo/two', 'main');
     await expect(local.getByRole('treeitem', { name: 'solo (2)' })).toBeVisible();
-    expect(brief(await rows(local)).slice(5)).toEqual([
-      ['refs/heads/feature', 1, 4, 5, null],
+    expect(brief(await rows(local)).slice(4)).toEqual([
+      ['refs/heads/feature', 1, 3, 5, null],
+      ['refs/heads/main', 1, 4, 5, null],
       ['solo', 1, 5, 5, true],
       ['refs/heads/solo/one', 2, 1, 2, null],
       ['refs/heads/solo/two', 2, 2, 2, null],
@@ -635,19 +636,19 @@ test.describe('UI-12 — Sidebar: refs changed from outside', () => {
     // The folder goes with its last branch and the others close ranks.
     repo.git('branch', '-D', 'solo/one', 'solo/two');
     await expect(local.getByRole('treeitem', { name: /^solo/ })).toHaveCount(0);
-    await expect(app.byTid('sidebar-local-count')).toHaveText('(8)'); // epic/extra is still there
+    await expect(app.byTid('sidebar-local-count')).toHaveText('8'); // epic/extra is still there
     expect(brief(await rows(local))).toEqual([
-      ['refs/heads/main', 1, 1, 4, null],
-      ['bugfix', 1, 2, 4, true],
+      ['bugfix', 1, 1, 4, true],
       ['refs/heads/bugfix/crash', 2, 1, 2, null],
       ['refs/heads/bugfix/typo', 2, 2, 2, null],
-      ['epic', 1, 3, 4, false],
-      ['refs/heads/feature', 1, 4, 4, null],
+      ['epic', 1, 2, 4, false],
+      ['refs/heads/feature', 1, 3, 4, null],
+      ['refs/heads/main', 1, 4, 4, null],
     ]);
     // Opened, the folder has the new branch among its own, in order, with the right positions.
     await app.click('sidebar-folder-item', folder('local', 'epic'));
-    expect(brief(await rows(local)).slice(4, 9)).toEqual([
-      ['epic', 1, 3, 4, true],
+    expect(brief(await rows(local)).slice(3, 8)).toEqual([
+      ['epic', 1, 2, 4, true],
       ['refs/heads/epic/extra', 2, 1, 3, null],
       ['refs/heads/epic/login', 2, 2, 3, null],
       ['epic/ui', 2, 3, 3, true],

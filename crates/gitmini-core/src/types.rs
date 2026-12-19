@@ -131,6 +131,43 @@ pub struct LogPage {
     /// when the history is complete. Each is a root of the graph; the front displays "Incomplete History:
     /// objet <sha7> illisible ».
     pub missing: Vec<Oid>,
+    /// Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
+    /// rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
+    /// `null` (or absent) when no filter was asked for, which is the usual page.
+    #[serde(default)]
+    pub matched: Option<Vec<u32>>,
+}
+
+/// Criteria of the graph filter, all optional and combined with AND; blank text counts as absent and a filter with no
+/// criterion at all is no filter. Text is searched without regard to case. `log_page` reports which rows satisfy it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogFilter {
+    /// Name or e-mail of the author contains this text.
+    pub author: Option<String>,
+    /// Name or e-mail of the committer contains this text.
+    pub committer: Option<String>,
+    /// The whole message (subject and body) contains this text.
+    pub message: Option<String>,
+    /// The commit id starts with these hexadecimal digits (a text that is not hexadecimal matches nothing).
+    pub sha: Option<String>,
+    /// The row carries a branch, tag or HEAD label whose name contains this text.
+    pub reference: Option<String>,
+    /// Author date, from this instant on (seconds since the epoch, inclusive).
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub since: Option<i64>,
+    /// Author date, up to this instant (seconds since the epoch, inclusive).
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub until: Option<i64>,
+    /// Keep only merge commits, or leave them out (a stash is never a merge).
+    pub merges: Option<MergeFilter>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeFilter {
+    Only,
+    Exclude,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -435,6 +472,47 @@ pub struct RefsSnapshot {
     pub local: Vec<BranchInfo>,
     pub remote: Vec<RemoteBranchInfo>,
     pub tags: Vec<TagInfo>,
+}
+
+/// One worktree of the repository (`worktree_list`): the main one, then the linked ones.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    /// Root of the working tree.
+    pub path: String,
+    /// Last component of `path`.
+    pub name: String,
+    pub is_main: bool,
+    /// The worktree the repository was opened on.
+    pub is_current: bool,
+    /// Its own HEAD (a branch being rebased there counts as its branch).
+    pub head: HeadInfo,
+    /// `git worktree lock` reason; empty when none was given, `null` when not locked.
+    pub locked: Option<String>,
+    /// The folder is gone (git calls it prunable).
+    pub missing: bool,
+    /// Merge, rebase, cherry-pick... in progress there.
+    pub op: Option<OpKind>,
+}
+
+/// What `worktree_changes` says about one worktree that has no tab open: the counters of its status.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeChanges {
+    /// Root of the working tree, as `worktree_list` gives it.
+    pub path: String,
+    /// Files with any change (staged, unstaged, untracked or in conflict).
+    pub files: u32,
+    pub staged: u32,
+    pub unstaged: u32,
+    pub conflicts: u32,
+    /// More files than the status reports (`files` is then a floor).
+    pub truncated: bool,
+    /// The first 20 paths, for a message.
+    pub paths: Vec<String>,
+    /// Files in this worktree's Recovery list (`discard_list`). That list lives in the worktree's own git folder and
+    /// is deleted with it.
+    pub discarded: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

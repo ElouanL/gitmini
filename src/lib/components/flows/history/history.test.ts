@@ -644,7 +644,7 @@ describe('entries that open the history', () => {
     const { unmount } = render(FileList, { props: { files: [change('docs/manual.txt')], onopen: vi.fn(), menuOid: C2 } });
     await fireEvent.contextMenu(screen.getByTestId('commit-details-file-item'));
     expect(ui.contextMenu?.target).toMatchObject({ menu: 'commit-file', oid: C2, file: { path: 'docs/manual.txt' } });
-    expect(await screen.findByTestId('context-menu-item-file-history')).toHaveTextContent('File History');
+    expect(await screen.findByTestId('context-menu-item-file-history')).toHaveTextContent('File history');
     expect(tid('context-menu-item-file-blame')).toHaveTextContent('Blame');
     unmount();
     ui.contextMenu = null;

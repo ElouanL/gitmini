@@ -1,7 +1,8 @@
-//! repository : `repo_open`, `repo_close`, `repo_recent_list`, `repo_clone`, `repo_init`.
+//! repository : `repo_open`, `repo_close`, `repo_recent_list`, `repo_icon`, `repo_clone`, `repo_init`.
 //! Open repositoriess are followed in `OpenRepos` to be released when the window closes, and the title
 //! native of the window (`<repository> — gitmini`) is placed here, Rust side: the front does not have permission `core:window`.
 use gitmini_core::AppError;
+use gitmini_core::read::status::RepoArgs;
 use gitmini_core::repo::{RepoActivateArgs, RepoCloseArgs, RepoOpenArgs};
 use gitmini_core::types::{RecentRepo, RepoInfo};
 use gitmini_core::write::clone::RepoCloneArgs;
@@ -45,6 +46,16 @@ pub async fn repo_recent_list(state: Core<'_>) -> Result<Vec<RecentRepo>, AppErr
     call(
         "repo_recent_list",
         gitmini_core::repo::repo_recent_list(&state),
+    )
+    .await
+}
+
+/// The favicon or app icon of the repository as a `data:` URL, `None` when it has none.
+#[tauri::command]
+pub async fn repo_icon(state: Core<'_>, args: Args<RepoArgs>) -> Result<Option<String>, AppError> {
+    call(
+        "repo_icon",
+        gitmini_core::read::icon::repo_icon(&state, args.0),
     )
     .await
 }

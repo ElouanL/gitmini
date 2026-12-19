@@ -341,6 +341,29 @@ export type Identity = {
 
 export type IdentityScope = "global" | "local" | "other";
 
+/**
+ *  Criteria of the graph filter, all optional and combined with AND; blank text counts as absent and a filter with no
+ *  criterion at all is no filter. Text is searched without regard to case. `log_page` reports which rows satisfy it.
+ */
+export type LogFilter = {
+	/**  Name or e-mail of the author contains this text. */
+	author?: string | null,
+	/**  Name or e-mail of the committer contains this text. */
+	committer?: string | null,
+	/**  The whole message (subject and body) contains this text. */
+	message?: string | null,
+	/**  The commit id starts with these hexadecimal digits (a text that is not hexadecimal matches nothing). */
+	sha?: string | null,
+	/**  The row carries a branch, tag or HEAD label whose name contains this text. */
+	reference?: string | null,
+	/**  Author date, from this instant on (seconds since the epoch, inclusive). */
+	since?: number | null,
+	/**  Author date, up to this instant (seconds since the epoch, inclusive). */
+	until?: number | null,
+	/**  Keep only merge commits, or leave them out (a stash is never a merge). */
+	merges?: MergeFilter | null,
+};
+
 export type LogMatch = {
 	oid: string,
 	row: number,
@@ -360,6 +383,12 @@ export type LogPage = {
 	 *  objet <sha7> illisible ».
 	 */
 	missing: string[],
+	/**
+	 *  Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
+	 *  rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
+	 *  `null` (or absent) when no filter was asked for, which is the usual page.
+	 */
+	matched?: number[] | null,
 };
 
 export type LogSearchResult = {
@@ -386,6 +415,8 @@ export type MergeConflictKind =
 "rename" | 
 /**  A file on one side and a directory on the other. */
 "file-directory" | "submodule" | "other";
+
+export type MergeFilter = "only" | "exclude";
 
 export type MergePreview = {
 	kind: MergePreviewKind,
@@ -637,6 +668,45 @@ export type UndoStatus = {
 	available: boolean,
 	reason: UndoBlockReason | null,
 	head: string | null,
+};
+
+/**  What `worktree_changes` says about one worktree that has no tab open: the counters of its status. */
+export type WorktreeChanges = {
+	/**  Root of the working tree, as `worktree_list` gives it. */
+	path: string,
+	/**  Files with any change (staged, unstaged, untracked or in conflict). */
+	files: number,
+	staged: number,
+	unstaged: number,
+	conflicts: number,
+	/**  More files than the status reports (`files` is then a floor). */
+	truncated: boolean,
+	/**  The first 20 paths, for a message. */
+	paths: string[],
+	/**
+	 *  Files in this worktree's Recovery list (`discard_list`). That list lives in the worktree's own git folder and
+	 *  is deleted with it.
+	 */
+	discarded: number,
+};
+
+/**  One worktree of the repository (`worktree_list`): the main one, then the linked ones. */
+export type WorktreeInfo = {
+	/**  Root of the working tree. */
+	path: string,
+	/**  Last component of `path`. */
+	name: string,
+	isMain: boolean,
+	/**  The worktree the repository was opened on. */
+	isCurrent: boolean,
+	/**  Its own HEAD (a branch being rebased there counts as its branch). */
+	head: HeadInfo,
+	/**  `git worktree lock` reason; empty when none was given, `null` when not locked. */
+	locked: string | null,
+	/**  The folder is gone (git calls it prunable). */
+	missing: boolean,
+	/**  Merge, rebase, cherry-pick... in progress there. */
+	op: OpKind | null,
 };
 
 export type WriteResult = {

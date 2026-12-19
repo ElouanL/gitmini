@@ -82,7 +82,7 @@
     width: 100%;
     padding: 6px 10px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     text-align: left;
   }

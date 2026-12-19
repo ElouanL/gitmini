@@ -17,7 +17,7 @@ export default {
 
   'stash.panel.label': "Detail of the stash",
   'stash.panel.branch': 'Branch of origin',
-  'stash.panel.noBranch': "None (Detached HEAD)",
+  'stash.panel.noBranch': "None (detached HEAD)",
   'stash.panel.date': 'Date',
   'stash.panel.base': 'Base',
   'stash.panel.loading': 'Loading files...',

@@ -17,6 +17,7 @@ import { statusFor } from './status.svelte';
 import { uiFor } from './ui.svelte';
 import { undoFor } from './undo.svelte';
 import { toast } from './toast.svelte';
+import { insertionIndex } from './worktree-tabs';
 
 export interface OpenError {
   code: ErrorCode;
@@ -109,6 +110,25 @@ class RepoStore extends RepoView {
   }
 
   /** `git init` in a plain folder, then adopts it as a new tab. */
+  /**
+   * Opens a folder in the place of the tab on screen: the new tab takes that tab's spot in the strip and the old one
+   * closes, as its cross would (what is on disk stays, the screen state goes). Nothing is replaced when the folder already
+   * has a tab (it is brought forward), when the tab on screen is busy, or when the user went elsewhere while it opened:
+   * it then opens like `open` does, next to the others.
+   */
+  async openHere(path: string): Promise<boolean> {
+    const previous = activeSession.current;
+    if (this.tabs.some((tab) => tab.info?.workdir === path) || !this.tabs.includes(previous) || opFor(previous).busy) return this.open(path);
+    if (!(await this.open(path))) return false;
+    const added = this.tabs.find((tab) => tab.info?.workdir === path);
+    if (!added || added === previous || activeSession.current !== added || !this.tabs.includes(previous)) return true;
+    const others = this.tabs.filter((tab) => tab !== added);
+    const at = others.indexOf(previous);
+    this.tabs = [...others.slice(0, at), added, ...others.slice(at)];
+    await this.close(previous);
+    return true;
+  }
+
   async init(path: string): Promise<boolean> {
     if (this.opening) return false;
     this.opening = true;
@@ -149,7 +169,10 @@ class RepoStore extends RepoView {
     const owner = new Session();
     const gen = owner.begin(info.id);
     owner.info = info;
-    this.tabs = [...this.tabs, owner];
+    void this.loadIcon(owner, gen, info.id);
+    // Next to the other worktrees of the same repository, when there are any.
+    const at = insertionIndex(this.tabs.map((tab) => tab.info), info);
+    this.tabs = [...this.tabs.slice(0, at), owner, ...this.tabs.slice(at)];
     opFor(owner).setState(info.opState);
     graphFor(owner).onIndexComplete(() => {
       if (!owner.isCurrent(gen)) return;
@@ -162,6 +185,7 @@ class RepoStore extends RepoView {
     void refsFor(owner).reloadRefs();
     void refsFor(owner).reloadRemotes();
     void refsFor(owner).reloadStashes();
+    void refsFor(owner).reloadWorktrees();
     void statusFor(owner).refresh().then(() => {
       if (owner.isCurrent(gen) && graph.selection.kind === 'none' && statusFor(owner).files.length > 0) graph.selectWip();
     });
@@ -194,6 +218,16 @@ class RepoStore extends RepoView {
     this.activate(this.tabs[(i + direction + this.tabs.length) % this.tabs.length]!);
   }
 
+  /** Looks for the picture of the project for its tab; a failure or nothing found leaves the letter. */
+  private async loadIcon(owner: Session, gen: number, repoId: number): Promise<void> {
+    try {
+      const icon = await commands.repoIcon({ repoId });
+      if (owner.isCurrent(gen)) owner.icon = icon;
+    } catch {
+      // The tab keeps its letter.
+    }
+  }
+
   async close(owner: Session = activeSession.current): Promise<void> {
     if (opFor(owner).busy || this.opening) return;
     const id = owner.repoId ?? owner.info?.id ?? null;
@@ -201,6 +235,7 @@ class RepoStore extends RepoView {
     const wasActive = owner === activeSession.current;
     owner.end();
     owner.info = null;
+    owner.icon = null;
     owner.missing = false;
     graphFor(owner).onIndexComplete(null);
     for (const store of owner.stores.values()) {

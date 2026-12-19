@@ -60,7 +60,7 @@ describe("starting without GitHub (10, 02 §6)", () => {
     fake = backend({ app_info: () => makeAppInfo({ initialPath: '/r' }) });
     render(App);
     await bootstrap();
-    await screen.findByTestId('toolbar-repo-name');
+    await screen.findByTestId('toolbar-current-branch');
     await whenIdle();
     expect(fake.callsOf('repo_open')).toHaveLength(1);
     expect(githubCalls()).toEqual([]);

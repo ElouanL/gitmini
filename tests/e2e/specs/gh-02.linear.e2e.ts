@@ -27,7 +27,7 @@ it("GH-02 — List and clone", async () => {
   await click('github-repo-clone-btn');
 
   // cloned repository opens (repo_clone → RepoInfo)
-  await until(async () => (await textOf('toolbar-repo-name')).includes('alpha-clone'), { message: "cloned repository should be opened" });
+  await until(async () => (await textOf('repo-tab[aria-selected=true]')).includes('alpha-clone'), { message: "cloned repository should be opened" });
   expect(git(dest, 'remote', 'get-url', 'origin')).toBe(`${mock.baseUrl}/octo-test/alpha.git`);
   expect(await eventCount('op:progress')).toBeGreaterThan(progressBefore);
 

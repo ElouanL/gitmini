@@ -131,20 +131,21 @@
     justify-content: center;
     padding-top: 12vh;
     background: var(--overlay);
+    animation: fade-in var(--duration-enter) var(--ease-out);
   }
   .dialog {
     max-width: calc(100vw - 32px);
     max-height: 80vh;
     display: flex;
     flex-direction: column;
-    background: var(--bg);
+    background: var(--bg-raised);
     color: var(--fg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-dialog);
+    animation: dialog-in var(--duration-enter) var(--ease-out);
   }
-  .dialog.danger {
-    border-top: 3px solid var(--danger);
+  .dialog.danger h2 {
+    color: var(--danger-ink);
   }
   header {
     display: flex;
@@ -165,6 +166,9 @@
     justify-content: flex-end;
     gap: 8px;
     padding: 10px 16px 14px;
-    border-top: 1px solid var(--border);
+  }
+  footer :global(.btn) {
+    height: var(--size-control-m);
+    border-radius: var(--radius-md);
   }
 </style>

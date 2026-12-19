@@ -52,7 +52,7 @@ async function openShell(over: Record<string, Handler> = {}, opts: { repo?: bool
   }).install();
   render(App);
   await bootstrap();
-  if (withRepo) await screen.findByTestId('toolbar-repo-name');
+  if (withRepo) await screen.findByTestId('toolbar-current-branch');
   await whenIdle();
 }
 

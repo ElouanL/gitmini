@@ -192,7 +192,7 @@
     margin: 0 0 12px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
   }
   .sha {
@@ -223,7 +223,7 @@
     margin: 0 0 12px;
     padding: 8px;
     border: 1px solid var(--warn);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .warning :global(svg) {
     flex: none;

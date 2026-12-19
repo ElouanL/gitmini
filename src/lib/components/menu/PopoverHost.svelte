@@ -49,10 +49,10 @@
   .popover {
     position: fixed;
     z-index: var(--z-menu);
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    background: var(--bg-raised);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-menu);
+    animation: menu-in var(--duration-enter) var(--ease-out);
   }
   .missing {
     padding: 12px 16px;

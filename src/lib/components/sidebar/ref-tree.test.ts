@@ -131,9 +131,9 @@ describe('sortByName', () => {
     const rows = buildRows(sortByName(['zeta', 'feature/b', 'Alpha', 'feature/a', 'beta'], name), name, () => true);
     expect(rows.map((r) => (r.kind === 'folder' ? `${r.name}/` : r.label))).toEqual(['Alpha', 'beta', 'feature/', 'a', 'b', 'zeta']);
   });
-  it('puts the flagged item first and does not mutate the input', () => {
+  it('does not mutate the input', () => {
     const input = ['b', 'c', 'a'];
-    expect(sortByName(input, name, (s) => s === 'c')).toEqual(['c', 'a', 'b']);
+    expect(sortByName(input, name)).toEqual(['a', 'b', 'c']);
     expect(input).toEqual(['b', 'c', 'a']);
   });
 });

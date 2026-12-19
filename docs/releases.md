@@ -6,7 +6,7 @@ The tag must point to a commit of `master` whose `ci` check succeeded: the `prep
 
 ## Signing policy
 
-macOS uses an ad hoc signature (`bundle.macOS.signingIdentity = "-"`), without a paid Apple account or notarization. Test both Apple Silicon and Intel packages where available. The first launch needs explicit authorization in **System Settings → Privacy & Security**.
+macOS uses an ad hoc signature by default (`bundle.macOS.signingIdentity = "-"`), without a paid Apple account or notarization: the first launch needs explicit authorization in **System Settings → Privacy & Security**. With an Apple Developer ID configured (see [macOS signing with a Developer ID](#macos-signing-with-a-developer-id)), the `sign-macos` job replaces it with a Developer ID signature plus notarization, and the installers open without a warning. Test both Apple Silicon and Intel packages where available.
 
 The Windows installer is an NSIS `-setup.exe` configured with `installMode = "currentUser"`: it installs under `%LOCALAPPDATA%\Programs`, needs no administrator rights, and its updates do not need elevation either. It initially has no Authenticode signature. Updater packages on every supported platform are signed with the same persistent Tauri key; this signature authenticates updates independently of operating-system code signing.
 
@@ -52,13 +52,39 @@ Push the existing version tag or dispatch the `release` workflow with its name. 
 Run these smoke tests before publishing:
 
 - Download from the draft and verify `SHA256SUMS`.
-- Install the macOS ad hoc build, authorize its first launch and open a disposable repository.
+- Install the macOS build (ad hoc: authorize its first launch; Developer ID: it must open with no warning, also offline) and open a disposable repository.
 - Exercise history, staging, commit, fetch and a second repository tab.
 - Test an update between two different versions signed with the same updater key through a controlled HTTPS test endpoint. Confirm installation/restart succeeds and repository data and saved settings remain intact.
 - Confirm a modified update package is rejected. Test the Windows package too.
 - On Windows, install from a standard (non-administrator) account: there must be no UAC prompt, and an update between two versions must also run without one.
 
 The existing updater unit/integration tests cover malformed manifests, incorrect keys, altered packages, signed-version mismatches and unsafe restart states; they complement actual installation testing.
+
+## macOS signing with a Developer ID
+
+Optional, and it needs the paid Apple Developer Program (only the account holder can create the certificate). The `sign-macos` job runs only when the `APPLE_SIGNING_IDENTITY` variable is set; without it, the ad hoc installers are published as they are and the `ready` job summary says so.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| `release` environment secret | `APPLE_CERTIFICATE` | Base64 of the `.p12` export of the **Developer ID Application** certificate, with its private key |
+| `release` environment secret | `APPLE_CERTIFICATE_PASSWORD` | Password chosen when exporting the `.p12` |
+| `release` environment secret | `APPLE_ID` | Apple ID of the account |
+| `release` environment secret | `APPLE_PASSWORD` | An **app-specific password** (appleid.apple.com → Sign-In and Security), not the Apple ID password |
+| Variable | `APPLE_SIGNING_IDENTITY` | Name of the certificate, e.g. `Developer ID Application: Jane Doe (ABCDE12345)` (enables the job) |
+| Variable | `APPLE_TEAM_ID` | Team ID, e.g. `ABCDE12345` |
+
+Create the certificate in the Apple Developer portal (Certificates → **Developer ID Application**, profile type **G2 Sub-CA**) from a request made in Keychain Access, or in Xcode (Settings → Accounts → Manage Certificates). Export it from Keychain Access (**My Certificates**, certificate and key together) as a `.p12`, then `base64 -i certificate.p12 | pbcopy`, paste it as the secret, and delete the file. The secrets belong to the `release` environment only (see [The `release` environment](#the-release-environment)): the build jobs run third-party code and never see them.
+
+For each release and each architecture, `sign-macos`:
+
+1. Imports the certificate into a temporary keychain, together with Apple's Developer ID G2 intermediate certificate (downloaded from apple.com and checked against its pinned SHA-256 fingerprint).
+2. Takes the ad hoc installer from the draft, signs its app with the hardened runtime and a secure timestamp, has Apple notarize it and staples the ticket.
+3. Puts that app in the disk image (the layout of the image is kept), signs the image, notarizes it and staples it.
+4. Rebuilds the `.app.tar.gz` updater archive from the same stapled app, and replaces both files in the draft. Their updater signatures are computed afterwards by `sign-updater`.
+
+`verify-macos` then checks the Developer ID signature, the hardened runtime, the stapled tickets and that Gatekeeper reports `Notarized Developer ID`. The job waits for the approval of the `release` environment, like `sign-updater`: a release waits for an approval at `sign-macos` and again at `sign-updater`.
+
+If a release fails in this job, the step prints Apple's log (a revoked certificate or app-specific password is the usual cause). The Developer ID certificate itself is valid for five years, and Apple's G2 intermediate until 2031. The name of the certificate is public anyway: it is part of the signature of every installer.
 
 ## Windows signing with SignPath
 

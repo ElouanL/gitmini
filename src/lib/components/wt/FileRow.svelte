@@ -157,12 +157,14 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    height: var(--row-height);
+    height: var(--size-row);
     /* Overlay scrollbars reserve no layout gutter but intercept pointer events. */
-    padding: 0 22px 0 8px;
+    padding: 0 16px 0 8px;
+    margin: 0 6px;
+    border-radius: var(--radius-row);
     cursor: default;
     user-select: none;
-    border-left: 2px solid transparent;
+    transition: background-color var(--duration-base);
   }
   .row.virtual {
     position: absolute;
@@ -177,7 +179,7 @@
     background: var(--row-selected);
   }
   .row.open {
-    border-left-color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
   }
   /* The "focused" file is highlighted only when the list has the keyboard focus. */
   :global([role='listbox']:focus-within) .row.focused {
@@ -190,7 +192,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     font: 600 11px/1 var(--font-mono);
     color: var(--bg);
     background: var(--fg-muted);
@@ -251,7 +253,7 @@
     height: 22px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: inherit;
   }
@@ -271,7 +273,7 @@
     height: 22px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
     font-size: 11px;
     white-space: nowrap;

@@ -3,11 +3,13 @@
 import type { Selection } from '$lib/stores/graph.svelte';
 
 export interface RowInfo {
-  /** Real rang (−1 = line WIP). */
+  /** Real rang (−1 = line WIP of the opened worktree; below, the WIP lines of the other worktrees). */
   index: number;
-  kind: 'wip' | 'commit' | 'stash';
+  /** `worktree-wip`: another worktree's WIP line. It is never selected: it opens that worktree (`path`). */
+  kind: 'wip' | 'commit' | 'stash' | 'worktree-wip';
   oid: string;
   stashIndex: number | null;
+  path?: string;
 }
 
 export interface Mods {

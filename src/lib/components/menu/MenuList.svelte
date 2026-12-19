@@ -5,6 +5,8 @@
     testid: string;
     disabled?: boolean;
     danger?: boolean;
+    /** Marks the entry that reflects the current state (e.g. the active tab). */
+    current?: boolean;
     separatorBefore?: boolean;
     hint?: string;
     onselect: () => void;
@@ -63,6 +65,8 @@
       role="menuitem"
       class="item"
       class:danger={item.danger}
+      class:current={item.current}
+      aria-current={item.current ? 'true' : undefined}
       data-testid={item.testid}
       disabled={item.disabled}
       onclick={() => item.onselect()}
@@ -77,11 +81,9 @@
   .menu {
     min-width: 200px;
     max-width: 360px;
-    padding: 4px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    padding: 6px;
+    background: var(--bg-raised);
+    border-radius: var(--radius-lg);
   }
   .item {
     display: flex;
@@ -90,7 +92,7 @@
     gap: 16px;
     width: 100%;
     height: 28px;
-    padding: 0 10px;
+    padding: 0 8px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -112,6 +114,10 @@
   }
   .item.danger {
     color: var(--danger);
+  }
+  .item.current {
+    color: var(--accent);
+    font-weight: 600;
   }
   .label {
     overflow: hidden;

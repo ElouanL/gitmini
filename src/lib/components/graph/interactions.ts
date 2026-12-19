@@ -10,6 +10,7 @@ import type { BranchInfo, RemoteBranchInfo, StashEntry, TagInfo } from '$lib/ipc
 import { graph } from '$lib/stores/graph.svelte';
 import { op } from '$lib/stores/op.svelte';
 import { refs } from '$lib/stores/refs.svelte';
+import { repo as tabs } from '$lib/stores/repo.svelte';
 import type { GraphController } from './controller.svelte';
 import { NAV_KEYS, navTarget, navigate, pick, type NavKey, type Picked } from './model/selection';
 
@@ -47,6 +48,11 @@ export function handleClick(ctrl: GraphController, e: MouseEvent): void {
   const info = ctrl.rowInfo(hit.index);
   ctrl.els?.viewport.focus({ preventScroll: true });
   if (!info) return; // skeleton line (page not yet loaded)
+  // Another worktree's WIP line is not part of this log: it takes you to that worktree.
+  if (info.kind === 'worktree-wip') {
+    if (info.path) void tabs.open(info.path);
+    return;
+  }
   const mac = isMac();
   apply(ctrl, pick(graph.selection, info, { mod: mac ? e.metaKey : e.ctrlKey, shift: e.shiftKey }, ctrl.anchorRow, (i) => ctrl.rowInfo(i)));
 }
@@ -93,6 +99,10 @@ function stashOf(ctrl: GraphController, index: number): StashEntry | null {
 export function menuTargetForRow(ctrl: GraphController, index: number): MenuTarget | null {
   const info = ctrl.rowInfo(index);
   if (!info) return null;
+  if (info.kind === 'worktree-wip') {
+    const worktree = refs.worktrees.find((w) => w.path === info.path);
+    return worktree ? { menu: 'worktree', worktree } : null;
+  }
   if (info.kind === 'wip') {
     if (graph.selection.kind !== 'wip') apply(ctrl, { selection: { kind: 'wip' }, anchorRow: -1, cursorRow: -1 });
     return { menu: 'wip' };
@@ -150,6 +160,61 @@ export function handleDblClick(e: MouseEvent): void {
   }
 }
 
+// ── Labels that do not fit: the "+n" badge opens the whole list over the line, stacked under the first label.
+
+const STACK_OPEN_DELAY = 150;
+const STACK_CLOSE_DELAY = 100;
+let stackTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stackLater(fn: () => void, delay: number): void {
+  if (stackTimer !== null) clearTimeout(stackTimer);
+  stackTimer = setTimeout(() => {
+    stackTimer = null;
+    fn();
+  }, delay);
+}
+
+function openRefStack(ctrl: GraphController, chip: Element): void {
+  const stack = ctrl.refStack;
+  const stage = ctrl.els?.stage;
+  const row = chip.closest('.gr-row');
+  const cell = row?.querySelector('.gr-c-refs');
+  if (!stack || !stage || !row || !cell) return;
+  const info = ctrl.labelsFor(Number(row.getAttribute('data-index')));
+  if (!info || info.layout.hidden === 0) return;
+  const s = stage.getBoundingClientRect();
+  const r = row.getBoundingClientRect();
+  const c = cell.getBoundingClientRect();
+  stack.open(info.layout.all, info.color, { top: r.top - s.top, left: c.left - s.left });
+}
+
+/** Pointer over the stage: rests on a "+n" badge (open after a short pause), on the list (keep it), elsewhere (close it). */
+export function handleRefStackOver(ctrl: GraphController, e: PointerEvent): void {
+  const stack = ctrl.refStack;
+  if (!stack) return;
+  const target = e.target as Element | null;
+  if (target?.closest?.('.gr-ref-stack')) {
+    if (stackTimer !== null) clearTimeout(stackTimer);
+    stackTimer = null;
+    return;
+  }
+  const chip = target?.closest?.('.gr-overflow') ?? null;
+  if (chip) stackLater(() => openRefStack(ctrl, chip), STACK_OPEN_DELAY);
+  else if (stack.isOpen) closeRefStackSoon(ctrl);
+  else if (stackTimer !== null) {
+    clearTimeout(stackTimer);
+    stackTimer = null;
+  }
+}
+
+export function closeRefStackSoon(ctrl: GraphController): void {
+  if (ctrl.refStack?.isOpen) stackLater(() => ctrl.refStack?.close(), STACK_CLOSE_DELAY);
+  else if (stackTimer !== null) {
+    clearTimeout(stackTimer);
+    stackTimer = null;
+  }
+}
+
 // ── Clavier
 
 let navChain: Promise<void> = Promise.resolve();
@@ -187,6 +252,11 @@ export function handleKeyDown(ctrl: GraphController, e: KeyboardEvent): void {
     const vp = ctrl.els?.viewport;
     const r = vp?.getBoundingClientRect();
     openContextMenu(target, (r?.left ?? 0) + Math.min(280, (r?.width ?? 0) / 2), (r?.top ?? 0) + Math.max(0, Math.min(ctrl.rowTop(row) + 28, (r?.height ?? 0) - 8)), vp ?? null);
+    return;
+  }
+  if (e.key === 'Escape' && ctrl.refStack?.isOpen) {
+    ctrl.refStack.close();
+    e.preventDefault();
     return;
   }
   if (mod) return;

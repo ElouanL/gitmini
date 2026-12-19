@@ -160,9 +160,9 @@ describe('palette', () => {
 
 describe('context menus (03)', () => {
   it("input identifiers follow the closed list of 01 §5.7; a single reset entry", () => {
-    expect(MENU_ITEM_IDS).toHaveLength(42);
+    expect(MENU_ITEM_IDS).toHaveLength(47);
     expect(MENU_ITEM_IDS.filter((i) => i.startsWith('reset'))).toEqual(['reset']);
-    expect(MENU_IDS).toEqual(['commit', 'branch', 'remote-branch', 'remote', 'tag', 'stash', 'wip', 'wt-file', 'commit-file']);
+    expect(MENU_IDS).toEqual(['commit', 'branch', 'remote-branch', 'remote', 'tag', 'stash', 'wip', 'wt-file', 'commit-file', 'worktree']);
     for (const m of MENU_IDS) for (const id of menuItemIds(m)) expect(MENU_ITEM_IDS).toContain(id);
   });
 
@@ -274,6 +274,19 @@ describe('dispatcheur clavier global', () => {
     expect(order).toEqual(['0111111', '0011111', '0001111', '0000111', '0000011', '0000001', '0000000']);
   });
 
+  it("Escape closes the author filter popover after the search bar, and keeps the filter in force", () => {
+    graph.searchOpen = true;
+    graph.filterOpen = true;
+    graph.filter = { author: 'alice' };
+    handleGlobalKeydown(key('Escape'));
+    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, true, { author: 'alice' }]);
+    handleGlobalKeydown(key('Escape'));
+    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, false, { author: 'alice' }]);
+    // Nothing is open any more: the next Escape has nothing to close, and the filter is still there.
+    expect(handleGlobalKeydown(key('Escape'))).toBeUndefined();
+    expect(graph.filter).toEqual({ author: 'alice' });
+  });
+
   it("an event already consumed (preventDefault) is ignored", () => {
     ui.paletteOpen = true;
     const e = key('Escape');
@@ -348,7 +361,7 @@ describe("undo : Infobull and toast to cancel", () => {
   it("toastUndoable: capture the entryId of the operation that has just ended, toast-undo-btn calls undo_last without dialogue", async () => {
     openRepoState();
     const fake = createFakeTransport({ undo_peek: () => makeUndo(), undo_last: () => ({ head: { branch: 'main', oid: oid(59), detached: false, unborn: false } }) }).install();
-    await undo.toastUndoable("3 commits Cherry-picked on main");
+    await undo.toastUndoable("3 commits cherry-picked on main");
     const t = toast.items.at(-1)!;
     expect(t.kind).toBe('undo');
     expect(t.actions[0]!.testid).toBe('toast-undo-btn');

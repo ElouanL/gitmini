@@ -32,7 +32,7 @@
     padding: 32px;
     background: var(--bg);
     border: 1px solid var(--danger);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
   }
   h1 {
     font-size: 18px;

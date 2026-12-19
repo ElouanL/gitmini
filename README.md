@@ -43,7 +43,7 @@
 
 **History**
 
-- Commit graph, history search and diffs.
+- Commit graph, history search and diffs. Filter the history by author, committer, message, sha, branch or tag, date and merges: the commits that do not match are dimmed, not hidden.
 - File history and blame: the commits that changed a file (across renames) with what each one changed, and every line of the file annotated with the commit behind it; open them from a diff, a file's context menu or the palette.
 
 **Changes**
@@ -116,7 +116,7 @@ To try pre-releases, switch **Settings → Updates → Update channel** to **Bet
 
 <br>
 
-The initial macOS builds use an ad hoc signature and are not notarized. After the first launch attempt, authorize the application in **System Settings → Privacy & Security → Open Anyway**.
+macOS builds are signed with a Developer ID and notarized by Apple when the release was made with one, and then open without a warning. Otherwise they use an ad hoc signature and are not notarized: after the first launch attempt, authorize the application in **System Settings → Privacy & Security → Open Anyway**.
 
 The Windows installer installs for the current user only and needs no administrator rights, but it initially has no Authenticode signature: SmartScreen may show "Windows protected your PC" (**More info → Run anyway**).
 

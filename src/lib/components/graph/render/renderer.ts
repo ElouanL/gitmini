@@ -21,6 +21,14 @@ const TAU = Math.PI * 2;
 /** Width (px) of the gradient which masks the snout of the lanes at the right edge of the Graphe column. */
 export const FADE_W = 24;
 
+/** The WIP line of another worktree: a dotted node in the lane of its HEAD commit, joined to it by a dotted edge. */
+export interface OtherWipDraw {
+  lane: number;
+  color: number;
+  /** Real row of its HEAD commit (−2 = not loaded, −3 = none). */
+  headRow: number;
+}
+
 export interface DrawParams {
   /** Size CSS of the canvas and pixels ratio of the screen. */
   w: number;
@@ -28,10 +36,12 @@ export interface DrawParams {
   dpr: number;
   /** Virtual scrolling position (px) rounded to the physical pixel. */
   vTop: number;
-  /** Virtual lines to draw (including terminals; line WIP is vrow 0 when `wip`). */
+  /** Virtual lines to draw (including terminals). The WIP lines come first: the other worktrees', then `wip` (this one). */
   first: number;
   last: number;
   wip: boolean;
+  /** WIP lines of the other worktrees, from the top: virtual rows `0..others.length-1`. */
+  others: readonly OtherWipDraw[];
   graphX: number;
   graphW: number;
   maxLanes: number;
@@ -44,8 +54,12 @@ export interface DrawParams {
   wipSelected: boolean;
   /** Real-life-range over (−1 = WIP), `null` off the list. */
   hoverRow: number | null;
-  /** Actual scores of research results. */
+  /** Rows a search found (`null`: none, nothing to leave out): the other loaded rows fade, as those a filter does not match do. */
   matchRows: ReadonlySet<number> | null;
+  /** Last row the results speak for: a truncated list says nothing past its last result (`Infinity` when complete). */
+  matchUpTo: number;
+  /** A filter is in force: the rows its pages report as not matching fade (lanes and knots; the text is the row's own business). */
+  filterActive: boolean;
   headOid: string | null;
   /** WIP node (present if `wip`): the lane and color of the HEAD line, and its actual rank (−2 = not loaded, -3 = no HEAD). */
   wipLane: number;
@@ -201,9 +215,12 @@ function paintChunk(ctx: CanvasRenderingContext2D, ch: Chunk, p: DrawParams, y0:
   }
 }
 
+/** How much of the lanes and knots of a row the filter erases. */
+const FILTER_FADE = 0.7;
+
 export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFactory): DrawStats {
   const { w, h, dpr, vTop, first, last, graphX, graphW, palette } = p;
-  const off = p.wip ? 1 : 0;
+  const off = p.others.length + (p.wip ? 1 : 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, w, h);
@@ -233,28 +250,30 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     r = end;
   }
 
-  // WIP line: dotted knot in the HEAD lane, connected to HEAD by a dotted edge (dynamic: never cached).
-  if (p.wip) {
-    const y = -vTop; // line WIP is the virtual line 0
-    if (y + ROW_H >= 0 && y <= h) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const x = graphX + laneX(p.wipLane);
-      const cy = y + HALF;
-      const circle = mk();
-      circle.moveTo(x + 5, cy);
-      circle.arc(x, cy, 5, 0, TAU);
-      ctx.setLineDash([3, 3]);
-      if (p.headRow !== -3) {
-        const edge = mk();
-        segment(edge, x, cy + 5, x, p.headRow >= 0 ? (p.headRow + off) * ROW_H - vTop + HALF : h + ROW_H);
-        ctx.strokeStyle = palette.lanes[p.wipColor & 7]!;
-        ctx.stroke(edge);
-      }
-      ctx.strokeStyle = palette.fgMuted;
-      ctx.stroke(circle);
-      ctx.setLineDash([]);
+  // WIP lines: dotted knot in the lane of the commit they hang from, connected to it by a dotted edge (dynamic: never
+  // cached). Other worktrees' lines first, this worktree's right above the commits.
+  const wipLine = (vrow: number, lane: number, color: number, headRow: number): void => {
+    const y = vrow * ROW_H - vTop;
+    if (y + ROW_H < 0 || y > h) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const x = graphX + laneX(lane);
+    const cy = y + HALF;
+    const circle = mk();
+    circle.moveTo(x + 5, cy);
+    circle.arc(x, cy, 5, 0, TAU);
+    ctx.setLineDash([3, 3]);
+    if (headRow !== -3) {
+      const edge = mk();
+      segment(edge, x, cy + 5, x, headRow >= 0 ? (headRow + off) * ROW_H - vTop + HALF : h + ROW_H);
+      ctx.strokeStyle = palette.lanes[color & 7]!;
+      ctx.stroke(edge);
     }
-  }
+    ctx.strokeStyle = palette.fgMuted;
+    ctx.stroke(circle);
+    ctx.setLineDash([]);
+  };
+  p.others.forEach((o, i) => wipLine(i, o.lane, o.color, o.headRow));
+  if (p.wip) wipLine(p.others.length, p.wipLane, p.wipColor, p.headRow);
   ctx.restore();
 
   // Degraded on the right edge when the column is truncated: the lanes fade (destination-out).
@@ -268,7 +287,24 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     ctx.fillRect(graphX + graphW - FADE_W, 0, FADE_W, h);
   }
 
-  // Background SOUS the Lanes (destination-over): selection, overview, search results (--warn at 25%).
+  // Rows the filter does not match, and (while a search has results) the rows it did not find: what was drawn on them fades
+  // (destination-out), once however many reasons a row has; the backgrounds come after, untouched.
+  if (p.filterActive || p.matchRows !== null) {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = `rgba(0, 0, 0, ${FILTER_FADE})`;
+    for (let v = first; v <= last; v++) {
+      const y = v * ROW_H - vTop;
+      const row = v - off;
+      if (y + ROW_H < 0 || y > h || row < 0 || row >= p.rowCount) continue;
+      const filtered = p.filterActive && p.rows.isUnmatched(row);
+      const unfound = p.matchRows !== null && row <= p.matchUpTo && !p.matchRows.has(row);
+      if (filtered || unfound) ctx.fillRect(graphX, y, graphW, ROW_H);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // Background SOUS the Lanes (destination-over): selection, overview. (Search results have no band of their own: they stay in
+  // full while the rest fades, above.)
   ctx.globalCompositeOperation = 'destination-over';
   let drawn = 0;
   for (let v = first; v <= last; v++) {
@@ -276,21 +312,15 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     if (y + ROW_H < 0 || y > h) continue;
     const row = v - off;
     let selected: boolean;
-    if (row === -1) {
-      selected = p.wipSelected;
+    if (row < 0) {
+      // This worktree's WIP line is the last one of the block (row −1); the others' lines are never selected.
+      selected = p.wip && row === -1 ? p.wipSelected : false;
       drawn++;
     } else {
       if (row >= p.rowCount) continue;
       const r = p.rows.row(row);
       if (r !== null) drawn++;
       selected = r !== null && (r.kind === 'stash' ? r.oid === p.stashSelected : p.selected.has(r.oid));
-    }
-    const matched = p.matchRows !== null && p.matchRows.has(row);
-    if (matched) {
-      ctx.globalAlpha = 0.25;
-      ctx.fillStyle = palette.warn;
-      ctx.fillRect(0, y, w, ROW_H);
-      ctx.globalAlpha = 1;
     }
     if (selected) {
       ctx.fillStyle = palette.selected;

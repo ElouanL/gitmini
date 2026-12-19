@@ -108,6 +108,7 @@ fn page(repo: &Arc<RepoHandle>, start: Option<u32>, limit: u32) -> usize {
         around_oid: None,
         limit: Some(limit),
         max_visible_lane: None,
+        filter: None,
     };
     log::log_page_blocking(repo, &a).unwrap().rows.len()
 }
@@ -208,6 +209,7 @@ fn benches(c: &mut Criterion) {
             around_oid: None,
             limit: Some(1),
             max_visible_lane: None,
+            filter: None,
         };
         log::log_page_blocking(&repo, &a).unwrap().rows[0]
             .oid

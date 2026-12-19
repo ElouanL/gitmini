@@ -12,7 +12,8 @@ import { runAction } from '$lib/actions/registry';
 import { graph } from '$lib/stores/graph.svelte';
 import { op } from '$lib/stores/op.svelte';
 import { toast } from '$lib/stores/toast.svelte';
-import { makeBranch, makeConflictState, makeRefs, makeStatus } from '$lib/test/fixtures';
+import { refs } from '$lib/stores/refs.svelte';
+import { makeBranch, makeConflictState, makeMainWorktree, makeRefs, makeStatus, makeWorktree, makeWorktreeChanges } from '$lib/test/fixtures';
 import { resetAll } from '$lib/test/reset';
 import { openTestRepo, oid } from '../test-support';
 import '$lib/register-core';
@@ -46,6 +47,33 @@ async function openMerge(compare: BranchCompare, extra: Record<string, () => unk
   await screen.findByTestId('merge-ff-hint');
   return { fake, done };
 }
+
+describe("merge-dialog: a branch another worktree has out", () => {
+  const held = makeWorktree({ head: { branch: 'feature', oid: oid('a'), detached: false, unborn: false } });
+  const open = async (changes: number) => {
+    await openTestRepo({ branch_compare: () => cmp(), worktree_list: () => [makeMainWorktree(), held] });
+    await refs.reloadWorktrees();
+    refs.worktreeChanges = changes > 0 ? { [held.path]: makeWorktreeChanges({ path: held.path, files: changes }) } : {};
+    render(DialogHost);
+    void openDialog('merge-dialog', { ref: 'feature' });
+    await screen.findByTestId('merge-ff-hint');
+  };
+
+  it("says that what the worktree has not committed is not part of the merge", async () => {
+    await open(3);
+    expect(tid('merge-worktree-note')).toHaveTextContent(`"${held.name}" has 3 uncommitted files: they are not part of this merge.`);
+  });
+
+  it("is quiet when that worktree is clean, and for a branch no worktree holds", async () => {
+    await open(0);
+    expect(maybe('merge-worktree-note')).toBeNull();
+  });
+
+  it("singular for one file", async () => {
+    await open(1);
+    expect(tid('merge-worktree-note')).toHaveTextContent('has 1 uncommitted file: it is not');
+  });
+});
 
 describe("merge-dialog: pre-analysis by branch_compare", () => {
   it("fast-forward possible: all available modes, no message, send ff", async () => {

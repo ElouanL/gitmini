@@ -56,6 +56,6 @@
     width: min(360px, 60%);
     border-left: 1px solid var(--border);
     background: var(--bg-elev);
-    box-shadow: var(--shadow);
+    box-shadow: var(--shadow-dialog);
   }
 </style>
