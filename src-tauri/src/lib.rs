@@ -31,6 +31,25 @@ pub(crate) fn context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+/// Tao (0.35) places the traffic lights where `traffic_light_position` says only when its own view is drawn, and the web
+/// view that covers it never makes it draw. A resize does: a change of the size and back in one go is not seen, and Tao
+/// places the buttons. Done a few times, because the window may not be laid out at the first one.
+#[cfg(target_os = "macos")]
+fn place_traffic_lights(window: tauri::WebviewWindow) {
+    std::thread::spawn(move || {
+        for ms in [300u64, 600, 1200] {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+                continue;
+            }
+            if let Ok(size) = window.inner_size() {
+                let _ = window.set_size(tauri::PhysicalSize::new(size.width + 2, size.height));
+                let _ = window.set_size(size);
+            }
+        }
+    });
+}
+
 pub fn run() {
     perf::stamp("main");
     logging::install_panic_hook();
@@ -123,12 +142,14 @@ pub fn run() {
                     window = window
                         .title_bar_style(tauri::TitleBarStyle::Overlay)
                         .hidden_title(true)
-                        .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0));
+                        .traffic_light_position(tauri::LogicalPosition::new(16.0, 21.0));
                 }
                 if perf.is_some() {
                     window = window.initialization_script(perf::INIT_SCRIPT);
                 }
                 let _window = window.build()?;
+                #[cfg(target_os = "macos")]
+                place_traffic_lights(_window.clone());
                 #[cfg(all(target_os = "windows", feature = "e2e"))]
                 if std::env::var("GITMINI_TEST_MODE").as_deref() == Ok("1") {
                     // Tao initially fits the window to the hosted 1024 px desktop.
