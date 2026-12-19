@@ -14,16 +14,11 @@ interface ConflictFile {
   work: string;
 }
 
-// The marker lines of a conflicted file. They are built from their pieces so that this source never holds a line that
-// looks like an unresolved merge of its own.
-const MARK_OURS = '<'.repeat(7);
-const MARK_SEPARATOR = '='.repeat(7);
-const MARK_THEIRS = '>'.repeat(7);
-const OURS_LABEL = `${MARK_OURS} HEAD`;
-const THEIRS_LABEL = `${MARK_THEIRS} 0000000 (Fix parser)`;
-const OURS_LINE = new RegExp(`^${MARK_OURS}(?: |$)`);
-const SEPARATOR_LINE = new RegExp(`^${MARK_SEPARATOR}$`);
-const THEIRS_LINE = new RegExp(`^${MARK_THEIRS}(?: |$)`);
+// The marker lines of a conflicted file, built from their pieces so that this source never holds a line that
+// `git diff --check` or an editor reads as an unresolved merge of its own.
+const OURS_LINE = `${'<'.repeat(7)} HEAD`;
+const SEPARATOR_LINE = '='.repeat(7);
+const THEIRS_LINE = `${'>'.repeat(7)} 0000000 (Fix parser)`;
 
 const LEXER = `export interface Token {
   kind: 'word' | 'number' | 'punct';
@@ -58,19 +53,19 @@ export const MAX_DEPTH = 64;
     work: `import { lex } from './lexer';
 
 export function parse(input: string): Node[] {
-${OURS_LABEL}
+${OURS_LINE}
   const tokens = lex(input, { strict: true });
-${MARK_SEPARATOR}
+${SEPARATOR_LINE}
   const tokens = lex(input, { recover: true });
-${THEIRS_LABEL}
+${THEIRS_LINE}
   return tokens.map(toNode);
 }
 
-${OURS_LABEL}
+${OURS_LINE}
 export const MAX_DEPTH = 32;
-${MARK_SEPARATOR}
+${SEPARATOR_LINE}
 export const MAX_DEPTH = 64;
-${THEIRS_LABEL}
+${THEIRS_LINE}
 `,
   },
   // Deleted by us: git leaves their version in the worktree, with no markers.
@@ -79,30 +74,20 @@ ${THEIRS_LABEL}
 
 const lines = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, '').split('\n'));
 
-type Part = 'out' | 'ours' | 'theirs';
-
-/** Inside a block: the line that ends the part being read, and the part that follows it. */
-const PART_END: Record<'ours' | 'theirs', { marker: RegExp; next: Part }> = {
-  ours: { marker: SEPARATOR_LINE, next: 'theirs' },
-  theirs: { marker: THEIRS_LINE, next: 'out' },
-};
-
 /**
  * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other
  * blocks keep theirs. `null` when there is no such block.
  */
 function replaceChunk(work: string[], side: ConflictSide, chunk: number): string[] | null {
   let seen = -1;
-  let part: Part = 'out';
+  let part: 'out' | 'ours' | 'theirs' = 'out';
   const out: string[] = [];
   for (const l of work) {
     if (part === 'out') {
-      if (OURS_LINE.test(l) && ++seen === chunk) part = 'ours';
+      if (/^<{7}(?: |$)/.test(l) && ++seen === chunk) part = 'ours';
       else out.push(l);
-      continue;
-    }
-    const end: { marker: RegExp; next: Part } = PART_END[part];
-    if (end.marker.test(l)) part = end.next;
+    } else if (part === 'ours' && /^={7}$/.test(l)) part = 'theirs';
+    else if (part === 'theirs' && /^>{7}(?: |$)/.test(l)) part = 'out';
     else if (part === side) out.push(l);
   }
   return seen >= chunk ? out : null;
@@ -127,7 +112,7 @@ export function createConflictSim() {
       const next = w && replaceChunk(w, side, chunk);
       if (!next) return null;
       work.set(path, next);
-      return next.filter((l) => OURS_LINE.test(l)).length;
+      return next.filter((l) => /^<{7}(?: |$)/.test(l)).length;
     },
   };
 }
