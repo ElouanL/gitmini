@@ -334,6 +334,8 @@
     <span class="sr-only" role="status" data-testid="sidebar-filter-status">{filterStatus}</span>
   </div>
 
+  <!-- The lists scroll under the filter, not with it: the scroll bar starts below it. -->
+  <div class="list">
   {#if filtering && matchCount === 0}
     <p class="no-match" data-testid="sidebar-filter-empty">{t('sidebar.filter.empty', { query: filterText })}</p>
   {/if}
@@ -625,24 +627,29 @@
       {/if}
     </section>
   {/if}
+  </div>
 </nav>
 
 <style>
   .sidebar {
+    display: flex;
+    flex-direction: column;
     height: 100%;
-    overflow: auto;
-    padding: 0 0 16px;
+    overflow: hidden;
     background: var(--bg-elev);
     user-select: none;
   }
   .filter {
-    position: sticky;
-    top: 0;
-    z-index: 1;
+    flex: none;
     padding: 6px 8px;
-    margin-bottom: 4px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 4px 0 16px;
   }
   .filter-field {
     position: relative;
