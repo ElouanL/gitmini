@@ -3,7 +3,7 @@
 export const LIST_VIRTUALIZE_THRESHOLD = 500;
 export const DIFF_VIRTUALIZE_THRESHOLD = 2000;
 export const LIST_ROW_HEIGHT = 28;
-export const OVERSCAN_ROWS = 10;
+const OVERSCAN_ROWS = 10;
 /** Supposedly visible height until the container has been measured (jsdom, first rendering). */
 export const FALLBACK_VIEWPORT = 600;
 
@@ -14,8 +14,16 @@ export interface RowWindow {
   end: number;
 }
 
+interface FixedWindowInput {
+  scrollTop: number;
+  viewport: number;
+  rowHeight: number;
+  count: number;
+  overscan?: number;
+}
+
 /** Fixed height window visible in `[scrollTop, scrollTop + viewport)`, plus `overscan` margin lines. */
-export function windowRange(o: { scrollTop: number; viewport: number; rowHeight: number; count: number; overscan?: number }): RowWindow {
+export function windowRange(o: FixedWindowInput): RowWindow {
   const overscan = o.overscan ?? OVERSCAN_ROWS;
   if (o.count <= 0) return { first: 0, end: 0 };
   const viewport = o.viewport > 0 ? o.viewport : FALLBACK_VIEWPORT;
@@ -25,7 +33,7 @@ export function windowRange(o: { scrollTop: number; viewport: number; rowHeight:
   return { first, end: Math.max(end, first + 1) };
 }
 
-/** Cumulative positions of variable height lines: `tops[i]` = ordered from the top of line `i`, `total` = total height. */
+/** Cumulative positions of variable height lines: `tops[i]` = offset of line `i`, `total` = total height. */
 export function buildTops(heights: ArrayLike<number>): { tops: Float64Array; total: number } {
   const tops = new Float64Array(heights.length);
   let y = 0;
@@ -49,8 +57,15 @@ export function rowAt(tops: Float64Array, y: number): number {
   return lo;
 }
 
+interface VariableWindowInput {
+  tops: Float64Array;
+  scrollTop: number;
+  viewport: number;
+  overscan?: number;
+}
+
 /** Window for variable height lines (hunk headers + lines). */
-export function windowFromTops(o: { tops: Float64Array; scrollTop: number; viewport: number; overscan?: number }): RowWindow {
+export function windowFromTops(o: VariableWindowInput): RowWindow {
   const overscan = o.overscan ?? OVERSCAN_ROWS;
   const count = o.tops.length;
   if (count === 0) return { first: 0, end: 0 };

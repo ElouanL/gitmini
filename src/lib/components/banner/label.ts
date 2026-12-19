@@ -1,79 +1,93 @@
-// Wording of `op-banner-progress`: one text per situation, according to 07 (rebase) and 09 (cherry-pick / revert) ; merges according to 03/06.
+// Wording of `op-banner-progress`: one text per situation, according to 07 (rebase) and 09 (cherry-pick / revert).
+// Merges according to 03/06.
 import type { RepoOpState } from '../../ipc/types';
-import { t, tp } from '../../../i18n/index';
+import { t, tp } from '$i18n/index';
+
+const SEP = ' — ';
 
 export function shortSha(oid: string | null): string {
   return oid ? oid.slice(0, 7) : '';
 }
 
+function stripHeads(ref: string): string {
+  return ref.replace(/^refs\/heads\//, '');
+}
+
 function branchName(headName: string | null, fallback: string | null): string {
-  if (headName) return headName.replace(/^refs\/heads\//, '');
+  if (headName) return stripHeads(headName);
   return fallback ?? t('banner.detachedHead');
 }
 
 function commitRef(st: RepoOpState): string {
   if (!st.stoppedAt) return t('banner.currentCommit');
   const sha = shortSha(st.stoppedAt);
-  return st.currentSummary ? t('banner.commitRef', { sha, summary: st.currentSummary }) : t('banner.commitRef.noSummary', { sha });
+  if (!st.currentSummary) return t('banner.commitRef.noSummary', { sha });
+  return t('banner.commitRef', { sha, summary: st.currentSummary });
 }
 
 /** `3/7`; `null` if `total` is unknown ("step omitted"). */
-export function stepText(st: RepoOpState): string | null {
+function stepText(st: RepoOpState): string | null {
   return st.step !== null && st.total !== null ? `${st.step}/${st.total}` : null;
+}
+
+/** The parts that exist (a step can be unknown), joined by the separator. */
+function joinParts(...parts: (string | null)[]): string {
+  return parts.filter(Boolean).join(SEP);
+}
+
+/** Ending of a rebase / cherry-pick / revert text while conflicts are settled; `null` in any other phase. */
+function conflictTail(st: RepoOpState): string | null {
+  if (st.phase !== 'conflict') return null;
+  const conflicts = st.conflictedPaths.length;
+  if (conflicts === 0) return t('banner.resolved');
+  return [t('banner.conflictAt', { commit: commitRef(st) }), tp('banner.filesInConflict', conflicts)].join(SEP);
+}
+
+function rebaseLabel(st: RepoOpState, currentBranch: string | null): string {
+  const head = branchName(st.headName, currentBranch);
+  const onto = st.ontoLabel ?? (st.onto ? shortSha(st.onto) : null);
+  const base = onto ? t('banner.rebase', { head, onto }) : t('banner.rebase.noOnto', { head });
+  const step = stepText(st);
+  if (st.phase === 'running') return `${joinParts(base, step)}…`;
+  const commit = commitRef(st);
+  const stopped =
+    st.stopReason === 'empty' ? t('banner.rebase.empty', { commit }) : t('banner.rebase.blocked', { commit });
+  return joinParts(base, step, conflictTail(st) ?? stopped);
+}
+
+function mergeLabel(st: RepoOpState, currentBranch: string | null): string {
+  const head = currentBranch ?? branchName(st.headName, null);
+  const base = st.incoming
+    ? t('banner.merge', { incoming: stripHeads(st.incoming), head })
+    : t('banner.merge.noIncoming', { head });
+  if (st.phase === 'running') return `${base}${t('banner.running')}`;
+  const conflicts = st.conflictedPaths.length;
+  return [base, conflicts > 0 ? tp('banner.mergeConflict', conflicts) : t('banner.resolved.merge')].join(SEP);
+}
+
+function pickLabel(st: RepoOpState): string {
+  if (st.stopReason === 'stale') return t('banner.stale');
+  const base = t(st.kind === 'cherry-pick' ? 'banner.cherry-pick' : 'banner.revert');
+  const step = stepText(st);
+  if (st.phase === 'running') return `${joinParts(base, step)}…`;
+  const commit = commitRef(st);
+  const stopped =
+    st.stopReason === 'empty' ? t('banner.pick.empty', { commit }) : t('banner.pick.blocked', { commit });
+  return joinParts(base, step, conflictTail(st) ?? stopped);
 }
 
 /** Banner text for the `st` state. `currentBranch` = branch of HEAD. */
 export function bannerLabel(st: RepoOpState, currentBranch: string | null = null): string {
-  const step = stepText(st);
-  const sep = ' — ';
-  const conflicts = st.conflictedPaths.length;
-
   switch (st.kind) {
     case 'am':
       return t('banner.am');
-
-    case 'rebase': {
-      const head = branchName(st.headName, currentBranch);
-      const onto = st.ontoLabel ?? (st.onto ? shortSha(st.onto) : null);
-      const base = onto ? t('banner.rebase', { head, onto }) : t('banner.rebase.noOnto', { head });
-      if (st.phase === 'running') return `${[base, step].filter(Boolean).join(sep)}…`;
-      const tail = (() => {
-        if (st.phase === 'conflict') {
-          if (conflicts > 0) {
-            return [t('banner.conflictAt', { commit: commitRef(st) }), tp('banner.filesInConflict', conflicts)].join(sep);
-          }
-          return t('banner.resolved');
-        }
-        if (st.stopReason === 'empty') return t('banner.rebase.empty', { commit: commitRef(st) });
-        return t('banner.rebase.blocked', { commit: commitRef(st) });
-      })();
-      return [base, step, tail].filter(Boolean).join(sep);
-    }
-
-    case 'merge': {
-      const head = currentBranch ?? branchName(st.headName, null);
-      const base = st.incoming ? t('banner.merge', { incoming: st.incoming.replace(/^refs\/heads\//, ''), head }) : t('banner.merge.noIncoming', { head });
-      if (st.phase === 'running') return `${base}${t('banner.running')}`;
-      return [base, conflicts > 0 ? tp('banner.mergeConflict', conflicts) : t('banner.resolved.merge')].join(sep);
-    }
-
+    case 'rebase':
+      return rebaseLabel(st, currentBranch);
+    case 'merge':
+      return mergeLabel(st, currentBranch);
     case 'cherry-pick':
-    case 'revert': {
-      if (st.stopReason === 'stale') return t('banner.stale');
-      const base = t(st.kind === 'cherry-pick' ? 'banner.cherry-pick' : 'banner.revert');
-      if (st.phase === 'running') return `${[base, step].filter(Boolean).join(sep)}…`;
-      const tail = (() => {
-        if (st.phase === 'conflict') {
-          if (conflicts > 0) {
-            return [t('banner.conflictAt', { commit: commitRef(st) }), tp('banner.filesInConflict', conflicts)].join(sep);
-          }
-          return t('banner.resolved');
-        }
-        if (st.stopReason === 'empty') return t('banner.pick.empty', { commit: commitRef(st) });
-        return t('banner.pick.blocked', { commit: commitRef(st) });
-      })();
-      return [base, step, tail].filter(Boolean).join(sep);
-    }
+    case 'revert':
+      return pickLabel(st);
   }
 }
 

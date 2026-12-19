@@ -5,22 +5,45 @@ import type { DiffSource, FileDiff, FileStatus } from '$lib/ipc/types';
 export function sameDiff(a: FileDiff | null, b: FileDiff | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
+  return sameIdentity(a, b) && sameSizes(a, b) && sameTooLarge(a, b) && sameSubmodule(a, b);
+}
+
+/** Same file, same content hash, same kind of content. */
+function sameIdentity(a: FileDiff, b: FileDiff): boolean {
   return (
     a.hash === b.hash &&
     a.path === b.path &&
     a.oldPath === b.oldPath &&
     a.binary === b.binary &&
     a.lossy === b.lossy &&
+    a.lfsPointer === b.lfsPointer
+  );
+}
+
+/** Same sizes, modes, line counts and number of hunks. */
+function sameSizes(a: FileDiff, b: FileDiff): boolean {
+  return (
     a.oldSize === b.oldSize &&
     a.newSize === b.newSize &&
     a.oldMode === b.oldMode &&
     a.newMode === b.newMode &&
     a.stats.added === b.stats.added &&
     a.stats.removed === b.stats.removed &&
-    a.lfsPointer === b.lfsPointer &&
-    a.hunks.length === b.hunks.length &&
+    a.hunks.length === b.hunks.length
+  );
+}
+
+/** Same "too large" verdict (absent counts as no bytes and no hard limit). */
+function sameTooLarge(a: FileDiff, b: FileDiff): boolean {
+  return (
     (a.tooLarge?.bytes ?? -1) === (b.tooLarge?.bytes ?? -1) &&
-    (a.tooLarge?.hardLimit ?? false) === (b.tooLarge?.hardLimit ?? false) &&
+    (a.tooLarge?.hardLimit ?? false) === (b.tooLarge?.hardLimit ?? false)
+  );
+}
+
+/** Same submodule move and same dirty flag (absent counts as no oids and clean). */
+function sameSubmodule(a: FileDiff, b: FileDiff): boolean {
+  return (
     (a.submodule?.oldOid ?? null) === (b.submodule?.oldOid ?? null) &&
     (a.submodule?.newOid ?? null) === (b.submodule?.newOid ?? null) &&
     (a.submodule?.dirty ?? false) === (b.submodule?.dirty ?? false)
@@ -28,9 +51,10 @@ export function sameDiff(a: FileDiff | null, b: FileDiff | null): boolean {
 }
 
 /**
- * A diff of the working tree (what is staged, what is not, a conflict) shows a change the status holds. Once a commit has
- * taken it (or the conflict is settled), nothing is left to show: the diff is gone. A file still modified on the other side
- * (staged part committed, unstaged part kept) keeps its other diff. A commit, a range or a stash do not depend on the status.
+ * A diff of the working tree (what is staged, what is not, a conflict) shows a change the status holds. Once a commit
+ * has taken it (or the conflict is settled), nothing is left to show: the diff is gone. A file still modified on the
+ * other side (staged part committed, unstaged part kept) keeps its other diff. A commit, a range or a stash do not
+ * depend on the status.
  */
 export function diffChangeGone(source: DiffSource, entry: FileStatus | undefined): boolean {
   switch (source.kind) {
@@ -77,7 +101,10 @@ export function eventAffectsDiff(
   });
 }
 
-/** hunk buttons: only on a diff text `unstaged` / `staged`, never binary, big, submodule, conflict, path or content no UTF-8 (05 "Stage a hunk"). */
+/**
+ * Hunk buttons: only on a text diff `unstaged` / `staged`, never binary, big, submodule, conflict, nor a path or
+ * content that is not UTF-8 (05 "Stage a hunk").
+ */
 export function hunkActionsAllowed(diff: FileDiff | null, sourceKind: string, nonUtf8: boolean): boolean {
   if (!diff || nonUtf8) return false;
   if (sourceKind !== 'unstaged' && sourceKind !== 'staged') return false;

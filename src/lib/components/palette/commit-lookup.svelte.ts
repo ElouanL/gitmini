@@ -7,7 +7,7 @@ import type { GraphRow, LogMatch } from '$lib/ipc/types';
 import { captureStores } from '$lib/stores/context';
 import { createDebouncer } from '$lib/stores/schedule';
 
-export const LOOKUP_DEBOUNCE_MS = 150;
+const LOOKUP_DEBOUNCE_MS = 150;
 /** Commits listed for one search; more are reported as truncated. */
 export const LOOKUP_LIMIT = 15;
 
@@ -68,7 +68,9 @@ export class CommitLookup {
       const res = await commands.logSearch({ repoId, query: term, limit: LOOKUP_LIMIT });
       if (!current()) return;
       const loaded = graph.pages.flatMap((page) => page.rows);
-      const rows = await Promise.all(res.matches.slice(0, LOOKUP_LIMIT).map((m) => loaded.find((row) => row.oid === m.oid) ?? this.#read(repoId, m)));
+      const shown = res.matches.slice(0, LOOKUP_LIMIT);
+      const rowOf = (m: LogMatch) => loaded.find((row) => row.oid === m.oid) ?? this.#read(repoId, m);
+      const rows = await Promise.all(shown.map(rowOf));
       if (!current()) return;
       this.found = rows.flatMap((row) => (row ? [commitChoice(row)] : []));
       this.truncated = res.truncated || res.matches.length > LOOKUP_LIMIT;

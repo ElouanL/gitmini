@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fileDiff, hunk } from '../wt/__tests__/helpers';
-import { changeIndexes, extendSelection, pickLine, selectedLines } from './line-select';
+import { changeIndexes, extendSelection, pickLine, selectedLines, type LinePos } from './line-select';
 
 // hunk 0: ctx(0) del(1) del(2) add(3) add(4) ctx(5) add(6) noeol(7); hunk 1: ctx(0) del(1) add(2)
 const { hunks } = fileDiff({
@@ -9,6 +9,9 @@ const { hunks } = fileDiff({
     hunk([['ctx', 'x', 10, 10], ['del', 'y', 11, null], ['add', 'Y', null, 11]]),
   ],
 });
+
+/** A line of the diff above: its hunk and its index in that hunk. */
+const at = (hunk: number, line: number): LinePos => ({ hunk, line });
 
 describe('changeIndexes', () => {
   it("only the added and removed lines, in order", () => {
@@ -20,57 +23,57 @@ describe('changeIndexes', () => {
 
 describe('pickLine (mouse)', () => {
   it("a plain pick selects one line and makes it the anchor", () => {
-    const sel = pickLine(null, hunks, 0, 2);
+    const sel = pickLine(null, hunks, at(0, 2));
     expect(selectedLines(sel)).toEqual([2]);
     expect(sel).toMatchObject({ hunk: 0, anchor: 2, focus: 2 });
   });
 
   it("context lines and the no-newline marker cannot be picked: the selection is unchanged", () => {
-    const sel = pickLine(null, hunks, 0, 1);
-    expect(pickLine(sel, hunks, 0, 0)).toBe(sel);
-    expect(pickLine(sel, hunks, 0, 5)).toBe(sel);
-    expect(pickLine(sel, hunks, 0, 7)).toBe(sel);
-    expect(pickLine(null, hunks, 0, 0)).toBeNull();
-    expect(pickLine(sel, hunks, 5, 0)).toBe(sel);
-    expect(pickLine(sel, hunks, 0, 99)).toBe(sel);
+    const sel = pickLine(null, hunks, at(0, 1));
+    expect(pickLine(sel, hunks, at(0, 0))).toBe(sel);
+    expect(pickLine(sel, hunks, at(0, 5))).toBe(sel);
+    expect(pickLine(sel, hunks, at(0, 7))).toBe(sel);
+    expect(pickLine(null, hunks, at(0, 0))).toBeNull();
+    expect(pickLine(sel, hunks, at(5, 0))).toBe(sel);
+    expect(pickLine(sel, hunks, at(0, 99))).toBe(sel);
   });
 
   it("toggle adds and removes lines of the same hunk; removing the last one clears the selection", () => {
-    let sel = pickLine(null, hunks, 0, 1, { toggle: true });
-    sel = pickLine(sel, hunks, 0, 4, { toggle: true });
+    let sel = pickLine(null, hunks, at(0, 1), { toggle: true });
+    sel = pickLine(sel, hunks, at(0, 4), { toggle: true });
     expect(selectedLines(sel)).toEqual([1, 4]);
     expect(sel).toMatchObject({ anchor: 4, focus: 4 });
-    sel = pickLine(sel, hunks, 0, 1, { toggle: true });
+    sel = pickLine(sel, hunks, at(0, 1), { toggle: true });
     expect(selectedLines(sel)).toEqual([4]);
-    expect(pickLine(sel, hunks, 0, 4, { toggle: true })).toBeNull();
+    expect(pickLine(sel, hunks, at(0, 4), { toggle: true })).toBeNull();
   });
 
   it("a line of another hunk starts a new selection there", () => {
-    const sel = pickLine(pickLine(null, hunks, 0, 1), hunks, 1, 2, { toggle: true });
+    const sel = pickLine(pickLine(null, hunks, at(0, 1)), hunks, at(1, 2), { toggle: true });
     expect(sel).toMatchObject({ hunk: 1, anchor: 2, focus: 2 });
     expect(selectedLines(sel)).toEqual([2]);
-    expect(selectedLines(pickLine(pickLine(null, hunks, 0, 1), hunks, 1, 1, { shift: true }))).toEqual([1]);
+    expect(selectedLines(pickLine(pickLine(null, hunks, at(0, 1)), hunks, at(1, 1), { shift: true }))).toEqual([1]);
   });
 
   it("shift selects the changes between the anchor and the line, skipping context, in both directions", () => {
-    const start = pickLine(null, hunks, 0, 2);
-    const down = pickLine(start, hunks, 0, 6, { shift: true });
+    const start = pickLine(null, hunks, at(0, 2));
+    const down = pickLine(start, hunks, at(0, 6), { shift: true });
     expect(selectedLines(down)).toEqual([2, 3, 4, 6]);
     expect(down).toMatchObject({ anchor: 2, focus: 6 });
-    const up = pickLine(start, hunks, 0, 1, { shift: true });
+    const up = pickLine(start, hunks, at(0, 1), { shift: true });
     expect(selectedLines(up)).toEqual([1, 2]);
     // The range is measured from the anchor again, not from the last end.
-    expect(selectedLines(pickLine(down, hunks, 0, 3, { shift: true }))).toEqual([2, 3]);
+    expect(selectedLines(pickLine(down, hunks, at(0, 3), { shift: true }))).toEqual([2, 3]);
   });
 
   it("shift without a selection behaves like a plain pick", () => {
-    expect(selectedLines(pickLine(null, hunks, 0, 3, { shift: true }))).toEqual([3]);
+    expect(selectedLines(pickLine(null, hunks, at(0, 3), { shift: true }))).toEqual([3]);
   });
 
   it("shift + toggle adds the range to what is already selected", () => {
-    let sel = pickLine(null, hunks, 0, 1);
-    sel = pickLine(sel, hunks, 0, 6, { toggle: true });
-    sel = pickLine(sel, hunks, 0, 3, { shift: true, toggle: true });
+    let sel = pickLine(null, hunks, at(0, 1));
+    sel = pickLine(sel, hunks, at(0, 6), { toggle: true });
+    sel = pickLine(sel, hunks, at(0, 3), { shift: true, toggle: true });
     expect(selectedLines(sel)).toEqual([1, 3, 4, 6]);
   });
 });
@@ -112,8 +115,8 @@ describe('extendSelection (keyboard)', () => {
 
 describe('selectedLines', () => {
   it("ascending whatever the order of the picks; empty without selection", () => {
-    let sel = pickLine(null, hunks, 0, 6);
-    sel = pickLine(sel, hunks, 0, 1, { toggle: true });
+    let sel = pickLine(null, hunks, at(0, 6));
+    sel = pickLine(sel, hunks, at(0, 1), { toggle: true });
     expect(selectedLines(sel)).toEqual([1, 6]);
     expect(selectedLines(null)).toEqual([]);
   });

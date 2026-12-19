@@ -5,8 +5,8 @@ import type { RepoOpState, StatusSnapshot } from '$lib/ipc/types';
 export type FormMode = 'commit' | 'amend' | 'merge';
 
 /** Grey ≤ 50, orange 51–72, red > 72: warning only, never blocking. */
-export const SUMMARY_WARN_AT = 50;
-export const SUMMARY_DANGER_AT = 72;
+const SUMMARY_WARN_AT = 50;
+const SUMMARY_DANGER_AT = 72;
 
 export type CounterLevel = 'ok' | 'warn' | 'danger';
 
@@ -20,7 +20,7 @@ export function counterLevel(length: number): CounterLevel {
   return 'ok';
 }
 
-/** `commit-form` visible ? Masked during rebase, cherry-pick, revert and am : the continuation passes through `op-banner` (05). */
+/** Is `commit-form` visible? Masked during rebase, cherry-pick, revert and am: `op-banner` continues those. */
 export function formVisible(op: Pick<RepoOpState, 'kind'> | null): boolean {
   return op === null || op.kind === 'merge';
 }
@@ -42,8 +42,8 @@ export interface SubmitInputs {
 }
 
 /**
- * Non-empty summary (after trim) AND (at least one change staged OR amend checked OR merges without remaining conflict) (05 "Commit").
- * So the front never offers empty commit.
+ * Non-empty summary (after trim) AND (at least one change staged OR amend checked OR merges without remaining
+ * conflict) (05 "Commit"). So the front never offers an empty commit.
  */
 export function canSubmit(i: SubmitInputs): boolean {
   if (i.busy) return false;
@@ -99,7 +99,7 @@ export function headIsPushed(s: Pick<StatusSnapshot, 'upstream' | 'ahead'> | nul
 
 const OID_RE = /^[0-9a-f]{40}$/;
 
-/** Proposed summary for an ongoing merge: `Merge branch '<incoming>'` (05). An incoming oid gives `Merge commit '<oid>'`. */
+/** Proposed summary for a merge in progress: `Merge branch '<incoming>'` (05), or `Merge commit '<oid>'` for an oid. */
 export function mergeSummary(incoming: string | null | undefined): string {
   const name = (incoming ?? '').replace(/^refs\/heads\//, '').trim();
   if (name === '') return 'Merge';
@@ -108,6 +108,10 @@ export function mergeSummary(incoming: string | null | undefined): string {
 
 export function stagedCount(files: readonly { staged: unknown; conflict?: unknown }[]): number {
   let n = 0;
-  for (const f of files) if (f.staged !== null && f.staged !== undefined && (f.conflict === null || f.conflict === undefined)) n++;
+  for (const f of files) {
+    const staged = f.staged !== null && f.staged !== undefined;
+    const conflicted = f.conflict !== null && f.conflict !== undefined;
+    if (staged && !conflicted) n++;
+  }
   return n;
 }

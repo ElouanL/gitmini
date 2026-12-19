@@ -7,7 +7,7 @@ type Selections = Record<ListSide, Selection>;
 
 const EMPTY: Selections = { conflict: EMPTY_SELECTION, unstaged: EMPTY_SELECTION, staged: EMPTY_SELECTION };
 
-export class WtState {
+class WtState {
   constructor(readonly owner: Session) {}
   selections = $state.raw<Selections>(EMPTY);
   /** List that has the keyboard focus (as a target for menu and palette actions). */
@@ -32,7 +32,6 @@ export class WtState {
     const added = [...paths];
     this.pending = [...this.pending, ...added];
     return () => {
-      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Temporary membership set, never rendered or mutated.
       const gone = new Set(added);
       this.pending = this.pending.filter((p) => !gone.has(p));
     };

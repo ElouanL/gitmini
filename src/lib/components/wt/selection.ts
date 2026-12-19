@@ -16,7 +16,12 @@ export interface ClickMods {
   toggle?: boolean;
 }
 
-export function clickSelect(state: Selection, order: readonly string[], path: string, mods: ClickMods = {}): Selection {
+export function clickSelect(
+  state: Selection,
+  order: readonly string[],
+  path: string,
+  mods: ClickMods = {},
+): Selection {
   if (mods.shift && state.anchor !== null && order.includes(state.anchor)) {
     const a = order.indexOf(state.anchor);
     const b = order.indexOf(path);
@@ -38,7 +43,12 @@ export function clickSelect(state: Selection, order: readonly string[], path: st
 }
 
 /** Moves the focus of `delta` lines (bounded); `Maj` extends the selection from anchor. */
-export function moveFocus(state: Selection, order: readonly string[], delta: number | 'home' | 'end', extend = false): Selection {
+export function moveFocus(
+  state: Selection,
+  order: readonly string[],
+  delta: number | 'home' | 'end',
+  extend = false,
+): Selection {
   if (order.length === 0) return state;
   const cur = state.focus !== null ? order.indexOf(state.focus) : -1;
   let next: number;
@@ -46,8 +56,16 @@ export function moveFocus(state: Selection, order: readonly string[], delta: num
   else if (delta === 'end') next = order.length - 1;
   else next = Math.max(0, Math.min(order.length - 1, (cur < 0 ? (delta > 0 ? -1 : order.length) : cur) + delta));
   const path = order[next]!;
-  if (extend) return clickSelect({ ...state, anchor: state.anchor ?? state.focus ?? path }, order, path, { shift: true });
+  if (extend) {
+    const anchored = { ...state, anchor: state.anchor ?? state.focus ?? path };
+    return clickSelect(anchored, order, path, { shift: true });
+  }
   return { paths: new Set([path]), anchor: path, focus: path };
+}
+
+/** `path` if the list still has it, otherwise `null`. */
+function ifPresent(path: string | null, present: ReadonlySet<string>): string | null {
+  return path !== null && present.has(path) ? path : null;
 }
 
 /** Remove the paths that are no longer in the list (after a refreshment of the status). */
@@ -55,8 +73,8 @@ export function prune(state: Selection, order: readonly string[]): Selection {
   if (state.paths.size === 0 && state.anchor === null && state.focus === null) return state;
   const present = new Set(order);
   const paths = new Set([...state.paths].filter((p) => present.has(p)));
-  const anchor = state.anchor !== null && present.has(state.anchor) ? state.anchor : null;
-  const focus = state.focus !== null && present.has(state.focus) ? state.focus : null;
+  const anchor = ifPresent(state.anchor, present);
+  const focus = ifPresent(state.focus, present);
   if (paths.size === state.paths.size && anchor === state.anchor && focus === state.focus) return state;
   return { paths, anchor, focus };
 }
@@ -77,7 +95,11 @@ export function keyboardTargets(state: Selection, order: readonly string[]): str
 }
 
 /** Rank to be re-focused after `removed` disappears (the next, if not the previous). */
-export function neighborAfterRemoval(oldOrder: readonly string[], newOrder: readonly string[], removed: readonly string[]): string | null {
+export function neighborAfterRemoval(
+  oldOrder: readonly string[],
+  newOrder: readonly string[],
+  removed: readonly string[],
+): string | null {
   if (newOrder.length === 0) return null;
   const gone = new Set(removed);
   const firstGone = oldOrder.findIndex((p) => gone.has(p));

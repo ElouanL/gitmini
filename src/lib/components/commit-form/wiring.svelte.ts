@@ -16,8 +16,3 @@ export function startCommitFormWiring(): void {
     });
   });
 }
-
-export function stopCommitFormWiring(): void {
-  stop?.();
-  stop = null;
-}

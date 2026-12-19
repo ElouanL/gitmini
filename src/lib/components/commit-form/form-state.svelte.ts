@@ -4,6 +4,7 @@ import { scopedStore, type Session } from '$lib/stores/session.svelte';
 // open, pre-filled amend and merge, hook output. The component `CommitForm` only displays it.
 import { commands } from '$lib/ipc/commands';
 import type { CommitCreateResult } from '$lib/ipc/commands';
+import type { HeadInfo } from '$lib/ipc/types';
 import { t } from '$i18n/index';
 import { closeGoneDiff } from '../diff/open-diff';
 import { offerUndo } from '../flows/undo/offer-undo';
@@ -19,14 +20,27 @@ interface Draft {
   mergeFor: string | null;
 }
 
-const fresh = (): Draft => ({ summary: '', body: '', amend: false, stash: null, mergeSummary: '', mergeBody: '', mergeFor: null });
+const fresh = (): Draft => ({
+  summary: '',
+  body: '',
+  amend: false,
+  stash: null,
+  mergeSummary: '',
+  mergeBody: '',
+  mergeFor: null,
+});
+
+/** The commit an amend rewrites: HEAD, unless the repository has no commit yet. */
+function amendableOid(head: HeadInfo | null): string | null {
+  return head && !head.unborn && head.oid ? head.oid : null;
+}
 
 export interface HookOutput {
   stderr: string;
   command: string;
 }
 
-export class CommitFormState {
+class CommitFormState {
   constructor(readonly owner: Session) {}
   summary = $state('');
   body = $state('');
@@ -41,7 +55,6 @@ export class CommitFormState {
 
   #key = '';
   #stash: { summary: string; body: string } | null = null;
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Draft archive is read only when activating a repository.
   #drafts = new Map<string, Draft>();
   #seq = 0;
 
@@ -85,32 +98,47 @@ export class CommitFormState {
     this.mergeFor = d.mergeFor;
   }
 
-  /** Check / uncheck the amend (05 "Amend"). Check pre-filled with the message from HEAD if the fields are empty; uncheck restores the draft. */
+  /**
+   * Check / uncheck the amend (05 "Amend"). Checking pre-fills the message from HEAD if the fields are empty, and
+   * unchecking restores the draft.
+   */
   async setAmend(on: boolean): Promise<void> {
-    const { repo, reportError } = captureStores(this.owner);
     const seq = ++this.#seq;
-    if (!on) {
-      if (this.#stash) {
-        this.summary = this.#stash.summary;
-        this.body = this.#stash.body;
-      }
-      this.#stash = null;
-      this.amend = false;
-      this.loadingAmend = false;
-      return;
+    if (on) await this.#checkAmend(seq);
+    else this.#uncheckAmend();
+  }
+
+  #uncheckAmend(): void {
+    if (this.#stash) {
+      this.summary = this.#stash.summary;
+      this.body = this.#stash.body;
     }
-    const head = repo.head;
+    this.#stash = null;
+    this.amend = false;
+    this.loadingAmend = false;
+  }
+
+  #fieldsBlank(): boolean {
+    return this.summary.trim() === '' && this.body.trim() === '';
+  }
+
+  /** Pre-filling from HEAD is pointless now: tab closed, amend toggled again, or something typed meanwhile. */
+  #amendOutdated(seq: number): boolean {
+    return this.owner.closed || seq !== this.#seq || !this.amend || !this.#fieldsBlank();
+  }
+
+  async #checkAmend(seq: number): Promise<void> {
+    const { repo, reportError } = captureStores(this.owner);
+    const oid = amendableOid(repo.head);
     const repoId = this.owner.repoId;
-    if (repoId === null || !head || head.unborn || !head.oid) return;
+    if (repoId === null || oid === null) return;
     this.#stash = { summary: this.summary, body: this.body };
     this.amend = true;
-    if (this.summary.trim() !== '' || this.body.trim() !== '') return;
+    if (!this.#fieldsBlank()) return;
     this.loadingAmend = true;
     try {
-      const d = await commands.commitDetails({ repoId, oid: head.oid });
-      // Unchecked entre-temps, or fields entered during loading: nothing is touched.
-      if (this.owner.closed || seq !== this.#seq || !this.amend) return;
-      if (this.summary.trim() !== '' || this.body.trim() !== '') return;
+      const d = await commands.commitDetails({ repoId, oid });
+      if (this.#amendOutdated(seq)) return;
       const m = splitMessage(d.message);
       this.summary = m.summary;
       this.body = m.body;
@@ -167,9 +195,9 @@ export class CommitFormState {
   }
 
   /**
-   * `commit_create`: the `{ oid, status }` answer updates the store `status` (never optimistic); the `repo:changed` that follows
-   * refresh the graph, where the new commit is selected. The success processing is in the function passed to `runWrite`:
-   * the restart after `identity-dialog` (`IDENTITY_MISSING`) also executes it.
+   * `commit_create`: the `{ oid, status }` answer updates the store `status` (never optimistic); the `repo:changed`
+   * that follows refresh the graph, where the new commit is selected. The success processing is in the function
+   * passed to `runWrite`: the restart after `identity-dialog` (`IDENTITY_MISSING`) also executes it.
    */
   async submit(): Promise<boolean> {
     const { graph, status, runWrite } = captureStores(this.owner);
@@ -181,14 +209,21 @@ export class CommitFormState {
     const res = await runWrite(
       t(amend ? 'commit.op.amend' : 'commit.op.commit'),
       async () => {
-        const r: CommitCreateResult = await commands.commitCreate({ repoId, summary: msg.summary, ...(msg.body ? { body: msg.body } : {}), amend });
+        const r: CommitCreateResult = await commands.commitCreate({
+          repoId,
+          summary: msg.summary,
+          ...(msg.body ? { body: msg.body } : {}),
+          amend,
+        });
         status.apply(r.status);
         this.#committed();
         graph.selectCommit(r.oid);
-        // The diff of what was just committed has nothing left to show: back to the graph, with the new commit selected.
+        // The diff of what was just committed has nothing left to show: back to the graph, new commit selected.
         closeGoneDiff(this.owner);
-        // Toast of cancellation (`toast-undo-btn`) instead of a success toast; re-read `undo_peek`, without holding the writing lock.
-        void offerUndo(t(amend ? 'wt.amended' : 'wt.committed', { summary: msg.summary }), amend ? 'amend' : 'commit', this.owner);
+        // Toast of cancellation (`toast-undo-btn`) instead of a success toast; re-read `undo_peek`, without holding the
+        // writing lock.
+        const done = t(amend ? 'wt.amended' : 'wt.committed', { summary: msg.summary });
+        void offerUndo(done, amend ? 'amend' : 'commit', this.owner);
         return r;
       },
       { command: 'commit_create' },
