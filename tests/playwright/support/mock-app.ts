@@ -27,7 +27,7 @@ async function startDevServer(): Promise<{ server: DevServer; stop: () => Promis
   const port = await freePort();
   const logFile = join(artifactsRoot(), 'mock-smoke', `vite-${process.pid}.log`);
   const env: NodeJS.ProcessEnv = { ...process.env, GITMINI_NO_WATCH: '1' }; // no reload on a file change: nothing may move under a test
-  const proc: Spawned = spawnLogged(process.execPath, [VITE, '--port', String(port), '--strictPort', '--host', '127.0.0.1'], { env, cwd: root, logFile, role: 'vite-dev' });
+  const proc: Spawned = spawnLogged(process.execPath, [VITE, '--port', String(port), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'], { env, cwd: root, logFile, role: 'vite-dev' });
   const url = `http://127.0.0.1:${port}`;
   try {
     await waitForHttp(`${url}/`, { timeout: 30_000, label: 'vite dev server', abortIf: () => (proc.hasExited() ? `vite stopped (see ${logFile})` : null) });
