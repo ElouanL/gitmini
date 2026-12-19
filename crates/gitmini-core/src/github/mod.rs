@@ -1,8 +1,7 @@
-//! GitHub : Device Flow, API REST, keyring, credential inline .
-//! Ownership of
+//! GitHub: Device Flow, REST API, keyring, inline credential.
 //!
 //! - [`GithubState`] : token (cache read lazyly in the keyring, never on startup), API/OAuth bases,
-//!   logins Device Flow in progress, cache de `GET /user`.
+//!   Device Flow logins in progress, cache of `GET /user`.
 //! - [`device_flow`] : `github_login_start` / `github_login_poll` ; [`api`] : `GET /user`, `GET /user/repos`,
 //!   401 processing; [`pr`]: `github_open_pr`; [`credential`]: URL remotes, host GitHub, masking of the
 //!   token; [`keyring`]: storage of token.
@@ -24,7 +23,7 @@ use specta::Type;
 use self::credential::GithubHost;
 use self::keyring::{KeyringStore, MemoryStore, StoreResult, TokenStore};
 use crate::error::{AppError, AppResult};
-use crate::state::AppState;
+use crate::state::{AppState, lock_or_recover};
 use crate::types::{GithubLoginPoll, GithubLoginStart, GithubRepo, GithubStatus, RepoId};
 
 /// Token GitHub. `SecretString` never displays its value (`Debug` = `[REDACTED]`, no `Display`).
@@ -118,12 +117,16 @@ impl GithubState {
     }
 
     fn cached_token(&self) -> Option<GithubToken> {
-        let mut slot = self.token.lock().unwrap();
+        let mut slot = lock_or_recover(&self.token);
         if let TokenSlot::Unloaded = *slot {
             let loaded = match self.store.get() {
                 Ok(t) => t,
                 Err(e) => {
-                    tracing::warn!(target: "gitmini::github", "Unable to read keyring : {}", credential::mask_tokens(&e));
+                    tracing::warn!(
+                        target: "gitmini::github",
+                        "Unable to read keyring : {}",
+                        credential::mask_tokens(&e)
+                    );
                     None
                 }
             };
@@ -138,7 +141,7 @@ impl GithubState {
     /// Load the token out of the thread async (the keychain can block). To call before a network command:
     /// the `token_for_git` synchronous runner then reads the cache.
     pub async fn ensure_loaded(self: &Arc<Self>) {
-        if matches!(*self.token.lock().unwrap(), TokenSlot::Loaded(_)) {
+        if matches!(*lock_or_recover(&self.token), TokenSlot::Loaded(_)) {
             return;
         }
         let me = self.clone();
@@ -153,9 +156,9 @@ impl GithubState {
                 credential::mask_tokens(&e)
             ))
         })?;
-        *self.token.lock().unwrap() =
+        *lock_or_recover(&self.token) =
             TokenSlot::Loaded(Some(SecretString::from(token.to_string())));
-        *self.user.lock().unwrap() = None;
+        *lock_or_recover(&self.user) = None;
         Ok(())
     }
 
@@ -164,8 +167,8 @@ impl GithubState {
     /// is returned, as the token could return to the next session (US-GH-6).
     /// success.
     pub fn try_clear_token(&self) -> AppResult<()> {
-        *self.token.lock().unwrap() = TokenSlot::Loaded(None);
-        *self.user.lock().unwrap() = None;
+        *lock_or_recover(&self.token) = TokenSlot::Loaded(None);
+        *lock_or_recover(&self.user) = None;
         self.store.delete().map_err(|e| {
             AppError::internal(format!(
                 "Could not remove GitHub token from the keyring: {}. Remove \"gitmini\" and \"gkl\" / \"github.com\" \
@@ -197,11 +200,11 @@ or you will be reconnected to the next session.",
     }
 
     pub fn oauth_base(&self) -> String {
-        self.bases.lock().unwrap().oauth.clone()
+        lock_or_recover(&self.bases).oauth.clone()
     }
 
     pub fn api_base(&self) -> String {
-        self.bases.lock().unwrap().api.clone()
+        lock_or_recover(&self.bases).api.clone()
     }
 
     /// Base overload (tests: one mock per test, without shared environment variable).
@@ -210,7 +213,7 @@ or you will be reconnected to the next session.",
         if !self.e2e {
             return false;
         }
-        *self.bases.lock().unwrap() = Bases {
+        *lock_or_recover(&self.bases) = Bases {
             api: trim_base(api),
             oauth: trim_base(oauth),
         };
@@ -225,7 +228,7 @@ or you will be reconnected to the next session.",
     //
     /// Time of each HTTP request to GitHub (15 s, 10 "GitHub: API").
     pub fn request_timeout(&self) -> Duration {
-        *self.timeout.lock().unwrap()
+        *lock_or_recover(&self.timeout)
     }
 
     /// Shorten the delay (tests: a slow mock). No effect except build e2e: returns `false`.
@@ -233,32 +236,32 @@ or you will be reconnected to the next session.",
         if !self.e2e {
             return false;
         }
-        *self.timeout.lock().unwrap() = d;
+        *lock_or_recover(&self.timeout) = d;
         true
     }
 
-    // ── Navigateur
+    // ── Browser
 
     /// Replaces URL opening of `github_open_pr` (default `repo::open_external`). Only for testing.
     pub fn set_url_opener(&self, opener: Option<UrlOpener>) {
-        *self.opener.lock().unwrap() = opener;
+        *lock_or_recover(&self.opener) = opener;
     }
 
     pub(crate) fn url_opener(&self) -> Option<UrlOpener> {
-        self.opener.lock().unwrap().clone()
+        lock_or_recover(&self.opener).clone()
     }
 
-    // ── Cache de GET /user
+    // ── `GET /user` cache
 
     pub(crate) fn cached_login(&self) -> Option<String> {
-        let c = self.user.lock().unwrap();
+        let c = lock_or_recover(&self.user);
         c.as_ref()
             .filter(|c| c.at.elapsed() < USER_CACHE_TTL)
             .map(|c| c.login.clone())
     }
 
     pub(crate) fn remember_login(&self, login: &str) {
-        *self.user.lock().unwrap() = Some(UserCache {
+        *lock_or_recover(&self.user) = Some(UserCache {
             at: Instant::now(),
             login: login.to_string(),
         });
@@ -289,7 +292,7 @@ fn trim_base(s: &str) -> String {
     s.trim().trim_end_matches('/').to_string()
 }
 
-// "Arguments of orders
+// ── Command arguments
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubLoginPollArgs {
@@ -373,7 +376,7 @@ pub struct GithubCreatePrArgs {
     pub draft: bool,
 }
 
-// ── Commandes IPC
+// ── IPC commands
 
 /// Without token: `{ loggedIn: false }` without network. With token: `GET /user`, cached 5 min. A 401
 /// deletes the token and answers "disconnected" (the status describes this state precisely); network failure keeps

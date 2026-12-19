@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 use secrecy::{ExposeSecret, SecretString};
 
+use crate::state::lock_or_recover;
+
 pub const KEYRING_SERVICE: &str = "gitmini";
 pub const KEYRING_ACCOUNT: &str = "github.com";
 const LEGACY_KEYRING_SERVICE: &str = "gkl";
@@ -20,7 +22,7 @@ pub trait TokenStore: Send + Sync {
     fn delete(&self) -> StoreResult<()>;
 }
 
-/// Keychain de l'OS (macOS Keychain, Windows Credential Manager, Secret Service).
+/// The OS keychain (macOS Keychain, Windows Credential Manager, Secret Service).
 pub struct KeyringStore;
 
 impl KeyringStore {
@@ -120,16 +122,16 @@ impl MemoryStore {
 
 impl TokenStore for MemoryStore {
     fn get(&self) -> StoreResult<Option<SecretString>> {
-        Ok(self.value.lock().unwrap().clone().map(SecretString::from))
+        Ok(lock_or_recover(&self.value).clone().map(SecretString::from))
     }
 
     fn set(&self, token: &str) -> StoreResult<()> {
-        *self.value.lock().unwrap() = Some(token.to_string());
+        *lock_or_recover(&self.value) = Some(token.to_string());
         Ok(())
     }
 
     fn delete(&self) -> StoreResult<()> {
-        *self.value.lock().unwrap() = None;
+        *lock_or_recover(&self.value) = None;
         Ok(())
     }
 }

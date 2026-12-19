@@ -1,4 +1,5 @@
-//! Client HTTP (`reqwest`, rustls/ring): `GET /user`, `GET /user/repos`, `GET /user/orgs`, `POST` repos, 401 management (10 "GitHub: API").
+//! HTTP client (`reqwest`, rustls/ring): `GET /user`, `GET /user/repos`, `GET /user/orgs`, `POST` repos, 401
+//! management (10 "GitHub: API").
 use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use super::credential::encode_segment;
 use super::{GithubPrRef, GithubReposResult, GithubState, GithubToken, bearer};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::settings::ProxySetting;
+use crate::state::lock_or_recover;
 use crate::types::GithubRepo;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,18 +45,21 @@ fn build_client(e2e: bool, proxy: &ProxySetting) -> Result<reqwest::Client, Stri
 
 impl GithubState {
     pub(crate) fn http(&self) -> AppResult<reqwest::Client> {
-        let mut slot = self.client.lock().unwrap();
-        slot.get_or_insert_with(|| build_client(self.e2e, &self.proxy.lock().unwrap()))
+        // Lock order: `client`, then `proxy` (as in `set_proxy`).
+        let mut slot = lock_or_recover(&self.client);
+        slot.get_or_insert_with(|| build_client(self.e2e, &lock_or_recover(&self.proxy)))
             .clone()
             .map_err(|e| AppError::internal(format!("HTTP client unavailable: {e}")))
     }
 
     /// New proxy: the client is rebuilt at its next use (requests in progress keep the old one).
     pub(crate) fn set_proxy(&self, proxy: ProxySetting) {
-        let mut current = self.proxy.lock().unwrap();
+        // Lock order: `client`, then `proxy` (as in `http`): the other order could deadlock against a request.
+        let mut client = lock_or_recover(&self.client);
+        let mut current = lock_or_recover(&self.proxy);
         if *current != proxy {
             *current = proxy;
-            *self.client.lock().unwrap() = None;
+            *client = None;
         }
     }
 }
@@ -353,8 +358,8 @@ pub async fn create_repo(
         .ok_or_else(|| invalid_response(&gh.api_base()))
 }
 
-/// `(owner, repo)` of a `owner/repo` slug read from a remote URL. The slug ends up in an API path: anything that is not a
-/// GitHub owner or repository name is refused rather than escaped.
+/// `(owner, repo)` of a `owner/repo` slug read from a remote URL. The slug ends up in an API path: anything that is
+/// not a GitHub owner or repository name is refused rather than escaped.
 fn split_slug(slug: &str) -> AppResult<(&str, &str)> {
     slug.split_once('/')
         .filter(|(owner, repo)| {
@@ -475,8 +480,9 @@ fn pr_validation_failed(reply: &Reply, pr: &NewPullRequest<'_>) -> AppError {
     let errors: Vec<&Value> = v
         .get("errors")
         .and_then(Value::as_array)
-        .map(|a| a.iter().collect())
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .collect();
     let top = v.get("message").and_then(Value::as_str).unwrap_or("");
     let messages: Vec<&str> = errors
         .iter()
@@ -563,9 +569,11 @@ pub(crate) fn parse_repos(v: &Value) -> Option<Vec<GithubRepo>> {
 
 /// True if the `Link` header contains `rel="next"`.
 pub(crate) fn link_has_next(link: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i);\s*rel\s*=\s*"?next"?"#).unwrap())
-        .is_match(link)
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?i);\s*rel\s*=\s*"?next"?"#).ok())
+        .as_ref()
+        // The constant pattern always compiles (the tests run it); without it there is no next page to follow.
+        .is_some_and(|re| re.is_match(link))
 }
 
 #[cfg(test)]

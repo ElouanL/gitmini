@@ -1,5 +1,5 @@
-//! Backend events → frontend . There are only three.
-use std::sync::{Arc, Mutex};
+//! Backend events → frontend. There are only three.
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -31,7 +31,7 @@ impl ChangeKindEv {
 /// Beyond this many worktree paths, `RepoChanged.paths` is `None` (the front rereads as if unknown).
 pub const MAX_CHANGED_PATHS: usize = 256;
 
-/// Charge utile de `repo:changed`.
+/// Payload of `repo:changed`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoChanged {
@@ -43,7 +43,7 @@ pub struct RepoChanged {
     pub paths: Option<Vec<String>>,
 }
 
-/// Charge utile de `op:progress`.
+/// Payload of `op:progress`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpProgress {
@@ -52,7 +52,7 @@ pub struct OpProgress {
     pub percent: Option<f32>,
 }
 
-/// Charge utile de `op:state`.
+/// Payload of `op:state`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpStateEvent {
@@ -77,13 +77,18 @@ impl Event {
         }
     }
 
+    /// The JSON payload sent with the event. The payloads are plain structs, so serializing cannot fail in practice;
+    /// if it ever does, the failure is logged and the front receives `null`.
     pub fn payload(&self) -> serde_json::Value {
         match self {
             Event::RepoChanged(p) => serde_json::to_value(p),
             Event::OpProgress(p) => serde_json::to_value(p),
             Event::OpState(p) => serde_json::to_value(p),
         }
-        .expect("event payload serializes")
+        .unwrap_or_else(|err| {
+            tracing::error!(event = self.name(), %err, "event payload failed to serialize");
+            serde_json::Value::Null
+        })
     }
 }
 
@@ -108,24 +113,22 @@ impl CollectSink {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
+    /// The collected events. A panic in another thread cannot leave the list half-written, so a poisoned lock is
+    /// still read.
+    fn lock(&self) -> MutexGuard<'_, Vec<Event>> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
     pub fn events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
+        self.lock().clone()
     }
     pub fn clear(&self) {
-        self.events.lock().unwrap().clear();
+        self.lock().clear();
     }
     pub fn count(&self, name: &str) -> usize {
-        self.events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|e| e.name() == name)
-            .count()
+        self.lock().iter().filter(|e| e.name() == name).count()
     }
     pub fn repo_changed(&self) -> Vec<RepoChanged> {
-        self.events
-            .lock()
-            .unwrap()
+        self.lock()
             .iter()
             .filter_map(|e| {
                 if let Event::RepoChanged(c) = e {
@@ -137,9 +140,7 @@ impl CollectSink {
             .collect()
     }
     pub fn op_states(&self) -> Vec<OpStateEvent> {
-        self.events
-            .lock()
-            .unwrap()
+        self.lock()
             .iter()
             .filter_map(|e| {
                 if let Event::OpState(c) = e {
@@ -151,9 +152,7 @@ impl CollectSink {
             .collect()
     }
     pub fn op_progress(&self) -> Vec<OpProgress> {
-        self.events
-            .lock()
-            .unwrap()
+        self.lock()
             .iter()
             .filter_map(|e| {
                 if let Event::OpProgress(c) = e {
@@ -168,6 +167,6 @@ impl CollectSink {
 
 impl EventSink for CollectSink {
     fn emit(&self, event: Event) {
-        self.events.lock().unwrap().push(event);
+        self.lock().push(event);
     }
 }
