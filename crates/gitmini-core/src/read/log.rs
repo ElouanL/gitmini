@@ -25,9 +25,11 @@
 //! recalculated from the last checkpoint before the first modified line.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -69,6 +71,32 @@ const WAIT_SLICE: Duration = Duration::from_millis(500);
 /// Maximum size of the ahead/behind cache (Oid Pairs).
 const AHEAD_BEHIND_CACHE_MAX: usize = 4_096;
 
+// ── Verrous
+
+/// Locks `m`, taking the guard back when a previous holder panicked. Reserved for counters, caches and unit locks
+/// (`Signal`, the refs and ahead/behind caches, `build_lock`): a panic cannot leave their content inconsistent.
+fn lock_recovering<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The index may be half updated when a writer panicked: its lock is not recovered, callers get an error instead.
+fn graph_poisoned() -> AppError {
+    AppError::internal("The graph index is unavailable: a thread panicked while updating it.")
+}
+
+fn read_graph(repo: &RepoHandle) -> AppResult<RwLockReadGuard<'_, GraphIndex>> {
+    repo.graph.read().map_err(|_| graph_poisoned())
+}
+
+fn write_graph(repo: &RepoHandle) -> AppResult<RwLockWriteGuard<'_, GraphIndex>> {
+    repo.graph.write().map_err(|_| graph_poisoned())
+}
+
+/// Read guard for the diagnostics and benches, which only measure: a poisoned lock is read as it is.
+fn read_graph_lenient(repo: &RepoHandle) -> RwLockReadGuard<'_, GraphIndex> {
+    repo.graph.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 // ── Signal de progression
 
 /// Meter + condvar: wakes up those waiting for lines or the end of construction.
@@ -86,25 +114,28 @@ impl Signal {
     }
 
     fn current(&self) -> u64 {
-        *self.counter.lock().unwrap()
+        *lock_recovering(&self.counter)
     }
 
     fn bump(&self) {
-        *self.counter.lock().unwrap() += 1;
+        *lock_recovering(&self.counter) += 1;
         self.cv.notify_all();
     }
 
-    /// Waits for the counter to be no longer `seen`, not more than `SLICE`: the caller then rereads the state (index released
-    /// `false` when the overall time `deadline` is exceeded.
+    /// Waits until the counter is no longer `seen`, for at most `WAIT_SLICE`: the caller then rereads the state
+    /// (index released or replaced). Returns `false` when the overall time `deadline` is exceeded.
     fn wait_changed(&self, seen: u64, deadline: Instant) -> bool {
-        let mut g = self.counter.lock().unwrap();
+        let mut g = lock_recovering(&self.counter);
         let slice_end = (Instant::now() + WAIT_SLICE).min(deadline);
         while *g == seen {
             let now = Instant::now();
             if now >= slice_end {
                 return now < deadline;
             }
-            let (ng, _) = self.cv.wait_timeout(g, slice_end - now).unwrap();
+            let (ng, _) = self
+                .cv
+                .wait_timeout(g, slice_end - now)
+                .unwrap_or_else(PoisonError::into_inner);
             g = ng;
         }
         true
@@ -191,7 +222,8 @@ struct Rows {
     color: Vec<u8>,
     /// `checkpoints[k]` = lane condition **before** line `k × 512`.
     checkpoints: Vec<LaneState>,
-    /// `cp_max[k]` = maximum width of the lines **before** the line `k × 512` (resumption of the lanes from a checkpoint).
+    /// `cp_max[k]` = maximum width of the lines **before** the line `k × 512` (resumption of the lanes from a
+    /// checkpoint).
     cp_max: Vec<u32>,
     max_lanes: u32,
 }
@@ -295,7 +327,7 @@ impl GraphIndex {
     /// Number of oid pairs in the ahead/behind cache (diagnosis and tests).
     #[doc(hidden)]
     pub fn ahead_behind_cache_len(&self) -> usize {
-        self.ahead_behind.lock().unwrap().len()
+        lock_recovering(&self.ahead_behind).len()
     }
 
     /// Approximate memory of the index, in bytes (arena + rows + checkpoints).
@@ -332,12 +364,14 @@ struct Source {
 
 impl Source {
     fn open(repo: gix::Repository) -> Self {
-        let shallow: HashSet<ObjectId> = repo
-            .shallow_commits()
-            .ok()
-            .flatten()
-            .map(|c| c.iter().copied().collect())
-            .unwrap_or_default();
+        let shallow: HashSet<ObjectId> = match repo.shallow_commits() {
+            Ok(Some(commits)) => commits.iter().copied().collect(),
+            Ok(None) => HashSet::new(),
+            Err(e) => {
+                tracing::warn!("unreadable shallow file, the history is read as complete: {e}");
+                HashSet::new()
+            }
+        };
         // git ignores commit-graph in a superficial repository
         let graph = if shallow.is_empty() {
             repo.commit_graph_if_enabled().ok().flatten()
@@ -357,28 +391,34 @@ impl Source {
     /// Date of commit and parents (in `parents`). `None`: object absent, illegible or not a commit.
     fn load(&mut self, oid: &ObjectId, parents: &mut Vec<ObjectId>) -> Option<i64> {
         parents.clear();
-        if let Some(g) = &self.graph
-            && let Some(c) = g.commit_by_id(oid)
-        {
-            let time = c.committer_timestamp() as i64;
-            let mut ok = true;
-            for p in c.iter_parents() {
-                match p {
-                    Ok(pos) => parents.push(g.id_at(pos).to_owned()),
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
-                if self.shallow.contains(oid) {
-                    parents.clear();
-                }
-                return Some(time);
-            }
+        let time = match self.load_from_graph(oid, parents) {
+            Some(time) => time,
+            None => self.load_from_object(oid, parents)?,
+        };
+        if self.shallow.contains(oid) {
             parents.clear();
         }
+        Some(time)
+    }
+
+    /// `load` from the `commit-graph` alone: `None` when it has no (complete) answer for `oid`.
+    fn load_from_graph(&self, oid: &ObjectId, parents: &mut Vec<ObjectId>) -> Option<i64> {
+        let g = self.graph.as_ref()?;
+        let c = g.commit_by_id(oid)?;
+        for p in c.iter_parents() {
+            match p {
+                Ok(pos) => parents.push(g.id_at(pos).to_owned()),
+                Err(_) => {
+                    parents.clear();
+                    return None;
+                }
+            }
+        }
+        Some(c.committer_timestamp() as i64)
+    }
+
+    /// `load` from the commit object.
+    fn load_from_object(&mut self, oid: &ObjectId, parents: &mut Vec<ObjectId>) -> Option<i64> {
         let data = self.repo.objects.try_find(oid, &mut self.buf).ok()??;
         if data.kind != gix::object::Kind::Commit {
             return None;
@@ -395,12 +435,10 @@ impl Source {
                 Err(_) => return None,
             }
         }
-        if self.shallow.contains(oid) {
-            parents.clear();
-        }
         Some(time)
     }
 }
+
 fn clamp_time(t: i64) -> u32 {
     t.clamp(0, u32::MAX as i64) as u32
 }
@@ -451,11 +489,14 @@ impl FileStamp {
     }
 }
 
+/// Loose refs by full name, with the stamp of the file they were read from.
+type LooseRefs = HashMap<String, (FileStamp, RawTarget)>;
+
 /// refs Play cache: refs loses the footprint of which has not changed, `packed-refs`
 /// only if it has changed, the peeling of a ref object (immutable) is calculated only once.
 #[derive(Default)]
 struct RefCache {
-    loose: HashMap<String, (FileStamp, RawTarget)>,
+    loose: LooseRefs,
     packed: Option<(FileStamp, Vec<(String, ObjectId)>)>,
     /// object pointed by a ref → commit peeled (`None`: it is not (the peel of) a commit.
     peeled: HashMap<ObjectId, Option<ObjectId>>,
@@ -489,18 +530,42 @@ fn parse_packed_refs(text: &str) -> Option<Vec<(String, ObjectId)>> {
     Some(out)
 }
 
+/// `Ok(v)` becomes `Some(Some(v))`; a missing file or directory becomes `Some(None)`; any other I/O error `None`.
+fn tolerate_missing<T>(result: std::io::Result<T>) -> Option<Option<T>> {
+    match result {
+        Ok(v) => Some(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// One loose ref file, reread only if its stamp differs from the one in `old`. `Some(None)`: the file vanished
+/// meanwhile; `None`: unusual case (unreadable or malformed file).
+fn read_loose_ref(
+    entry: &std::fs::DirEntry,
+    rel: &str,
+    old: &LooseRefs,
+) -> Option<Option<(FileStamp, RawTarget)>> {
+    let Some(meta) = tolerate_missing(entry.metadata())? else {
+        return Some(None);
+    };
+    let stamp = FileStamp::of(&meta);
+    if let Some((s, t)) = old.get(rel)
+        && *s == stamp
+    {
+        return Some(Some((stamp, t.clone())));
+    }
+    let Some(text) = tolerate_missing(std::fs::read_to_string(entry.path()))? else {
+        return Some(None);
+    };
+    Some(Some((stamp, parse_loose_ref(&text)?)))
+}
+
 /// Run `dir` (under `refs/…`) by only rereading files whose fingerprint has changed. `None`: unusual case
 /// (symbolic link, no name UTF-8, illegible file): the caller returns to gix.
-fn walk_loose_refs(
-    dir: &Path,
-    prefix: &str,
-    old: &HashMap<String, (FileStamp, RawTarget)>,
-    out: &mut HashMap<String, (FileStamp, RawTarget)>,
-) -> Option<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(()),
-        Err(_) => return None,
+fn walk_loose_refs(dir: &Path, prefix: &str, old: &LooseRefs, out: &mut LooseRefs) -> Option<()> {
+    let Some(entries) = tolerate_missing(std::fs::read_dir(dir))? else {
+        return Some(());
     };
     for entry in entries {
         let entry = entry.ok()?;
@@ -514,28 +579,47 @@ fn walk_loose_refs(
             if name.ends_with(".lock") {
                 continue;
             }
-            let stamp = match entry.metadata() {
-                Ok(m) => FileStamp::of(&m),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
-            };
-            if let Some((s, t)) = old.get(&rel)
-                && *s == stamp
-            {
-                out.insert(rel, (stamp, t.clone()));
-                continue;
+            if let Some(found) = read_loose_ref(&entry, &rel, old)? {
+                out.insert(rel, found);
             }
-            let text = match std::fs::read_to_string(entry.path()) {
-                Ok(t) => t,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
-            };
-            out.insert(rel, (stamp, parse_loose_ref(&text)?));
         } else {
             return None;
         }
     }
     Some(())
+}
+
+/// Rereads `packed-refs` into `cache.packed` when its stamp changed. Returns the stamp it saw (`None`: no file).
+fn reload_packed(path: &Path, cache: &mut RefCache) -> Option<Option<FileStamp>> {
+    let before = tolerate_missing(std::fs::metadata(path))?.map(|m| FileStamp::of(&m));
+    match before {
+        None => cache.packed = None,
+        Some(stamp) if cache.packed.as_ref().map(|(s, _)| *s) != Some(stamp) => {
+            let text = std::fs::read_to_string(path).ok()?;
+            cache.packed = Some((stamp, parse_packed_refs(&text)?));
+        }
+        Some(_) => {}
+    }
+    Some(before)
+}
+
+/// The loose refs, then the packed refs of the shown namespaces that have no loose counterpart.
+fn merge_packed(
+    loose: &LooseRefs,
+    packed: Option<&(FileStamp, Vec<(String, ObjectId)>)>,
+) -> Vec<(String, RawTarget)> {
+    let mut out: Vec<(String, RawTarget)> = loose
+        .iter()
+        .map(|(name, (_, t))| (name.clone(), t.clone()))
+        .collect();
+    if let Some((_, packed)) = packed {
+        for (name, id) in packed {
+            if REF_ROOTS.iter().any(|r| name.starts_with(r)) && !loose.contains_key(name) {
+                out.push((name.clone(), RawTarget::Oid(*id)));
+            }
+        }
+    }
+    out
 }
 
 /// Refs `refs/heads`, `refs/remotes` and `refs/tags` (loose, then packed for missing names) with cache.
@@ -547,43 +631,17 @@ fn scan_refs(common_dir: &Path, cache: &mut RefCache) -> Option<Vec<(String, Raw
     let packed_path = common_dir.join("packed-refs");
     for _ in 0..3 {
         // packed-refs, reread only if changed
-        let before = match std::fs::metadata(&packed_path) {
-            Ok(m) => Some(FileStamp::of(&m)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        match before {
-            None => cache.packed = None,
-            Some(stamp) => {
-                if cache.packed.as_ref().map(|(s, _)| *s) != Some(stamp) {
-                    let text = std::fs::read_to_string(&packed_path).ok()?;
-                    cache.packed = Some((stamp, parse_packed_refs(&text)?));
-                }
-            }
-        }
+        let before = reload_packed(&packed_path, cache)?;
         let mut loose = HashMap::with_capacity(cache.loose.len() + 8);
         for root in REF_ROOTS {
             walk_loose_refs(&common_dir.join(root), root, &cache.loose, &mut loose)?;
         }
         // `git pack-refs` rewrites packed-refs and then removes refs loose: if packed-refs moved during the
         // course of the refs loose, we repeat
-        let after = std::fs::metadata(&packed_path)
-            .ok()
-            .map(|m| FileStamp::of(&m));
-        if before != after {
+        if before != FileStamp::of_path(&packed_path) {
             continue;
         }
-        let mut out: Vec<(String, RawTarget)> = loose
-            .iter()
-            .map(|(name, (_, t))| (name.clone(), t.clone()))
-            .collect();
-        if let Some((_, packed)) = &cache.packed {
-            for (name, id) in packed {
-                if REF_ROOTS.iter().any(|r| name.starts_with(r)) && !loose.contains_key(name) {
-                    out.push((name.clone(), RawTarget::Oid(*id)));
-                }
-            }
-        }
+        let out = merge_packed(&loose, cache.packed.as_ref());
         cache.loose = loose;
         return Some(out);
     }
@@ -672,81 +730,139 @@ pub fn debug_compare_tip_readers(repo: &RepoHandle) -> Result<bool, String> {
     Ok(fast)
 }
 
+/// `HEAD` as the tips need it.
+struct HeadInfo {
+    /// The commit `HEAD` designates (`None`: unborn branch, or not a commit).
+    commit: Option<ObjectId>,
+    /// Full name of the current branch (`None` when `HEAD` is detached).
+    branch: Option<String>,
+    detached: bool,
+}
+
+fn read_head(repo: &gix::Repository) -> AppResult<HeadInfo> {
+    let head = repo.head().map_err(gix_err)?;
+    Ok(HeadInfo {
+        commit: head
+            .id()
+            .map(|id| id.detach())
+            .filter(|id| is_commit(repo, id)),
+        branch: head.referent_name().map(|n| n.as_bstr().to_string()),
+        detached: head.is_detached(),
+    })
+}
+
+/// Namespace of a ref shown in the graph (the display order is local, remote, then tags).
+#[derive(Clone, Copy)]
+enum RefGroup {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// Group and short name of a ref to show; `None` for the refs that are not shown (`origin/HEAD`, other namespaces).
+fn ref_group(full: &str) -> Option<(RefGroup, &str)> {
+    if let Some(s) = full.strip_prefix("refs/heads/") {
+        return Some((RefGroup::Local, s));
+    }
+    if let Some(s) = full.strip_prefix("refs/remotes/") {
+        // origin/HEAD: symbolic, same commit as a remote branch
+        return (!s.ends_with("/HEAD")).then_some((RefGroup::Remote, s));
+    }
+    full.strip_prefix("refs/tags/").map(|s| (RefGroup::Tag, s))
+}
+
+/// The commit a ref shows, `None` when it must not be shown (not a commit, dangling symbolic ref...).
+fn ref_commit(
+    repo: &gix::Repository,
+    peeled: &mut HashMap<ObjectId, Option<ObjectId>>,
+    full: &str,
+    target: &RawTarget,
+    group: RefGroup,
+) -> Option<ObjectId> {
+    match (target, group) {
+        // a branch points directly to a commit
+        (RawTarget::Oid(id), RefGroup::Local | RefGroup::Remote) => {
+            commit_of(repo, peeled, id).filter(|c| c == id)
+        }
+        // annotated tags: peeled until commit
+        (RawTarget::Oid(id), RefGroup::Tag) => commit_of(repo, peeled, id),
+        // Symbolic refs: we follow the ref
+        (RawTarget::Symbolic(_), _) => {
+            let mut r = repo.try_find_reference(full).ok()??;
+            let id = r.peel_to_id().ok()?.detach();
+            is_commit(repo, &id).then_some(id)
+        }
+    }
+}
+
+fn ref_label(full: &str, short: &str, group: RefGroup, head: &HeadInfo) -> RefLabel {
+    let (kind, local) = match group {
+        RefGroup::Local => (RefLabelKind::Local, true),
+        RefGroup::Remote => (RefLabelKind::Remote, false),
+        RefGroup::Tag => (RefLabelKind::Tag, false),
+    };
+    RefLabel {
+        name: short.to_string(),
+        full_ref: full.to_string(),
+        kind,
+        is_head: local && !head.detached && head.branch.as_deref() == Some(full),
+    }
+}
+
+/// Commits of the `refs/stash` reflog, `stash@{0}` (the most recent) first, without duplicates.
+fn stash_commits(repo: &gix::Repository) -> Vec<ObjectId> {
+    let Ok(Some(stash)) = repo.try_find_reference("refs/stash") else {
+        return Vec::new();
+    };
+    let mut log = stash.log_iter();
+    let Ok(Some(lines)) = log.all() else {
+        return Vec::new();
+    };
+    // forward = from the oldest to the most recent, so `stash@{n}` = n-th since the end
+    let mut entries: Vec<ObjectId> = lines
+        .flatten()
+        .filter_map(|line| ObjectId::from_hex(line.new_oid).ok())
+        .collect();
+    entries.reverse();
+    let mut seen = HashSet::new();
+    entries
+        .into_iter()
+        .filter(|id| seen.insert(*id) && is_commit(repo, id))
+        .collect()
+}
+
 fn tipset_from_raw(
     repo: &gix::Repository,
     raw: Vec<(String, RawTarget)>,
     peeled: &mut HashMap<ObjectId, Option<ObjectId>>,
 ) -> AppResult<TipSet> {
-    let mut set = TipSet::default();
-    let head = repo.head().map_err(gix_err)?;
-    let current_branch: Option<String> = head.referent_name().map(|n| n.as_bstr().to_string());
-    let detached = head.is_detached();
-    if let Some(id) = head.id() {
-        let id = id.detach();
-        if is_commit(repo, &id) {
-            set.head = Some(id);
-            if detached {
-                set.head_label = Some(RefLabel {
-                    name: "HEAD".into(),
-                    full_ref: "HEAD".into(),
-                    kind: RefLabelKind::Head,
-                    is_head: true,
-                });
-            }
-        }
-    }
-    drop(head);
+    let head = read_head(repo)?;
+    let mut set = TipSet {
+        head: head.commit,
+        head_label: (head.commit.is_some() && head.detached).then(|| RefLabel {
+            name: "HEAD".into(),
+            full_ref: "HEAD".into(),
+            kind: RefLabelKind::Head,
+            is_head: true,
+        }),
+        ..TipSet::default()
+    };
 
     let mut locals = Vec::new();
     let mut remotes = Vec::new();
     let mut tags = Vec::new();
     for (full, target) in raw {
-        let (group, short) = if let Some(s) = full.strip_prefix("refs/heads/") {
-            (0, s)
-        } else if let Some(s) = full.strip_prefix("refs/remotes/") {
-            if s.ends_with("/HEAD") {
-                continue; // origin/HEAD: symbolic, same commit as a remote branch
-            }
-            (1, s)
-        } else if let Some(s) = full.strip_prefix("refs/tags/") {
-            (2, s)
-        } else {
+        let Some((group, short)) = ref_group(&full) else {
             continue;
         };
-        let id = match (&target, group) {
-            // a branch points directly to a commit
-            (RawTarget::Oid(id), 0 | 1) => match commit_of(repo, peeled, id) {
-                Some(c) if c == *id => c,
-                _ => continue,
-            },
-            // annotated tags: peeled until commit
-            (RawTarget::Oid(id), _) => match commit_of(repo, peeled, id) {
-                Some(c) => c,
-                None => continue,
-            },
-            // Symbolic refs: we follow the ref
-            (RawTarget::Symbolic(_), _) => match repo.try_find_reference(full.as_str()) {
-                Ok(Some(mut r)) => match r.peel_to_id() {
-                    Ok(id) if is_commit(repo, &id.detach()) => id.detach(),
-                    _ => continue,
-                },
-                _ => continue,
-            },
+        let Some(id) = ref_commit(repo, peeled, &full, &target, group) else {
+            continue;
         };
-        let label = RefLabel {
-            name: short.to_string(),
-            full_ref: full.clone(),
-            kind: match group {
-                0 => RefLabelKind::Local,
-                1 => RefLabelKind::Remote,
-                _ => RefLabelKind::Tag,
-            },
-            is_head: group == 0 && !detached && current_branch.as_deref() == Some(full.as_str()),
-        };
+        let label = ref_label(&full, short, group, &head);
         match group {
-            0 => locals.push((id, label)),
-            1 => remotes.push((id, label)),
-            _ => tags.push((id, label)),
+            RefGroup::Local => locals.push((id, label)),
+            RefGroup::Remote => remotes.push((id, label)),
+            RefGroup::Tag => tags.push((id, label)),
         }
     }
     for v in [&mut locals, &mut remotes, &mut tags] {
@@ -755,26 +871,7 @@ fn tipset_from_raw(
     set.refs.extend(locals);
     set.refs.extend(remotes);
     set.refs.extend(tags);
-
-    // refs/stash refrog: forward = from the oldest to the most recent, so `stash@{n}` = n-th since the end
-    if let Ok(Some(stash)) = repo.try_find_reference("refs/stash") {
-        let mut log = stash.log_iter();
-        if let Ok(Some(lines)) = log.all() {
-            let mut entries: Vec<ObjectId> = Vec::new();
-            for line in lines.flatten() {
-                if let Ok(id) = ObjectId::from_hex(line.new_oid) {
-                    entries.push(id);
-                }
-            }
-            entries.reverse();
-            let mut seen = HashSet::new();
-            for id in entries {
-                if seen.insert(id) && is_commit(repo, &id) {
-                    set.stashes.push(id);
-                }
-            }
-        }
-    }
+    set.stashes = stash_commits(repo);
     Ok(set)
 }
 
@@ -1067,7 +1164,7 @@ struct MergePlan {
     tail: Vec<Key>,
 }
 
-/// Insert `before..` (new) nodes in the existing `old` **without priority on the entire index**, in
+/// Insert `before..` (new) nodes in the existing order (`rows.order`) **without priority on the entire index**, in
 /// producing exactly the order of a complete reconstruction, or `None` when the accuracy is not guaranteed:
 ///
 /// - a tip has disappeared without being the ancestor of a new commit (perhaps no more accessible node);
@@ -1081,88 +1178,116 @@ struct MergePlan {
 /// enfant-avant-parent constraint, each before the first existing commit it precedes.
 fn merge_new_nodes(
     arena: &Arena,
-    old: &[Key],
-    row_of: &[u32],
+    rows: &Rows,
     old_tips: &[Key],
     new_tips: &[Key],
     before: usize,
 ) -> Option<MergePlan> {
-    let n_new = arena.len() - before;
-    // existing parents of new nodes (Q): number of new children not yet issued
-    let mut pending: HashMap<Key, u32> = HashMap::new();
-    let mut indeg_new = vec![0u32; n_new];
-    for v in before..arena.len() {
-        for &p in arena.parents_of(v as Key) {
-            if (p as usize) >= before {
-                indeg_new[p as usize - before] += 1;
-            } else {
-                *pending.entry(p).or_insert(0) += 1;
-            }
-        }
-    }
-    // 1. missing tips: accepted only if they are the direct ancestor of a new commit (so always accessible)
-    let new_set: HashSet<Key> = new_tips.iter().copied().collect();
-    if old_tips
-        .iter()
-        .any(|t| !new_set.contains(t) && !pending.contains_key(t))
-    {
+    let merger = Merger::new(arena, rows, before);
+    if !merger.tips_mergeable(old_tips, new_tips) || merger.shares_delayed_date() {
         return None;
     }
-    // 2. Relative order of tips retained
-    let old_set: HashSet<Key> = old_tips.iter().copied().collect();
-    let kept_old: Vec<Key> = old_tips
-        .iter()
-        .copied()
-        .filter(|t| new_set.contains(t))
-        .collect();
-    let kept_new: Vec<Key> = new_tips
-        .iter()
-        .copied()
-        .filter(|t| old_set.contains(t))
-        .collect();
-    if kept_old != kept_new {
-        return None;
-    }
-    // 3. dates of delayed parents: no other commit should have the same
-    if pending.len() > 32 {
-        return None;
-    }
-    if !pending.is_empty() {
-        let times: Vec<u32> = pending.keys().map(|&q| arena.time[q as usize]).collect();
-        let mask = times.iter().fold(0u64, |m, t| m | (1u64 << (t & 63)));
-        for (node, &t) in arena.time[..before].iter().enumerate() {
-            if mask & (1u64 << (t & 63)) != 0
-                && times.contains(&t)
-                && !pending.contains_key(&(node as Key))
-                && row_of[node] != NONE
-            {
-                return None;
-            }
-        }
-    }
-    // file new nodes available (disaggregation of ex æquo by insertion order, such as gix and git)
-    let mut seq = 0u32;
-    let mut available: BinaryHeap<(u32, Reverse<u32>, Key)> = BinaryHeap::new();
-    for &t in new_tips {
-        if (t as usize) >= before && indeg_new[t as usize - before] == 0 {
-            available.push((arena.time[t as usize], Reverse(seq), t));
-            seq += 1;
-        }
-    }
-    // lines of delayed parents, to detect that one exceeds one
-    let mut delayed_rows: BTreeSet<usize> = pending
-        .keys()
-        .map(|&q| row_of[q as usize] as usize)
-        .collect();
+    merger.run(new_tips)
+}
 
-    let mut tail: Vec<Key> = Vec::new();
-    let mut first: Option<usize> = None;
-    let mut i = 0usize;
-    while let Some(&(t, _, n)) = available.peek() {
-        // first existing line that `n` advance
-        let mut j = i;
+/// Insertion of the new nodes (`before..`) in the existing order (see `merge_new_nodes`).
+struct Merger<'a> {
+    arena: &'a Arena,
+    rows: &'a Rows,
+    before: usize,
+    /// Existing parents of new nodes (Q): number of new children not yet issued.
+    pending: HashMap<Key, u32>,
+    /// Per new node (`node - before`): number of new children not yet issued.
+    indeg_new: Vec<u32>,
+    /// New nodes available: decreasing date, then order of insertion (disaggregation of ex æquo, such as gix and git).
+    available: BinaryHeap<(u32, Reverse<u32>, Key)>,
+    seq: u32,
+    /// Lines of delayed parents, to detect that a new node would be issued after one of them.
+    delayed_rows: BTreeSet<usize>,
+}
+
+impl<'a> Merger<'a> {
+    fn new(arena: &'a Arena, rows: &'a Rows, before: usize) -> Self {
+        let mut pending: HashMap<Key, u32> = HashMap::new();
+        let mut indeg_new = vec![0u32; arena.len() - before];
+        for v in before..arena.len() {
+            for &p in arena.parents_of(v as Key) {
+                if (p as usize) >= before {
+                    indeg_new[p as usize - before] += 1;
+                } else {
+                    *pending.entry(p).or_insert(0) += 1;
+                }
+            }
+        }
+        Self {
+            arena,
+            rows,
+            before,
+            pending,
+            indeg_new,
+            available: BinaryHeap::new(),
+            seq: 0,
+            delayed_rows: BTreeSet::new(),
+        }
+    }
+
+    fn is_new(&self, node: Key) -> bool {
+        (node as usize) >= self.before
+    }
+
+    /// 1. missing tips: accepted only if they are the direct ancestor of a new commit (so always accessible);
+    /// 2. the relative order of the tips retained does not change.
+    fn tips_mergeable(&self, old_tips: &[Key], new_tips: &[Key]) -> bool {
+        let new_set: HashSet<Key> = new_tips.iter().copied().collect();
+        if old_tips
+            .iter()
+            .any(|t| !new_set.contains(t) && !self.pending.contains_key(t))
+        {
+            return false;
+        }
+        let old_set: HashSet<Key> = old_tips.iter().copied().collect();
+        let kept_old = old_tips.iter().copied().filter(|t| new_set.contains(t));
+        let kept_new = new_tips.iter().copied().filter(|t| old_set.contains(t));
+        kept_old.eq(kept_new)
+    }
+
+    /// 3. dates of delayed parents: no other commit should have the same (nor too many delayed parents to check).
+    fn shares_delayed_date(&self) -> bool {
+        if self.pending.len() > 32 {
+            return true;
+        }
+        if self.pending.is_empty() {
+            return false;
+        }
+        let times: Vec<u32> = self
+            .pending
+            .keys()
+            .map(|&q| self.arena.time[q as usize])
+            .collect();
+        let mask = times.iter().fold(0u64, |m, t| m | (1u64 << (t & 63)));
+        self.arena.time[..self.before]
+            .iter()
+            .enumerate()
+            .any(|(node, &t)| {
+                mask & (1u64 << (t & 63)) != 0
+                    && times.contains(&t)
+                    && !self.pending.contains_key(&(node as Key))
+                    && self.rows.row_of[node] != NONE
+            })
+    }
+
+    fn make_available(&mut self, node: Key) {
+        self.available
+            .push((self.arena.time[node as usize], Reverse(self.seq), node));
+        self.seq += 1;
+    }
+
+    /// First existing line, from `from`, that a new node dated `t` advances. `None` if one has the same date.
+    fn slot_for(&self, from: usize, t: u32) -> Option<usize> {
+        let old = &self.rows.order;
+        let mut j = from;
         while j < old.len() {
-            let to = arena.time[old[j] as usize];
+            let to = self.arena.time[old[j] as usize];
             if to > t {
                 j += 1;
             } else if to == t {
@@ -1171,40 +1296,70 @@ fn merge_new_nodes(
                 break;
             }
         }
-        if delayed_rows.first().is_some_and(|&r| r < j) {
-            return None;
-        }
-        match first {
-            None => first = Some(j),
-            Some(_) => tail.extend_from_slice(&old[i..j]),
-        }
-        i = j;
-        available.pop();
-        tail.push(n);
+        Some(j)
+    }
+
+    /// `n` is issued: its new parents become available with their last child, its delayed parents lose a child.
+    fn release_parents(&mut self, n: Key) {
+        let arena = self.arena;
         for &p in arena.parents_of(n) {
-            if (p as usize) >= before {
-                let d = &mut indeg_new[p as usize - before];
+            if self.is_new(p) {
+                let d = &mut self.indeg_new[p as usize - self.before];
                 *d -= 1;
                 if *d == 0 {
-                    available.push((arena.time[p as usize], Reverse(seq), p));
-                    seq += 1;
+                    self.make_available(p);
                 }
-            } else if let Some(c) = pending.get_mut(&p) {
+            } else if let Some(c) = self.pending.get_mut(&p) {
                 *c -= 1;
                 if *c == 0 {
-                    delayed_rows.remove(&(row_of[p as usize] as usize));
+                    self.delayed_rows
+                        .remove(&(self.rows.row_of[p as usize] as usize));
                 }
             }
         }
     }
-    let first = match first {
-        Some(f) => {
-            tail.extend_from_slice(&old[i..]);
-            f
+
+    fn run(mut self, new_tips: &[Key]) -> Option<MergePlan> {
+        let rows = self.rows;
+        for &t in new_tips {
+            if self.is_new(t) && self.indeg_new[t as usize - self.before] == 0 {
+                self.make_available(t);
+            }
         }
-        None => old.len(), // no new node: the order does not change
-    };
-    Some(MergePlan { first, tail })
+        self.delayed_rows = self
+            .pending
+            .keys()
+            .map(|&q| rows.row_of[q as usize] as usize)
+            .collect();
+
+        let old = &rows.order;
+        let mut tail: Vec<Key> = Vec::new();
+        let mut first: Option<usize> = None;
+        let mut i = 0usize;
+        while let Some(&(t, _, n)) = self.available.peek() {
+            // first existing line that `n` advance
+            let j = self.slot_for(i, t)?;
+            if self.delayed_rows.first().is_some_and(|&r| r < j) {
+                return None;
+            }
+            match first {
+                None => first = Some(j),
+                Some(_) => tail.extend_from_slice(&old[i..j]),
+            }
+            i = j;
+            self.available.pop();
+            tail.push(n);
+            self.release_parents(n);
+        }
+        let first = match first {
+            Some(f) => {
+                tail.extend_from_slice(&old[i..]);
+                f
+            }
+            None => old.len(), // no new node: the order does not change
+        };
+        Some(MergePlan { first, tail })
+    }
 }
 
 // - Construction and maintenance . . . . . . .
@@ -1238,7 +1393,7 @@ fn publish(g: &mut GraphIndex, arena: Arena, rows: Rows, resolved: Resolved) {
 /// : one pair (branche, upstream) only remorse in cache as long as its two oids are tips.
 fn prune_ahead_behind(g: &GraphIndex) {
     let tips: HashSet<ObjectId> = g.tips.iter().map(|&k| g.arena.oids[k as usize]).collect();
-    let mut cache = g.ahead_behind.lock().unwrap();
+    let mut cache = lock_recovering(&g.ahead_behind);
     cache.retain(|(a, b), _| tips.contains(a) && tips.contains(b));
     if cache.len() > AHEAD_BEHIND_CACHE_MAX {
         cache.clear();
@@ -1258,68 +1413,83 @@ fn build_locked(repo: &Arc<RepoHandle>, tips: TipSet, hooks: &BuildHooks) -> App
     let mut gen_ = RowGen::new(&arena, &resolved.tips, resolved.head, indeg);
     drop(walk);
 
-    let epoch_before = repo.graph.read().unwrap().epoch;
-    let streaming = epoch_before == 0;
+    let epoch_before = read_graph(repo)?.epoch;
     let _lanes = tracing::info_span!("graph.lanes").entered();
-    if streaming {
-        let signal;
-        {
-            let mut g = repo.graph.write().unwrap();
-            g.rows = Arc::new(Rows {
-                row_of: vec![NONE; arena.len()],
-                ..Rows::default()
-            });
-            g.arena = Arc::new(arena);
-            g.labels = resolved.labels;
-            g.tips = resolved.tips;
-            g.head = resolved.head;
-            g.shallow_stamp = shallow_stamp;
-            g.epoch = 1;
-            g.complete = false;
-            g.build_error = None;
-            signal = g.signal.clone();
-        }
-        let mut batch = FIRST_PUBLISH_ROWS;
-        loop {
-            let done;
-            let published;
-            {
-                let mut g = repo.graph.write().unwrap();
-                if g.epoch != 1 {
-                    return Ok(()); // free index (`repo_close`) during construction
-                }
-                let g = &mut *g;
-                // no copy: the updates are serialised with the construction (`build_lock`)
-                let rows = Arc::make_mut(&mut g.rows);
-                done = gen_.run(&g.arena, rows, batch);
-                if done {
-                    g.complete = true;
-                    prune_ahead_behind(g);
-                }
-                published = g.rows.len();
-            }
-            signal.bump();
-            if let Some(hook) = &hooks.after_publish {
-                hook(published, done);
-            }
-            if done {
-                break;
-            }
-            batch = PUBLISH_BATCH;
-        }
-    } else {
-        let mut rows = Rows {
-            row_of: vec![NONE; arena.len()],
-            ..Rows::default()
-        };
-        gen_.run(&arena, &mut rows, usize::MAX);
-        let mut g = repo.graph.write().unwrap();
-        if g.epoch != epoch_before {
-            return Ok(()); // index released or updated entre-temps
-        }
-        install(&mut g, arena, rows, resolved, shallow_stamp);
+    if epoch_before == 0 {
+        let signal = open_streamed(repo, arena, resolved, shallow_stamp)?;
+        return stream_rows(repo, gen_, &signal, hooks);
     }
+    let mut rows = Rows {
+        row_of: vec![NONE; arena.len()],
+        ..Rows::default()
+    };
+    gen_.run(&arena, &mut rows, usize::MAX);
+    let mut g = write_graph(repo)?;
+    if g.epoch != epoch_before {
+        return Ok(()); // index released or updated entre-temps
+    }
+    install(&mut g, arena, rows, resolved, shallow_stamp);
     Ok(())
+}
+
+/// First publication of an index that was never built: arena and tips, without any line yet. Returns the signal
+/// to bump with each batch of lines.
+fn open_streamed(
+    repo: &RepoHandle,
+    arena: Arena,
+    resolved: Resolved,
+    shallow_stamp: Option<FileStamp>,
+) -> AppResult<Arc<Signal>> {
+    let mut g = write_graph(repo)?;
+    g.rows = Arc::new(Rows {
+        row_of: vec![NONE; arena.len()],
+        ..Rows::default()
+    });
+    g.arena = Arc::new(arena);
+    g.labels = resolved.labels;
+    g.tips = resolved.tips;
+    g.head = resolved.head;
+    g.shallow_stamp = shallow_stamp;
+    g.epoch = 1;
+    g.complete = false;
+    g.build_error = None;
+    Ok(g.signal.clone())
+}
+
+/// Publishes the lines of a streamed construction by batches (first `FIRST_PUBLISH_ROWS`, then `PUBLISH_BATCH`),
+/// each under a short write lock, until the order is finished or the index is released.
+fn stream_rows(
+    repo: &RepoHandle,
+    mut gen_: RowGen,
+    signal: &Signal,
+    hooks: &BuildHooks,
+) -> AppResult<()> {
+    let mut batch = FIRST_PUBLISH_ROWS;
+    loop {
+        let (done, published) = {
+            let mut g = write_graph(repo)?;
+            if g.epoch != 1 {
+                return Ok(()); // free index (`repo_close`) during construction
+            }
+            let g = &mut *g;
+            // no copy: the updates are serialised with the construction (`build_lock`)
+            let rows = Arc::make_mut(&mut g.rows);
+            let done = gen_.run(&g.arena, rows, batch);
+            if done {
+                g.complete = true;
+                prune_ahead_behind(g);
+            }
+            (done, g.rows.len())
+        };
+        signal.bump();
+        if let Some(hook) = &hooks.after_publish {
+            hook(published, done);
+        }
+        if done {
+            return Ok(());
+        }
+        batch = PUBLISH_BATCH;
+    }
 }
 
 /// Test reminders of streamed construction.
@@ -1331,8 +1501,8 @@ pub struct BuildHooks {
 
 /// Read the tips with the refs cache of the index.
 fn tips_of(repo: &RepoHandle, gix_repo: &gix::Repository) -> AppResult<TipSet> {
-    let cache = repo.graph.read().unwrap().ref_cache.clone();
-    let mut cache = cache.lock().unwrap();
+    let cache = read_graph(repo)?.ref_cache.clone();
+    let mut cache = lock_recovering(&cache);
     Ok(collect_tips_cached(gix_repo, &repo.common_dir, &mut cache)?.0)
 }
 
@@ -1343,13 +1513,15 @@ pub fn build_index_blocking(repo: &Arc<RepoHandle>) -> AppResult<()> {
 
 /// `build_index_blocking` with reminders (progressive publication tests).
 pub fn build_index_with_hooks(repo: &Arc<RepoHandle>, hooks: &BuildHooks) -> AppResult<()> {
-    let lock = repo.graph.read().unwrap().build_lock.clone();
-    let _serial = lock.lock().unwrap();
+    let lock = read_graph(repo)?.build_lock.clone();
+    let _serial = lock_recovering(&lock);
     let result =
         tips_of(repo, &repo.thread_repo()).and_then(|tips| build_locked(repo, tips, hooks));
-    if let Err(e) = &result {
+    // A poisoned index lock cannot be marked: the waiters get the poisoning error from their own read.
+    if let Err(e) = &result
+        && let Ok(mut g) = repo.graph.write()
+    {
         // never let a caller wait indefinitely: the index is marked complete (possibly empty)
-        let mut g = repo.graph.write().unwrap();
         if g.epoch == 0 {
             g.epoch = 1;
         }
@@ -1364,10 +1536,13 @@ pub fn build_index_with_hooks(repo: &Arc<RepoHandle>, hooks: &BuildHooks) -> App
 ///
 /// Publish gradually in `repo.graph`: the first 500 lines as soon as they have their lanes, then in batches.
 pub fn spawn_index_build(repo: Arc<RepoHandle>) {
-    repo.graph.write().unwrap().requested = true;
+    // With a poisoned index lock nothing is recorded: the job below fails on the same lock and reports it.
+    if let Ok(mut g) = repo.graph.write() {
+        g.requested = true;
+    }
     let job = move || {
         if let Err(e) = build_index_blocking(&repo) {
-            tracing::warn!("construction of graph index : {e}");
+            tracing::warn!("failed to build the graph index: {e}");
         }
     };
     match tokio::runtime::Handle::try_current() {
@@ -1380,12 +1555,14 @@ pub fn spawn_index_build(repo: Arc<RepoHandle>) {
     }
 }
 
-/// Waits for the index to be complete (tests). `false` if the delay is exceeded.
+/// Waits for the index to be complete (tests). `false` if the delay is exceeded (or the index lock is poisoned).
 pub fn wait_index_complete(repo: &RepoHandle, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         let (done, signal, seen) = {
-            let g = repo.graph.read().unwrap();
+            let Ok(g) = read_graph(repo) else {
+                return false;
+            };
             (
                 g.complete && g.epoch > 0,
                 g.signal.clone(),
@@ -1396,7 +1573,7 @@ pub fn wait_index_complete(repo: &RepoHandle, timeout: Duration) -> bool {
             return true;
         }
         if !signal.wait_changed(seen, deadline) {
-            return repo.graph.read().unwrap().complete;
+            return read_graph(repo).is_ok_and(|g| g.complete);
         }
     }
 }
@@ -1422,7 +1599,7 @@ pub struct RefreshStats {
 /// Blocking (to be launched in `spawn_blocking`).
 pub fn refresh_index(repo: &Arc<RepoHandle>) {
     if let Err(e) = refresh_index_stats(repo) {
-        tracing::warn!("graph index update : {e}");
+        tracing::warn!("failed to refresh the graph index: {e}");
     }
 }
 
@@ -1448,24 +1625,267 @@ struct Base {
     shallow_stamp: Option<FileStamp>,
 }
 
-/// Short write lock: applies `f` only if the index is still the one the update started from (not released by
-/// `repo_close`, nor replaced by another construction in the meantime).
-fn install_if_current(
-    repo: &RepoHandle,
-    build_lock: &Arc<Mutex<()>>,
-    base: &Base,
-    hooks: &RefreshHooks,
-    f: impl FnOnce(&mut GraphIndex),
-) -> bool {
-    if let Some(hook) = &hooks.before_install {
-        hook();
+/// Draft of an update: the arena extended with the new commits, and the tips resolved against it.
+struct Draft {
+    arena: Arena,
+    resolved: Resolved,
+    /// Length of the arena before the new commits.
+    before_nodes: usize,
+    /// Nodes of the base arena that were still reachable.
+    alive_before: usize,
+}
+
+impl Draft {
+    /// A copy of the base arena extended with the tips and their ancestors that it does not know yet.
+    fn extend(base: &Base, src: &mut Source, tips: &TipSet) -> Self {
+        let mut arena = (*base.arena).clone();
+        let before_nodes = arena.len();
+        let alive_before = before_nodes - arena.dead;
+        let resolved = resolve(&mut arena, src, tips);
+        Self {
+            arena,
+            resolved,
+            before_nodes,
+            alive_before,
+        }
     }
-    let mut g = repo.graph.write().unwrap();
-    if g.epoch != base.epoch || !Arc::ptr_eq(&g.build_lock, build_lock) {
-        return false;
+
+    fn new_commits(&self) -> usize {
+        self.arena.len() - self.before_nodes
     }
-    f(&mut g);
-    true
+}
+
+/// An update in progress: the index it starts from, the lock that serialises it and the test reminders.
+struct Refresh<'a> {
+    repo: &'a RepoHandle,
+    build_lock: &'a Arc<Mutex<()>>,
+    base: &'a Base,
+    hooks: &'a RefreshHooks,
+    t_start: Instant,
+}
+
+/// Runs `f` under the `graph.lanes` span and measures it.
+fn timed_lanes(f: impl FnOnce()) -> Duration {
+    let started = Instant::now();
+    {
+        let _lanes = tracing::info_span!("graph.lanes").entered();
+        f();
+    }
+    started.elapsed()
+}
+
+impl Refresh<'_> {
+    /// Short write lock: applies `f` only if the index is still the one the update started from (not released by
+    /// `repo_close`, nor replaced by another construction in the meantime). `false`: it was not, `f` did not run.
+    fn install_if_current(&self, f: impl FnOnce(&mut GraphIndex)) -> AppResult<bool> {
+        if let Some(hook) = &self.hooks.before_install {
+            hook();
+        }
+        let mut g = write_graph(self.repo)?;
+        if g.epoch != self.base.epoch || !Arc::ptr_eq(&g.build_lock, self.build_lock) {
+            return Ok(false);
+        }
+        f(&mut g);
+        Ok(true)
+    }
+
+    /// The fusion does not know how to deal with: displaced shallow border, missing object again readable.
+    fn needs_full_rebuild(&self, src: &mut Source, shallow_stamp: Option<FileStamp>) -> bool {
+        let mut scratch = Vec::new();
+        let healed = self
+            .base
+            .arena
+            .missing
+            .iter()
+            .any(|oid| src.load(oid, &mut scratch).is_some());
+        self.base.shallow_stamp != shallow_stamp || healed
+    }
+
+    /// Same tips, all already known: only labels change, without copying the arena. `None`: not the case.
+    fn refresh_labels_only(&self, tips: &TipSet) -> AppResult<Option<RefreshStats>> {
+        let base = self.base;
+        let Some((resolved, stash)) = resolve_known(&base.arena, tips) else {
+            return Ok(None);
+        };
+        if resolved.tips != base.tips || resolved.head != base.head || stash != base.arena.stash {
+            return Ok(None);
+        }
+        self.install_if_current(|g| {
+            g.labels = resolved.labels;
+            g.epoch += 1;
+            g.signal.bump();
+        })?;
+        Ok(Some(RefreshStats {
+            labels_only: true,
+            walk: self.t_start.elapsed(),
+            ..Default::default()
+        }))
+    }
+
+    /// Same tips and no new commit, but the stash pseudo-nodes changed (`arena.stash`): the arena is installed with
+    /// the labels.
+    fn install_stashes(&self, draft: Draft) -> AppResult<RefreshStats> {
+        let Draft {
+            arena, resolved, ..
+        } = draft;
+        self.install_if_current(|g| {
+            g.arena = Arc::new(arena);
+            g.labels = resolved.labels;
+            g.epoch += 1;
+            g.signal.bump();
+        })?;
+        Ok(RefreshStats {
+            labels_only: true,
+            walk: self.t_start.elapsed(),
+            ..Default::default()
+        })
+    }
+
+    /// Fusion of the new nodes in the existing order (`plan`): only the lanes from the first changed line are
+    /// recomputed. Ends the `walk` span.
+    fn install_merged(
+        &self,
+        draft: Draft,
+        plan: MergePlan,
+        walk: tracing::span::EnteredSpan,
+    ) -> AppResult<RefreshStats> {
+        let new_commits = draft.new_commits();
+        let Draft {
+            arena, resolved, ..
+        } = draft;
+        let head_changed = resolved.head != self.base.head;
+        let mut rows = (*self.base.rows).clone();
+        rows.order.truncate(plan.first);
+        rows.order.extend_from_slice(&plan.tail);
+        rows.row_of.resize(arena.len(), NONE);
+        for (i, &n) in plan.tail.iter().enumerate() {
+            rows.row_of[n as usize] = (plan.first + i) as u32;
+        }
+        let walk_time = self.t_start.elapsed();
+        drop(walk);
+        let lanes = timed_lanes(|| {
+            recompute_lanes(&arena, &mut rows, resolved.head, plan.first, head_changed);
+        });
+        self.install_if_current(|g| publish(g, arena, rows, resolved))?;
+        Ok(RefreshStats {
+            new_commits,
+            merged: true,
+            walk: walk_time,
+            lanes,
+            ..Default::default()
+        })
+    }
+
+    /// Order reconstruction: knots become inaccessible, ex æquo, delayed parent... Ends the `walk` span.
+    fn rebuild_order(
+        &self,
+        draft: Draft,
+        tips: &TipSet,
+        walk: tracing::span::EnteredSpan,
+    ) -> AppResult<RefreshStats> {
+        let new_commits = draft.new_commits();
+        let Draft {
+            mut arena,
+            resolved,
+            alive_before,
+            ..
+        } = draft;
+        let (seen, indeg, reachable) = reach(&arena, &resolved.tips);
+        let removed = (alive_before + new_commits).saturating_sub(reachable);
+        if removed > 0 {
+            // the knots become inaccessible leave the table oid → knot (they remain in the arena, inert)
+            arena.by_oid.retain(|_, k| seen[*k as usize]);
+            arena.stash_nodes.retain(|_, k| seen[*k as usize]);
+            arena.dead += removed;
+        }
+        if arena.dead > (arena.len() / 8).max(2_000) {
+            drop(walk);
+            return self.rebuild_from(arena, tips, new_commits);
+        }
+
+        let mut rows = Rows {
+            row_of: vec![NONE; arena.len()],
+            ..Rows::default()
+        };
+        let mut gen_ = RowGen::new(&arena, &resolved.tips, resolved.head, indeg);
+        let walk_time = self.t_start.elapsed();
+        drop(walk);
+        let lanes = timed_lanes(|| {
+            gen_.run(&arena, &mut rows, usize::MAX);
+        });
+        self.install_if_current(|g| publish(g, arena, rows, resolved))?;
+        Ok(RefreshStats {
+            new_commits,
+            removed_commits: removed,
+            walk: walk_time,
+            lanes,
+            ..Default::default()
+        })
+    }
+
+    /// `full_rebuild` once the working `arena` is dropped (memory): `new_commits` were found in it.
+    fn rebuild_from(
+        &self,
+        arena: Arena,
+        tips: &TipSet,
+        new_commits: usize,
+    ) -> AppResult<RefreshStats> {
+        let old_len = arena.len();
+        drop(arena);
+        self.full_rebuild(tips, new_commits, old_len)
+    }
+
+    /// Reconstruction from scratch of an existing index (compacted arena), computed off lock. `old_len`: nodes of
+    /// the replaced arena.
+    fn full_rebuild(
+        &self,
+        tips: &TipSet,
+        new_commits: usize,
+        old_len: usize,
+    ) -> AppResult<RefreshStats> {
+        let grepo = self.repo.thread_repo();
+        let shallow_stamp = FileStamp::of_path(&grepo.shallow_file());
+        let mut src = Source::open(grepo);
+        let mut arena = Arena::default();
+        let resolved = resolve(&mut arena, &mut src, tips);
+        let (_seen, indeg, _) = reach(&arena, &resolved.tips);
+        let mut rows = Rows {
+            row_of: vec![NONE; arena.len()],
+            ..Rows::default()
+        };
+        let mut gen_ = RowGen::new(&arena, &resolved.tips, resolved.head, indeg);
+        let walk = self.t_start.elapsed();
+        let lanes = timed_lanes(|| {
+            gen_.run(&arena, &mut rows, usize::MAX);
+        });
+        let removed = old_len.saturating_sub(arena.len());
+        self.install_if_current(|g| install(g, arena, rows, resolved, shallow_stamp))?;
+        Ok(RefreshStats {
+            new_commits,
+            removed_commits: removed,
+            full_rebuild: true,
+            walk,
+            lanes,
+            ..Default::default()
+        })
+    }
+}
+
+/// The published index an update starts from. `None`: not yet built (the initial construction will read the updated
+/// refs) or index released by `repo_close`.
+fn published_base(repo: &RepoHandle) -> AppResult<Option<Base>> {
+    let g = read_graph(repo)?;
+    if g.epoch == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Base {
+        epoch: g.epoch,
+        arena: g.arena.clone(),
+        rows: g.rows.clone(),
+        tips: g.tips.clone(),
+        head: g.head,
+        shallow_stamp: g.shallow_stamp,
+    }))
 }
 
 /// `refresh_index_stats` with reminders (concurrency tests).
@@ -1476,242 +1896,65 @@ pub fn refresh_index_with_hooks(
     repo: &Arc<RepoHandle>,
     hooks: &RefreshHooks,
 ) -> AppResult<RefreshStats> {
-    let lock = repo.graph.read().unwrap().build_lock.clone();
-    let _serial = lock.lock().unwrap();
-    let base = {
-        let g = repo.graph.read().unwrap();
-        if g.epoch == 0 {
-            // not yet built (the initial construction will read the updated refs) or index released by `repo_close`
-            return Ok(RefreshStats::default());
-        }
-        Base {
-            epoch: g.epoch,
-            arena: g.arena.clone(),
-            rows: g.rows.clone(),
-            tips: g.tips.clone(),
-            head: g.head,
-            shallow_stamp: g.shallow_stamp,
-        }
+    let lock = read_graph(repo)?.build_lock.clone();
+    let _serial = lock_recovering(&lock);
+    let Some(base) = published_base(repo)? else {
+        return Ok(RefreshStats::default());
     };
-    let t_start = Instant::now();
+    let update = Refresh {
+        repo,
+        build_lock: &lock,
+        base: &base,
+        hooks,
+        t_start: Instant::now(),
+    };
     let walk = tracing::info_span!("graph.walk").entered();
     let grepo = repo.thread_repo();
     let tips = tips_of(repo, &grepo)?;
     let shallow_stamp = FileStamp::of_path(&grepo.shallow_file());
 
     let mut src = Source::open(grepo);
-
-    // the fusion does not know how to deal with: displaced shallow border, missing object again readable
-    let mut scratch = Vec::new();
-    let healed = base
-        .arena
-        .missing
-        .iter()
-        .any(|oid| src.load(oid, &mut scratch).is_some());
-    if base.shallow_stamp != shallow_stamp || healed {
+    if update.needs_full_rebuild(&mut src, shallow_stamp) {
         drop(src);
         drop(walk);
-        let old_len = base.arena.len();
-        return full_rebuild(repo, &lock, &base, hooks, &tips, 0, old_len, t_start);
+        return update.full_rebuild(&tips, 0, base.arena.len());
+    }
+    if let Some(stats) = update.refresh_labels_only(&tips)? {
+        return Ok(stats);
     }
 
-    // same tips, all already known: only labels change, without copying the arena
-    if let Some((resolved, stash)) = resolve_known(&base.arena, &tips)
-        && resolved.tips == base.tips
-        && resolved.head == base.head
-        && stash == base.arena.stash
-    {
-        install_if_current(repo, &lock, &base, hooks, |g| {
-            g.labels = resolved.labels;
-            g.epoch += 1;
-            g.signal.bump();
-        });
-        return Ok(RefreshStats {
-            labels_only: true,
-            walk: t_start.elapsed(),
-            ..Default::default()
-        });
-    }
-
-    let mut arena = (*base.arena).clone();
-    let before_nodes = arena.len();
-    let alive_before = before_nodes - arena.dead;
-    let resolved = resolve(&mut arena, &mut src, &tips);
-    let new_commits = arena.len() - before_nodes;
-
+    let draft = Draft::extend(&base, &mut src, &tips);
+    drop(src);
+    let new_commits = draft.new_commits();
     if new_commits > FULL_REBUILD_NEW_COMMITS {
-        drop(src);
         drop(walk);
-        let old_len = arena.len();
-        drop(arena);
-        return full_rebuild(
-            repo,
-            &lock,
-            &base,
-            hooks,
-            &tips,
-            new_commits,
-            old_len,
-            t_start,
-        );
+        return update.rebuild_from(draft.arena, &tips, new_commits);
     }
-
-    let same_tips = resolved.tips == base.tips && resolved.head == base.head;
+    let same_tips = draft.resolved.tips == base.tips && draft.resolved.head == base.head;
     if same_tips && new_commits == 0 {
-        // the stash pseudo-nodes have changed (`arena.stash`): the arena is installed with the labels
-        install_if_current(repo, &lock, &base, hooks, |g| {
-            g.arena = Arc::new(arena);
-            g.labels = resolved.labels;
-            g.epoch += 1;
-            g.signal.bump();
-        });
-        return Ok(RefreshStats {
-            labels_only: true,
-            walk: t_start.elapsed(),
-            ..Default::default()
-        });
+        return update.install_stashes(draft);
     }
-
-    // fusion of new nodes in the existing order
-    {
-        let merged = merge_new_nodes(
-            &arena,
-            &base.rows.order,
-            &base.rows.row_of,
-            &base.tips,
-            &resolved.tips,
-            before_nodes,
-        );
-        if let Some(plan) = merged {
-            let head_changed = resolved.head != base.head;
-            let mut rows = (*base.rows).clone();
-            rows.order.truncate(plan.first);
-            rows.order.extend_from_slice(&plan.tail);
-            rows.row_of.resize(arena.len(), NONE);
-            for (i, &n) in plan.tail.iter().enumerate() {
-                rows.row_of[n as usize] = (plan.first + i) as u32;
-            }
-            let walk_time = t_start.elapsed();
-            drop(walk);
-            let t_lanes = Instant::now();
-            {
-                let _lanes = tracing::info_span!("graph.lanes").entered();
-                recompute_lanes(&arena, &mut rows, resolved.head, plan.first, head_changed);
-            }
-            let lanes = t_lanes.elapsed();
-            install_if_current(repo, &lock, &base, hooks, |g| {
-                publish(g, arena, rows, resolved);
-            });
-            return Ok(RefreshStats {
-                new_commits,
-                merged: true,
-                walk: walk_time,
-                lanes,
-                ..Default::default()
-            });
-        }
+    let merged = merge_new_nodes(
+        &draft.arena,
+        &base.rows,
+        &base.tips,
+        &draft.resolved.tips,
+        draft.before_nodes,
+    );
+    match merged {
+        Some(plan) => update.install_merged(draft, plan, walk),
+        None => update.rebuild_order(draft, &tips, walk),
     }
-
-    // order reconstruction: knots become inaccessible, ex æquo, delayed parent...
-    let (seen, indeg, reachable) = reach(&arena, &resolved.tips);
-    let removed = (alive_before + new_commits).saturating_sub(reachable);
-    if removed > 0 {
-        // the knots become inaccessible leave the table oid → knot (they remain in the arena, inert)
-        arena.by_oid.retain(|_, k| seen[*k as usize]);
-        arena.stash_nodes.retain(|_, k| seen[*k as usize]);
-        arena.dead += removed;
-    }
-    if arena.dead > (arena.len() / 8).max(2_000) {
-        drop(walk);
-        let old_len = arena.len();
-        drop(arena);
-        return full_rebuild(
-            repo,
-            &lock,
-            &base,
-            hooks,
-            &tips,
-            new_commits,
-            old_len,
-            t_start,
-        );
-    }
-
-    let mut rows = Rows {
-        row_of: vec![NONE; arena.len()],
-        ..Rows::default()
-    };
-    let mut gen_ = RowGen::new(&arena, &resolved.tips, resolved.head, indeg);
-    let walk_time = t_start.elapsed();
-    drop(walk);
-    let t_lanes = Instant::now();
-    {
-        let _lanes = tracing::info_span!("graph.lanes").entered();
-        gen_.run(&arena, &mut rows, usize::MAX);
-    }
-    let lanes = t_lanes.elapsed();
-    install_if_current(repo, &lock, &base, hooks, |g| {
-        publish(g, arena, rows, resolved);
-    });
-    Ok(RefreshStats {
-        new_commits,
-        removed_commits: removed,
-        walk: walk_time,
-        lanes,
-        ..Default::default()
-    })
-}
-
-/// Reconstruction from scratch of an existing index (compacted arena), computed off lock. `old_len`: nodes of
-/// the replaced arena.
-#[allow(clippy::too_many_arguments)]
-fn full_rebuild(
-    repo: &RepoHandle,
-    build_lock: &Arc<Mutex<()>>,
-    base: &Base,
-    hooks: &RefreshHooks,
-    tips: &TipSet,
-    new_commits: usize,
-    old_len: usize,
-    t_start: Instant,
-) -> AppResult<RefreshStats> {
-    let grepo = repo.thread_repo();
-    let shallow_stamp = FileStamp::of_path(&grepo.shallow_file());
-    let mut src = Source::open(grepo);
-    let mut arena = Arena::default();
-    let resolved = resolve(&mut arena, &mut src, tips);
-    let (_seen, indeg, _) = reach(&arena, &resolved.tips);
-    let mut rows = Rows {
-        row_of: vec![NONE; arena.len()],
-        ..Rows::default()
-    };
-    let mut gen_ = RowGen::new(&arena, &resolved.tips, resolved.head, indeg);
-    let walk = t_start.elapsed();
-    let t_lanes = Instant::now();
-    {
-        let _lanes = tracing::info_span!("graph.lanes").entered();
-        gen_.run(&arena, &mut rows, usize::MAX);
-    }
-    let lanes = t_lanes.elapsed();
-    let removed = old_len.saturating_sub(arena.len());
-    install_if_current(repo, build_lock, base, hooks, |g| {
-        install(g, arena, rows, resolved, shallow_stamp);
-    });
-    Ok(RefreshStats {
-        new_commits,
-        removed_commits: removed,
-        full_rebuild: true,
-        walk,
-        lanes,
-        ..Default::default()
-    })
 }
 
 /// Launches a bottom task construction if no one has requested it (direct call from `log_page` / `log_search`
 /// without going through `repo_open`).
 pub fn ensure_index(repo: &Arc<RepoHandle>) {
     let needs = {
-        let mut g = repo.graph.write().unwrap();
+        // a poisoned lock: nothing to start, the caller's own read of the index reports it
+        let Ok(mut g) = repo.graph.write() else {
+            return;
+        };
         let needs = g.epoch == 0 && !g.requested;
         g.requested |= needs;
         needs
@@ -1839,22 +2082,16 @@ fn stale(expected: u64, actual: u64) -> AppError {
         .with_detail("actual", actual)
 }
 
-/// Extract the requested page from the index (under the reading lock) or ask to wait for lines.
-fn try_collect(
-    g: &GraphIndex,
-    target: &Target,
-    limit: usize,
-    max_visible_lane: Option<u32>,
-) -> AppResult<Outcome> {
-    if g.epoch == 0 {
-        // never built and never asked: the index has been released (`repo_close`)
-        return if g.requested {
-            Ok(Outcome::Wait)
-        } else {
-            Err(AppError::not_found("repo", "Depot closed."))
-        };
-    }
-    let len = g.rows.len();
+fn index_released() -> AppError {
+    AppError::not_found("repo", "Depot closed.")
+}
+
+fn index_wait_timeout() -> AppError {
+    AppError::internal("Index of the graph not available (time limit exceeded).")
+}
+
+/// First line of the page asked by `target`. `None`: the line is not published yet, wait.
+fn start_row(g: &GraphIndex, target: &Target, limit: usize) -> AppResult<Option<usize>> {
     let start = match target {
         Target::First => 0,
         Target::StartRow(r) => *r,
@@ -1873,63 +2110,107 @@ fn try_collect(
                 )
                 .with_detail("name", oid.to_string()));
             }
-            None => return Ok(Outcome::Wait),
+            None => return Ok(None),
         },
+    };
+    Ok(Some(start))
+}
+
+/// Rows `start..end` of the page: the lanes are replayed from the checkpoint before `start`.
+fn page_rows(
+    g: &GraphIndex,
+    start: usize,
+    end: usize,
+    max_visible_lane: Option<u32>,
+) -> Vec<RowData> {
+    if start >= end {
+        return Vec::new();
+    }
+    let cp = start / CHECKPOINT_INTERVAL;
+    let mut state = g.rows.checkpoints[cp].clone();
+    for r in cp * CHECKPOINT_INTERVAL..start {
+        let n = g.row_node(r);
+        graph::advance(
+            &mut state,
+            n,
+            g.arena.parents_of(n),
+            g.arena.is_stash(n),
+            None,
+        );
+    }
+    let mut rows = Vec::with_capacity(end - start);
+    let mut edges: Vec<graph::Edge> = Vec::new();
+    for r in start..end {
+        let n = g.row_node(r);
+        edges.clear();
+        let placed = graph::advance(
+            &mut state,
+            n,
+            g.arena.parents_of(n),
+            g.arena.is_stash(n),
+            Some(&mut edges),
+        );
+        debug_assert_eq!(placed.lane, g.rows.lane[r]);
+        rows.push(row_data(g, r, &edges, max_visible_lane));
+    }
+    rows
+}
+
+/// The row `r` (node `n`) of the page, with its `edges` (those that touch a visible lane).
+fn row_data(
+    g: &GraphIndex,
+    r: usize,
+    edges: &[graph::Edge],
+    max_visible_lane: Option<u32>,
+) -> RowData {
+    let n = g.row_node(r);
+    let visible = |e: &graph::Edge| {
+        max_visible_lane.is_none_or(|last| u32::from(e.from) <= last || u32::from(e.to) <= last)
+    };
+    let mut flat = Vec::with_capacity(edges.iter().filter(|e| visible(e)).count() * 4);
+    for e in edges.iter().filter(|e| visible(e)) {
+        e.push_flat(&mut flat);
+    }
+    RowData {
+        oid: g.arena.oids[n as usize],
+        parents: g
+            .arena
+            .parents_of(n)
+            .iter()
+            .map(|&p| g.arena.oids[p as usize])
+            .collect(),
+        lane: g.rows.lane[r],
+        color: g.rows.color[r],
+        stash: g.arena.stash.get(&n).copied(),
+        shallow: g.arena.shallow.contains(&n),
+        labels: g.labels.get(&n).cloned().unwrap_or_default(),
+        edges: flat,
+    }
+}
+
+/// Extract the requested page from the index (under the reading lock) or ask to wait for lines.
+fn try_collect(
+    g: &GraphIndex,
+    target: &Target,
+    limit: usize,
+    max_visible_lane: Option<u32>,
+) -> AppResult<Outcome> {
+    if g.epoch == 0 {
+        // never built and never asked: the index has been released (`repo_close`)
+        return if g.requested {
+            Ok(Outcome::Wait)
+        } else {
+            Err(index_released())
+        };
+    }
+    let len = g.rows.len();
+    let Some(start) = start_row(g, target, limit)? else {
+        return Ok(Outcome::Wait);
     };
     if !g.complete && len < start.saturating_add(limit) {
         return Ok(Outcome::Wait);
     }
     let end = start.saturating_add(limit).min(len);
-    let mut rows = Vec::with_capacity(end.saturating_sub(start));
-    if start < end {
-        let cp = start / CHECKPOINT_INTERVAL;
-        let mut state = g.rows.checkpoints[cp].clone();
-        for r in cp * CHECKPOINT_INTERVAL..start {
-            let n = g.row_node(r);
-            graph::advance(
-                &mut state,
-                n,
-                g.arena.parents_of(n),
-                g.arena.is_stash(n),
-                None,
-            );
-        }
-        let mut edges: Vec<graph::Edge> = Vec::new();
-        for r in start..end {
-            let n = g.row_node(r);
-            edges.clear();
-            let parents = g.arena.parents_of(n);
-            let placed = graph::advance(
-                &mut state,
-                n,
-                parents,
-                g.arena.is_stash(n),
-                Some(&mut edges),
-            );
-            debug_assert_eq!(placed.lane, g.rows.lane[r]);
-            let visible = |e: &graph::Edge| {
-                max_visible_lane
-                    .is_none_or(|last| u32::from(e.from) <= last || u32::from(e.to) <= last)
-            };
-            let mut flat = Vec::with_capacity(edges.iter().filter(|e| visible(e)).count() * 4);
-            for e in &edges {
-                if !visible(e) {
-                    continue;
-                }
-                e.push_flat(&mut flat);
-            }
-            rows.push(RowData {
-                oid: g.arena.oids[n as usize],
-                parents: parents.iter().map(|&p| g.arena.oids[p as usize]).collect(),
-                lane: g.rows.lane[r],
-                color: g.rows.color[r],
-                stash: g.arena.stash.get(&n).copied(),
-                shallow: g.arena.shallow.contains(&n),
-                labels: g.labels.get(&n).cloned().unwrap_or_default(),
-                edges: flat,
-            });
-        }
-    }
     Ok(Outcome::Ready(PageSnapshot {
         epoch: g.epoch,
         start,
@@ -1937,7 +2218,7 @@ fn try_collect(
         more: end < len || !g.complete,
         max_lanes: g.rows.max_lanes,
         missing: g.arena.missing.clone(),
-        rows,
+        rows: page_rows(g, start, end, max_visible_lane),
     }))
 }
 
@@ -1956,8 +2237,13 @@ fn commit_bytes<'b>(
     oid: &ObjectId,
     buf: &'b mut Vec<u8>,
 ) -> Option<&'b [u8]> {
-    let Ok(Some(data)) = objects.try_find(oid, buf) else {
-        return None;
+    let data = match objects.try_find(oid, buf) {
+        Ok(Some(data)) => data,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::debug!("unreadable object {oid}: {e}");
+            return None;
+        }
     };
     (data.kind == gix::object::Kind::Commit).then_some(data.data)
 }
@@ -1993,48 +2279,94 @@ pub(crate) fn summarize(message: &[u8]) -> String {
     }
 }
 
-/// `log_page` in synchronous (command IPC, Bench and tests).
-pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResult<LogPage> {
-    let target = parse_target(args)?;
-    let limit = args
-        .limit
-        .unwrap_or(DEFAULT_PAGE_LIMIT)
-        .clamp(1, MAX_PAGE_LIMIT) as usize;
-    ensure_index(repo);
+/// Waits (at most `WAIT_TIMEOUT`) until the index can serve the page asked by `target`.
+fn wait_for_snapshot(
+    repo: &RepoHandle,
+    target: &Target,
+    limit: usize,
+    max_visible_lane: Option<u32>,
+) -> AppResult<PageSnapshot> {
     let deadline = Instant::now() + WAIT_TIMEOUT;
-    let snap = loop {
+    loop {
         let (signal, seen) = {
-            let g = repo.graph.read().unwrap();
+            let g = read_graph(repo)?;
             (g.signal.clone(), g.signal.current())
         };
         let outcome = {
-            let g = repo.graph.read().unwrap();
-            try_collect(&g, &target, limit, args.max_visible_lane)?
+            let g = read_graph(repo)?;
+            try_collect(&g, target, limit, max_visible_lane)?
         };
         match outcome {
-            Outcome::Ready(s) => break s,
+            Outcome::Ready(s) => return Ok(s),
             Outcome::Wait => {
                 if !signal.wait_changed(seen, deadline) {
-                    return Err(AppError::internal(
-                        "Index of the graph not available (time limit exceeded).",
-                    ));
+                    return Err(index_wait_timeout());
                 }
             }
         }
-    };
+    }
+}
 
-    let grepo = repo.thread_repo();
+/// Authors of a page, interned by (name, email): `GraphRow.author` indexes `LogPage.authors`.
+#[derive(Default)]
+struct AuthorTable {
+    list: Vec<AuthorRef>,
+    index: HashMap<(String, String), u32>,
+}
+
+impl AuthorTable {
+    fn intern(&mut self, meta: &Meta) -> u32 {
+        let key = (meta.name.clone(), meta.email.clone());
+        *self.index.entry(key).or_insert_with(|| {
+            self.list.push(AuthorRef {
+                name: meta.name.clone(),
+                email: meta.email.clone(),
+            });
+            (self.list.len() - 1) as u32
+        })
+    }
+}
+
+fn graph_row(d: RowData, meta: Meta, author: u32) -> GraphRow {
+    GraphRow {
+        oid: d.oid.to_string(),
+        parents: d.parents.iter().map(|p| p.to_string()).collect(),
+        summary: meta.summary,
+        author,
+        time: meta.time,
+        refs: d.labels,
+        lane: d.lane as u32,
+        color: d.color as u32,
+        kind: if d.stash.is_some() {
+            RowKind::Stash
+        } else {
+            RowKind::Commit
+        },
+        stash_index: d.stash,
+        shallow: d.shallow,
+        edges: d.edges,
+    }
+}
+
+/// The snapshot rows completed with the metadata of their commit, and the ranks that satisfy `filter` (if any).
+fn assemble_page(
+    grepo: &gix::Repository,
+    snap: PageSnapshot,
+    filter: Option<&RowFilter>,
+) -> LogPage {
     let hash_kind = grepo.object_hash();
     let mut buf = Vec::new();
-    let mut authors: Vec<AuthorRef> = Vec::new();
-    let mut author_ix: HashMap<(String, String), u32> = HashMap::new();
+    let mut authors = AuthorTable::default();
     let mut rows = Vec::with_capacity(snap.rows.len());
-    let filter = args.filter.as_ref().and_then(RowFilter::new);
-    let mut matched: Option<Vec<u32>> = filter.as_ref().map(|_| Vec::new());
+    let mut matched: Option<Vec<u32>> = filter.map(|_| Vec::new());
     for (i, d) in snap.rows.into_iter().enumerate() {
         let commit = commit_bytes(&grepo.objects, &d.oid, &mut buf);
-        let meta = commit.map(|c| meta_of(c, hash_kind)).unwrap_or_default();
-        if let (Some(f), Some(hits)) = (&filter, matched.as_mut()) {
+        let meta = match commit {
+            Some(c) => meta_of(c, hash_kind),
+            // missing or unreadable commit object: blank metadata
+            None => Meta::default(),
+        };
+        if let (Some(f), Some(hits)) = (filter, matched.as_mut()) {
             let facts = RowFacts {
                 oid: &d.oid,
                 commit,
@@ -2046,37 +2378,13 @@ pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResul
                 hits.push((snap.start + i) as u32);
             }
         }
-        let key = (meta.name.clone(), meta.email.clone());
-        let author = *author_ix.entry(key).or_insert_with(|| {
-            authors.push(AuthorRef {
-                name: meta.name.clone(),
-                email: meta.email.clone(),
-            });
-            (authors.len() - 1) as u32
-        });
-        rows.push(GraphRow {
-            oid: d.oid.to_string(),
-            parents: d.parents.iter().map(|p| p.to_string()).collect(),
-            summary: meta.summary,
-            author,
-            time: meta.time,
-            refs: d.labels,
-            lane: d.lane as u32,
-            color: d.color as u32,
-            kind: if d.stash.is_some() {
-                RowKind::Stash
-            } else {
-                RowKind::Commit
-            },
-            stash_index: d.stash,
-            shallow: d.shallow,
-            edges: d.edges,
-        });
+        let author = authors.intern(&meta);
+        rows.push(graph_row(d, meta, author));
     }
     let end = snap.start + rows.len();
-    Ok(LogPage {
+    LogPage {
         rows,
-        authors,
+        authors: authors.list,
         start: snap.start as u32,
         total: snap.total.map(|t| t as u32),
         next_cursor: snap.more.then(|| encode_cursor(snap.epoch, end)),
@@ -2084,7 +2392,20 @@ pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResul
         max_lanes: snap.max_lanes,
         missing: snap.missing.iter().map(|o| o.to_string()).collect(),
         matched,
-    })
+    }
+}
+
+/// `log_page` in synchronous (command IPC, Bench and tests).
+pub fn log_page_blocking(repo: &Arc<RepoHandle>, args: &LogPageArgs) -> AppResult<LogPage> {
+    let target = parse_target(args)?;
+    let limit = args
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .clamp(1, MAX_PAGE_LIMIT) as usize;
+    ensure_index(repo);
+    let snap = wait_for_snapshot(repo, &target, limit, args.max_visible_lane)?;
+    let filter = args.filter.as_ref().and_then(RowFilter::new);
+    Ok(assemble_page(&repo.thread_repo(), snap, filter.as_ref()))
 }
 
 pub async fn log_page(state: &AppState, args: LogPageArgs) -> AppResult<LogPage> {
@@ -2104,18 +2425,16 @@ pub(super) struct ShaPrefix {
 
 impl ShaPrefix {
     pub(super) fn parse(hex: &str) -> Option<Self> {
-        if hex.is_empty() || hex.len() > 40 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if hex.is_empty() || hex.len() > 40 {
             return None;
         }
-        let digit = |b: u8| (b as char).to_digit(16).unwrap() as u8;
-        let raw = hex.as_bytes();
-        let bytes = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| digit(c[0]) << 4 | digit(c[1]))
-            .collect();
-        let nibble = (raw.len() % 2 == 1).then(|| digit(raw[raw.len() - 1]));
+        let digits = hex
+            .bytes()
+            .map(|b| char::from(b).to_digit(16).map(|d| d as u8))
+            .collect::<Option<Vec<u8>>>()?;
+        let (pairs, odd) = digits.as_chunks::<2>();
+        let nibble = odd.first().copied();
+        let bytes = pairs.iter().map(|[hi, lo]| hi << 4 | lo).collect();
         Some(Self { bytes, nibble })
     }
 
@@ -2260,101 +2579,182 @@ const SEARCH_CHUNK: usize = 4_096;
 const PARALLEL_SEARCH_MIN_ROWS: usize = 16_384;
 const MAX_SEARCH_THREADS: usize = 8;
 
-/// Search in `oids` (lines `base_row..`), in order; `out` receives matches.
-fn scan_oids(
-    objects: &impl gix::objs::Find,
+/// Reads the commits of an oid list and tells which of them match: the repository's objects, their hash kind and a
+/// reusable buffer.
+struct Scanner<'a> {
+    repo: &'a gix::Repository,
     hash_kind: gix::hash::Kind,
-    matcher: &Matcher,
-    oids: &[ObjectId],
-    base_row: usize,
-    buf: &mut Vec<u8>,
-    out: &mut Vec<LogMatch>,
-) {
-    for (i, oid) in oids.iter().enumerate() {
-        let mut hit = matcher.sha.as_ref().is_some_and(|s| s.matches(oid));
-        if !hit
-            && matcher.needs_commit()
-            && let Ok(Some(data)) = objects.try_find(oid, buf)
-        {
-            hit = data.kind == gix::object::Kind::Commit
-                && matcher.commit_matches(data.data, hash_kind);
+    matcher: &'a Matcher,
+    buf: Vec<u8>,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(repo: &'a gix::Repository, matcher: &'a Matcher) -> Self {
+        Self {
+            repo,
+            hash_kind: repo.object_hash(),
+            matcher,
+            buf: Vec::new(),
         }
-        if hit {
-            out.push(LogMatch {
-                oid: oid.to_string(),
-                row: (base_row + i) as u32,
-            });
+    }
+
+    /// Search in `oids` (lines `base_row..`), in order; `out` receives matches.
+    fn scan(&mut self, oids: &[ObjectId], base_row: usize, out: &mut Vec<LogMatch>) {
+        for (i, oid) in oids.iter().enumerate() {
+            let mut hit = self.matcher.sha.as_ref().is_some_and(|s| s.matches(oid));
+            if !hit
+                && self.matcher.needs_commit()
+                && let Ok(Some(data)) = self.repo.objects.try_find(oid, &mut self.buf)
+            {
+                hit = data.kind == gix::object::Kind::Commit
+                    && self.matcher.commit_matches(data.data, self.hash_kind);
+            }
+            if hit {
+                out.push(LogMatch {
+                    oid: oid.to_string(),
+                    row: (base_row + i) as u32,
+                });
+            }
         }
     }
 }
 
-/// `from..` row path of a complete index spread over threads (lots of `SEARCH_CHUNK` lines), results
-/// recomposed in the order of the graph; stops as soon as `limit + 1` matches are known in the order.
-fn scan_parallel(
-    repo: &RepoHandle,
-    matcher: &Matcher,
-    oids: &[ObjectId],
-    from: usize,
+/// Merges the chunks received (in any order) back in the order of the graph, into `matches`. Stops as soon as
+/// `limit + 1` matches are known in the order: `matches` is then truncated, `stop` raised and the result `true`.
+fn merge_chunks(
+    rx: Receiver<(usize, Vec<LogMatch>)>,
     limit: usize,
     matches: &mut Vec<LogMatch>,
+    stop: &AtomicBool,
 ) -> bool {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, MAX_SEARCH_THREADS);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<LogMatch>)>();
-    let mut truncated = false;
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let tx = tx.clone();
-            let (next, stop) = (&next, &stop);
-            scope.spawn(move || {
-                let grepo = repo.thread_repo();
-                let hash_kind = grepo.object_hash();
-                let mut buf = Vec::new();
-                loop {
-                    let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let lo = c * SEARCH_CHUNK;
-                    if lo >= oids.len() || stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
-                    let hi = (lo + SEARCH_CHUNK).min(oids.len());
-                    let mut out = Vec::new();
-                    scan_oids(
-                        &grepo.objects,
-                        hash_kind,
-                        matcher,
-                        &oids[lo..hi],
-                        from + lo,
-                        &mut buf,
-                        &mut out,
-                    );
-                    if tx.send((c, out)).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-        let mut pending: std::collections::BTreeMap<usize, Vec<LogMatch>> = Default::default();
-        let mut want = 0usize;
-        'collect: for (c, found) in rx {
-            pending.insert(c, found);
-            while let Some(found) = pending.remove(&want) {
-                want += 1;
-                matches.extend(found);
-                if matches.len() > limit {
-                    matches.truncate(limit);
-                    truncated = true;
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    break 'collect;
-                }
+    let mut pending: BTreeMap<usize, Vec<LogMatch>> = BTreeMap::new();
+    let mut want = 0usize;
+    for (c, found) in rx {
+        pending.insert(c, found);
+        while let Some(found) = pending.remove(&want) {
+            want += 1;
+            matches.extend(found);
+            if matches.len() > limit {
+                matches.truncate(limit);
+                stop.store(true, Ordering::Relaxed);
+                return true;
             }
         }
-    });
-    truncated
+    }
+    false
+}
+
+/// The lines `from..` of a complete index, as the oids to scan over several threads.
+struct ParallelScan<'a> {
+    repo: &'a RepoHandle,
+    matcher: &'a Matcher,
+    oids: &'a [ObjectId],
+    from: usize,
+}
+
+impl ParallelScan<'_> {
+    /// One worker: takes the next lot of `SEARCH_CHUNK` lines until none is left (or `stop`), and sends its matches
+    /// with the index of the lot.
+    fn work(&self, next: &AtomicUsize, stop: &AtomicBool, tx: &Sender<(usize, Vec<LogMatch>)>) {
+        let grepo = self.repo.thread_repo();
+        let mut scanner = Scanner::new(&grepo, self.matcher);
+        loop {
+            let c = next.fetch_add(1, Ordering::Relaxed);
+            let lo = c * SEARCH_CHUNK;
+            if lo >= self.oids.len() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let hi = (lo + SEARCH_CHUNK).min(self.oids.len());
+            let mut out = Vec::new();
+            scanner.scan(&self.oids[lo..hi], self.from + lo, &mut out);
+            if tx.send((c, out)).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Scans the lines spread over threads (lots of `SEARCH_CHUNK` lines), results recomposed in the order of the
+    /// graph; stops as soon as `limit + 1` matches are known in the order. `true` if `matches` was truncated.
+    fn run(&self, limit: usize, matches: &mut Vec<LogMatch>) -> bool {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, MAX_SEARCH_THREADS);
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<LogMatch>)>();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let tx = tx.clone();
+                let (next, stop) = (&next, &stop);
+                scope.spawn(move || self.work(next, stop, &tx));
+            }
+            drop(tx);
+            merge_chunks(rx, limit, matches, &stop)
+        })
+    }
+}
+
+/// What the index offers for the next step of a search.
+enum Fetch {
+    /// Every line has been scanned.
+    Finished,
+    /// The next lot of oids has been copied in the caller's chunk.
+    Chunk,
+    /// Complete and long index: all the remaining oids, to spread over several threads.
+    Rest(Vec<ObjectId>),
+}
+
+/// The oids from line `row` on, if the index has them. `None`: not published yet, wait.
+fn poll_oids(g: &GraphIndex, row: usize, chunk: &mut Vec<ObjectId>) -> AppResult<Option<Fetch>> {
+    let len = g.rows.len();
+    if row < len {
+        let parallel =
+            row >= 2 * SEARCH_CHUNK && g.complete && len - row >= PARALLEL_SEARCH_MIN_ROWS;
+        let upto = if parallel {
+            len
+        } else {
+            (row + SEARCH_CHUNK).min(len)
+        };
+        let oids = (row..upto).map(|r| g.arena.oids[g.row_node(r) as usize]);
+        if parallel {
+            return Ok(Some(Fetch::Rest(oids.collect())));
+        }
+        chunk.extend(oids);
+        return Ok(Some(Fetch::Chunk));
+    }
+    if g.complete && g.epoch > 0 {
+        return Ok(Some(Fetch::Finished));
+    }
+    if g.epoch == 0 && !g.requested {
+        return Err(index_released());
+    }
+    Ok(None)
+}
+
+/// Copy of a lot of oids under lock (decoding happens out of lock), waiting for the lines to be published.
+fn fetch_oids(
+    repo: &RepoHandle,
+    row: usize,
+    chunk: &mut Vec<ObjectId>,
+    deadline: Instant,
+) -> AppResult<Fetch> {
+    loop {
+        let (signal, seen) = {
+            let g = read_graph(repo)?;
+            (g.signal.clone(), g.signal.current())
+        };
+        let polled = {
+            let g = read_graph(repo)?;
+            poll_oids(&g, row, chunk)?
+        };
+        if let Some(fetch) = polled {
+            return Ok(fetch);
+        }
+        if !signal.wait_changed(seen, deadline) {
+            return Err(index_wait_timeout());
+        }
+    }
 }
 
 /// `log_search` in synchronous (command IPC, Bench and tests).
@@ -2376,8 +2776,7 @@ pub fn log_search_blocking(
     ensure_index(repo);
     let deadline = Instant::now() + WAIT_TIMEOUT;
     let grepo = repo.thread_repo();
-    let hash_kind = grepo.object_hash();
-    let mut buf = Vec::new();
+    let mut scanner = Scanner::new(&grepo, &matcher);
     let mut matches: Vec<LogMatch> = Vec::new();
     let mut chunk: Vec<ObjectId> = Vec::with_capacity(SEARCH_CHUNK);
     let mut row = 0usize;
@@ -2385,67 +2784,21 @@ pub fn log_search_blocking(
         // copy of a lot of oids under lock, decoding out of lock; complete and long index to browse: the
         // rest is copied at once and distributed over several threads
         chunk.clear();
-        let mut rest: Option<Vec<ObjectId>> = None;
-        let done = loop {
-            let (signal, seen) = {
-                let g = repo.graph.read().unwrap();
-                (g.signal.clone(), g.signal.current())
-            };
-            let state = {
-                let g = repo.graph.read().unwrap();
-                let len = g.rows.len();
-                if row < len {
-                    let parallel = row >= 2 * SEARCH_CHUNK
-                        && g.complete
-                        && len - row >= PARALLEL_SEARCH_MIN_ROWS;
-                    let upto = if parallel {
-                        len
-                    } else {
-                        (row + SEARCH_CHUNK).min(len)
-                    };
-                    let oids = (row..upto).map(|r| g.arena.oids[g.row_node(r) as usize]);
-                    if parallel {
-                        rest = Some(oids.collect());
-                    } else {
-                        chunk.extend(oids);
-                    }
-                    Some(Some(false))
-                } else if g.complete && g.epoch > 0 {
-                    Some(Some(true))
-                } else if g.epoch == 0 && !g.requested {
-                    None
-                } else {
-                    Some(None)
-                }
-            };
-            match state {
-                None => return Err(AppError::not_found("repo", "Depot closed.")),
-                Some(Some(d)) => break d,
-                Some(None) => {
-                    if !signal.wait_changed(seen, deadline) {
-                        return Err(AppError::internal(
-                            "Index of the graph not available (time limit exceeded).",
-                        ));
-                    }
-                }
+        match fetch_oids(repo, row, &mut chunk, deadline)? {
+            Fetch::Finished => break,
+            Fetch::Rest(oids) => {
+                let scan = ParallelScan {
+                    repo,
+                    matcher: &matcher,
+                    oids: &oids,
+                    from: row,
+                };
+                let truncated = scan.run(limit, &mut matches);
+                return Ok(LogSearchResult { matches, truncated });
             }
-        };
-        if done {
-            break;
+            Fetch::Chunk => {}
         }
-        if let Some(oids) = rest {
-            let truncated = scan_parallel(repo, &matcher, &oids, row, limit, &mut matches);
-            return Ok(LogSearchResult { matches, truncated });
-        }
-        scan_oids(
-            &grepo.objects,
-            hash_kind,
-            &matcher,
-            &chunk,
-            row,
-            &mut buf,
-            &mut matches,
-        );
+        scanner.scan(&chunk, row, &mut matches);
         if matches.len() > limit {
             matches.truncate(limit);
             return Ok(LogSearchResult {
@@ -2469,6 +2822,65 @@ pub async fn log_search(state: &AppState, args: LogSearchArgs) -> AppResult<LogS
 
 // ── ahead / behind
 
+const MARK_A: u8 = 1;
+const MARK_B: u8 = 2;
+const MARK_BOTH: u8 = MARK_A | MARK_B;
+
+/// Border of the `ahead_behind` walk: the marks of each line (`MARK_A`: reached from the branch, `MARK_B`: from the
+/// upstream), the lines left to visit (smallest first: a parent is after its children) and the number of border lines
+/// that do not bear both marks yet.
+#[derive(Default)]
+struct MarkWalk {
+    marks: HashMap<u32, u8>,
+    heap: BinaryHeap<Reverse<u32>>,
+    open: usize,
+}
+
+impl MarkWalk {
+    /// Adds `mark` to line `row`, which is queued the first time it is seen.
+    fn mark(&mut self, row: u32, mark: u8) {
+        let e = self.marks.entry(row).or_insert(0);
+        let old = *e;
+        *e |= mark;
+        let now = *e;
+        if old == 0 {
+            self.heap.push(Reverse(row));
+            if now != MARK_BOTH {
+                self.open += 1;
+            }
+        } else if old != MARK_BOTH && now == MARK_BOTH {
+            self.open -= 1;
+        }
+    }
+}
+
+/// Commits of line `ra` that are not in line `rb` (ahead), and the reverse (behind). Two marks are propagated in the
+/// order of the lines; the route stops when the border contains only commits bearing both marks.
+fn count_left_right(g: &GraphIndex, ra: u32, rb: u32) -> (u32, u32) {
+    let mut walk = MarkWalk::default();
+    walk.mark(ra, MARK_A);
+    walk.mark(rb, MARK_B);
+    let (mut ahead, mut behind) = (0u32, 0u32);
+    while walk.open > 0 {
+        let Some(Reverse(row)) = walk.heap.pop() else {
+            break;
+        };
+        let m = walk.marks[&row];
+        if m != MARK_BOTH {
+            walk.open -= 1;
+            if m == MARK_A {
+                ahead += 1;
+            } else {
+                behind += 1;
+            }
+        }
+        for &p in g.arena.parents_of(g.row_node(row as usize)) {
+            walk.mark(g.rows.row_of[p as usize], m);
+        }
+    }
+    (ahead, behind)
+}
+
 /// Ahead/behind of a pair of oids from the index (`None` as long as the index is not ready, or if an oid is unknown).
 /// Never waits for an update being installed (`try_read`): `None` then, the caller falls back on its own walk.
 ///
@@ -2480,67 +2892,13 @@ pub fn ahead_behind(repo: &RepoHandle, branch: ObjectId, upstream: ObjectId) -> 
     if !g.complete || g.epoch == 0 {
         return None;
     }
-    if let Some(v) = g.ahead_behind.lock().unwrap().get(&(branch, upstream)) {
+    if let Some(v) = lock_recovering(&g.ahead_behind).get(&(branch, upstream)) {
         return Some(*v);
     }
-    let a = *g.arena.by_oid.get(&branch)?;
-    let b = *g.arena.by_oid.get(&upstream)?;
-    let ra = g.rows.row_of[a as usize];
-    let rb = g.rows.row_of[b as usize];
-    if ra == NONE || rb == NONE {
-        return None;
-    }
-    const A: u8 = 1;
-    const B: u8 = 2;
-    let mut marks: HashMap<u32, u8> = HashMap::new();
-    let mut heap: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
-    let mut open = 0usize; // border lines which do not yet bear the two marks
-    for (row, m) in [(ra, A), (rb, B)] {
-        let e = marks.entry(row).or_insert(0);
-        if *e == 0 {
-            heap.push(Reverse(row));
-            open += 1;
-        }
-        let old = *e;
-        *e |= m;
-        if old != 0 && old != A | B && *e == A | B {
-            open -= 1;
-        }
-    }
-    let (mut ahead, mut behind) = (0u32, 0u32);
-    while open > 0 {
-        let Some(Reverse(row)) = heap.pop() else {
-            break;
-        };
-        let m = marks[&row];
-        if m != A | B {
-            open -= 1;
-            if m == A {
-                ahead += 1;
-            } else {
-                behind += 1;
-            }
-        }
-        let node = g.row_node(row as usize);
-        for &p in g.arena.parents_of(node) {
-            let pr = g.rows.row_of[p as usize];
-            let e = marks.entry(pr).or_insert(0);
-            let old = *e;
-            if old == 0 {
-                heap.push(Reverse(pr));
-                *e = m;
-                if m != A | B {
-                    open += 1;
-                }
-            } else {
-                *e |= m;
-                if old != A | B && *e == A | B {
-                    open -= 1;
-                }
-            }
-        }
-    }
-    let mut cache = g.ahead_behind.lock().unwrap();
+    let ra = g.row_of_oid(&branch)? as u32;
+    let rb = g.row_of_oid(&upstream)? as u32;
+    let (ahead, behind) = count_left_right(&g, ra, rb);
+    let mut cache = lock_recovering(&g.ahead_behind);
     if cache.len() >= AHEAD_BEHIND_CACHE_MAX {
         cache.clear();
     }
@@ -2552,7 +2910,7 @@ pub fn ahead_behind(repo: &RepoHandle, branch: ObjectId, upstream: ObjectId) -> 
 /// Bench: recalculates lanes and checkpoints on the existing order, without changing anything (`graph_lanes_only`).
 #[doc(hidden)]
 pub fn bench_lanes_only(repo: &RepoHandle) -> usize {
-    let g = repo.graph.read().unwrap();
+    let g = read_graph_lenient(repo);
     let mut state = LaneState::new(g.head);
     let mut checkpoints = Vec::with_capacity(g.rows.len() / CHECKPOINT_INTERVAL + 1);
     let mut width = 0usize;
@@ -2573,11 +2931,11 @@ pub fn bench_lanes_only(repo: &RepoHandle) -> usize {
     width + checkpoints.len()
 }
 
-/// Bench: recalculates the order (Kahn) and then the lanes from the existing arena, without changing anything: what does it do?
-/// `refresh_index` out of object reading.
+/// Bench: recalculates the order (Kahn) and then the lanes from the existing arena, without changing anything: what
+/// `refresh_index` costs, object reading excluded.
 #[doc(hidden)]
 pub fn bench_order_and_lanes(repo: &RepoHandle) -> usize {
-    let g = repo.graph.read().unwrap();
+    let g = read_graph_lenient(repo);
     let (_, indeg, _) = reach(&g.arena, &g.tips);
     let mut rows = Rows {
         row_of: vec![NONE; g.arena.len()],
@@ -2590,13 +2948,7 @@ pub fn bench_order_and_lanes(repo: &RepoHandle) -> usize {
 /// Bench: clears the ahead/behind cache (cold measurement).
 #[doc(hidden)]
 pub fn reset_ahead_behind_cache(repo: &RepoHandle) {
-    repo.graph
-        .read()
-        .unwrap()
-        .ahead_behind
-        .lock()
-        .unwrap()
-        .clear();
+    lock_recovering(&read_graph_lenient(repo).ahead_behind).clear();
 }
 
 #[cfg(test)]
@@ -2737,5 +3089,70 @@ mod tests {
         assert_eq!(order, vec![oid(1), oid(3), oid(4), oid(2), oid(5)]);
         assert_eq!(rows.row_of[arena.by_oid[&oid(5)] as usize], 4);
         assert_eq!(rows.checkpoints.len(), 1);
+    }
+
+    #[test]
+    fn ref_group_keeps_only_the_shown_namespaces() {
+        assert!(matches!(
+            ref_group("refs/heads/main"),
+            Some((RefGroup::Local, "main"))
+        ));
+        assert!(matches!(
+            ref_group("refs/remotes/origin/main"),
+            Some((RefGroup::Remote, "origin/main"))
+        ));
+        assert!(matches!(
+            ref_group("refs/tags/v1"),
+            Some((RefGroup::Tag, "v1"))
+        ));
+        // `origin/HEAD` is symbolic: same commit as a remote branch
+        assert!(ref_group("refs/remotes/origin/HEAD").is_none());
+        assert!(ref_group("refs/stash").is_none());
+        assert!(ref_group("HEAD").is_none());
+    }
+
+    #[test]
+    fn tolerate_missing_only_forgives_not_found() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(tolerate_missing(Ok(1)), Some(Some(1)));
+        assert_eq!(
+            tolerate_missing::<u8>(Err(Error::from(ErrorKind::NotFound))),
+            Some(None)
+        );
+        assert_eq!(
+            tolerate_missing::<u8>(Err(Error::from(ErrorKind::PermissionDenied))),
+            None
+        );
+    }
+
+    #[test]
+    fn signal_keeps_counting_after_a_holder_panicked() {
+        let signal = Arc::new(Signal::new());
+        let holder = signal.clone();
+        let panicked = std::thread::spawn(move || {
+            let _guard = holder.counter.lock().unwrap();
+            panic!("poison the counter");
+        })
+        .join();
+        assert!(panicked.is_err() && signal.counter.is_poisoned());
+        signal.bump();
+        assert_eq!(signal.current(), 1);
+    }
+
+    #[test]
+    fn mark_walk_counts_the_border_lines_without_both_marks() {
+        let mut walk = MarkWalk::default();
+        walk.mark(3, MARK_A);
+        walk.mark(5, MARK_B);
+        assert_eq!(walk.open, 2);
+        // line 5 now bears both marks
+        walk.mark(5, MARK_A);
+        assert_eq!(walk.open, 1);
+        // the same mark again changes nothing
+        walk.mark(3, MARK_A);
+        assert_eq!(walk.open, 1);
+        // first seen with both marks: queued, but not open
+        walk.mark(7, MARK_BOTH);
+        assert_eq!((walk.open, walk.heap.len()), (1, 3));
     }
 }

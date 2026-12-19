@@ -81,6 +81,20 @@ impl RowFilter {
     }
 
     pub(super) fn matches(&self, row: &RowFacts<'_>, hash_kind: gix::hash::Kind) -> bool {
+        if !self.matches_row(row) {
+            return false;
+        }
+        if !self.needs_commit() {
+            return true;
+        }
+        let Some(bytes) = row.commit else {
+            return false;
+        };
+        self.matches_commit(&parse(bytes, hash_kind))
+    }
+
+    /// The criteria that the row alone decides: sha, merge status and ref names.
+    fn matches_row(&self, row: &RowFacts<'_>) -> bool {
         match &self.sha {
             Some(Sha::Invalid) => return false,
             Some(Sha::Prefix(p)) if !p.matches(row.oid) => return false,
@@ -97,44 +111,36 @@ impl RowFilter {
         {
             return false;
         }
-        if !self.needs_commit() {
-            return true;
-        }
-        let Some(bytes) = row.commit else {
-            return false;
-        };
-        let parsed = parse(bytes, hash_kind);
-        if let Some(n) = &self.author {
-            let hit = parsed
-                .author
-                .is_some_and(|(name, email, _)| n.found_in(name) || n.found_in(email));
-            if !hit {
-                return false;
-            }
-        }
-        if let Some(n) = &self.committer {
-            let hit = parsed
-                .committer
-                .is_some_and(|(name, email)| n.found_in(name) || n.found_in(email));
-            if !hit {
-                return false;
-            }
-        }
-        if let Some(n) = &self.message
-            && !parsed.message.is_some_and(|m| n.found_in(m))
-        {
-            return false;
-        }
-        if self.since.is_some() || self.until.is_some() {
-            let Some((_, _, time)) = parsed.author else {
-                return false;
-            };
-            if self.since.is_some_and(|s| time < s) || self.until.is_some_and(|u| time > u) {
-                return false;
-            }
-        }
         true
     }
+
+    /// The criteria that need the commit object: author, committer, message and dates.
+    fn matches_commit(&self, parsed: &Parsed<'_>) -> bool {
+        let author = parsed.author.map(|(name, email, _)| (name, email));
+        person_matches(self.author.as_ref(), author)
+            && person_matches(self.committer.as_ref(), parsed.committer)
+            && self
+                .message
+                .as_ref()
+                .is_none_or(|n| parsed.message.is_some_and(|m| n.found_in(m)))
+            && self.date_in_range(parsed.author.map(|(_, _, time)| time))
+    }
+
+    /// `since` / `until` on the author date (`None`: the commit has no author). Without either, every row passes.
+    fn date_in_range(&self, author_time: Option<i64>) -> bool {
+        if self.since.is_none() && self.until.is_none() {
+            return true;
+        }
+        let Some(time) = author_time else {
+            return false;
+        };
+        !(self.since.is_some_and(|s| time < s) || self.until.is_some_and(|u| time > u))
+    }
+}
+
+/// A criterion on a person: absent, it passes; otherwise the name or the email of the person must contain it.
+fn person_matches(needle: Option<&Needle>, person: Option<(&[u8], &[u8])>) -> bool {
+    needle.is_none_or(|n| person.is_some_and(|(name, email)| n.found_in(name) || n.found_in(email)))
 }
 
 fn parse(data: &[u8], hash_kind: gix::hash::Kind) -> Parsed<'_> {
