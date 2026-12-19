@@ -21,7 +21,7 @@ export type Selection =
   | { kind: 'commits'; oids: Oid[]; anchor: Oid }
   | { kind: 'stash'; oid: Oid; index: number };
 
-export const MAX_PAGES = 6;
+const MAX_PAGES = 6;
 
 /** Provides the true "reload the visible page" (graph agent); replaces the basic behavior. */
 export type GraphRefresher = () => Promise<void>;

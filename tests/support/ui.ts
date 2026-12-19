@@ -17,7 +17,7 @@
 // tests/e2e and therefore cannot solve `@wdio/globals`; the types come from `@wdio/globals/types` (tsconfig).
 
 /** Maximum Expectation of a Condition . */
-export const WAIT_TIMEOUT_MS = 10_000;
+const WAIT_TIMEOUT_MS = 10_000;
 
 /** Codes de touches W3C WebDriver (https://w3c.github.io/webdriver/#keyboard-actions). */
 export const Key = {

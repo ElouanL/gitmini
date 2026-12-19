@@ -3,7 +3,8 @@
 .gr-root {
   position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg);
 }
-.gr-root [hidden] { display: none !important; }
+/* Two classes of specificity: wins over the single-class `display` of every pooled part, so keep those rules at one class. */
+.gr-root [hidden] { display: none; }
 
 .gr-head {
   display: grid; flex: none; height: 24px; align-items: center; border-bottom: 1px solid var(--border);

@@ -19,7 +19,7 @@ type GraphWindow = Window & {
 };
 
 /** Centre (viewport coordinates) of the label of `ref` in the graph, once the graph has drawn it. */
-export async function refCenter(app: App, ref: string): Promise<Point> {
+async function refCenter(app: App, ref: string): Promise<Point> {
   const handle = await app.page.waitForFunction(
     (name) => {
       const graph = (window as GraphWindow).__gitmini?.graph;

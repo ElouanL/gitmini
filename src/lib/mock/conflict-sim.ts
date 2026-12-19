@@ -74,6 +74,16 @@ ${THEIRS_LINE}
 
 const lines = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, '').split('\n'));
 
+const OPENING_MARKER = /^<{7}(?: |$)/;
+const SEPARATOR_MARKER = /^={7}$/;
+const CLOSING_MARKER = /^>{7}(?: |$)/;
+
+/** Where line `l` leaves the reader, inside a block: past the marker that ends `part`, or still in `part`. */
+function partAfter(part: 'ours' | 'theirs', l: string): 'ours' | 'theirs' | 'out' {
+  if (part === 'ours') return SEPARATOR_MARKER.test(l) ? 'theirs' : 'ours';
+  return CLOSING_MARKER.test(l) ? 'out' : 'theirs';
+}
+
 /**
  * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other
  * blocks keep theirs. `null` when there is no such block.
@@ -84,11 +94,14 @@ function replaceChunk(work: string[], side: ConflictSide, chunk: number): string
   const out: string[] = [];
   for (const l of work) {
     if (part === 'out') {
-      if (/^<{7}(?: |$)/.test(l) && ++seen === chunk) part = 'ours';
+      if (OPENING_MARKER.test(l) && ++seen === chunk) part = 'ours';
       else out.push(l);
-    } else if (part === 'ours' && /^={7}$/.test(l)) part = 'theirs';
-    else if (part === 'theirs' && /^>{7}(?: |$)/.test(l)) part = 'out';
-    else if (part === side) out.push(l);
+      continue;
+    }
+    const next = partAfter(part, l);
+    // A marker line moves the reader on and is dropped; any other line of the chosen side is kept.
+    if (next === part && part === side) out.push(l);
+    part = next;
   }
   return seen >= chunk ? out : null;
 }
@@ -112,7 +125,7 @@ export function createConflictSim() {
       const next = w && replaceChunk(w, side, chunk);
       if (!next) return null;
       work.set(path, next);
-      return next.filter((l) => /^<{7}(?: |$)/.test(l)).length;
+      return next.filter((l) => OPENING_MARKER.test(l)).length;
     },
   };
 }

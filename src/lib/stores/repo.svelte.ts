@@ -263,8 +263,9 @@ class RepoStore extends RepoView {
     try {
       const icon = await commands.repoIcon({ repoId });
       if (owner.isCurrent(gen)) owner.icon = icon;
-    } catch {
-      // The tab keeps its letter.
+    } catch (e) {
+      // The tab keeps its letter; the error goes to the central handler without a toast.
+      reportError(e, { repoId, command: 'repo_icon', quiet: true });
     }
   }
 

@@ -550,7 +550,9 @@ struct RawRepo {
 }
 
 pub(crate) fn parse_repos(v: &Value) -> Option<Vec<GithubRepo>> {
-    let raw: Vec<RawRepo> = serde_json::from_value(v.clone()).ok()?;
+    let raw: Vec<RawRepo> = serde_json::from_value(v.clone())
+        .inspect_err(|e| tracing::debug!(error = %e, "unexpected shape of the repositories list"))
+        .ok()?;
     Some(
         raw.into_iter()
             .map(|r| GithubRepo {

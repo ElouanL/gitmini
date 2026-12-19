@@ -277,8 +277,8 @@ function selectChannel([candidate, current], env) {
 }
 
 const MODES = {
-  check: (args, env) => prepareRelease('check', env),
-  config: (args, env) => prepareRelease('config', env),
+  check: (_args, env) => prepareRelease('check', env),
+  config: (_args, env) => prepareRelease('config', env),
   verify: verifyRelease,
   artifacts: listArtifacts,
   resign: resignRelease,

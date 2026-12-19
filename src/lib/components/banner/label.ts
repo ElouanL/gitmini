@@ -5,7 +5,7 @@ import { t, tp } from '$i18n/index';
 
 const SEP = ' — ';
 
-export function shortSha(oid: string | null): string {
+function shortSha(oid: string | null): string {
   return oid ? oid.slice(0, 7) : '';
 }
 

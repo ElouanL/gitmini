@@ -2,7 +2,7 @@
 // Unchangeable status: Each function returns a new state. Lists are designated by the order of the paths displayed.
 export interface Selection {
   paths: ReadonlySet<string>;
-  /** Point of departure from Maj beaches. */
+  /** Starting point of Shift+click ranges. */
   anchor: string | null;
   /** Focused file: target of `s`, `u`, `Delete`, `Enter`. */
   focus: string | null;
@@ -16,29 +16,43 @@ export interface ClickMods {
   toggle?: boolean;
 }
 
+/** Shift+click: the range from the anchor to `path`. `null` when the anchor is not in the list or `path` is not. */
+function rangeSelect(
+  state: Selection,
+  order: readonly string[],
+  path: string,
+  addToExisting: boolean,
+): Selection | null {
+  if (state.anchor === null) return null;
+  const a = order.indexOf(state.anchor);
+  const b = order.indexOf(path);
+  if (a < 0 || b < 0) return null;
+  const [from, to] = a <= b ? [a, b] : [b, a];
+  const range = new Set(order.slice(from, to + 1));
+  // Shift+Mod: the range is added to the existing selection.
+  const paths = addToExisting ? new Set([...state.paths, ...range]) : range;
+  return { paths, anchor: state.anchor, focus: path };
+}
+
+/** Mod+click: `path` joins the selection, or leaves it when it was already there. */
+function toggleSelect(state: Selection, path: string): Selection {
+  const paths = new Set(state.paths);
+  if (paths.has(path)) paths.delete(path);
+  else paths.add(path);
+  return { paths, anchor: path, focus: path };
+}
+
 export function clickSelect(
   state: Selection,
   order: readonly string[],
   path: string,
   mods: ClickMods = {},
 ): Selection {
-  if (mods.shift && state.anchor !== null && order.includes(state.anchor)) {
-    const a = order.indexOf(state.anchor);
-    const b = order.indexOf(path);
-    if (b >= 0) {
-      const [from, to] = a <= b ? [a, b] : [b, a];
-      const range = new Set(order.slice(from, to + 1));
-      // Shift+Mod: the beach is added to the existing selection.
-      const paths = mods.toggle ? new Set([...state.paths, ...range]) : range;
-      return { paths, anchor: state.anchor, focus: path };
-    }
+  if (mods.shift) {
+    const ranged = rangeSelect(state, order, path, mods.toggle ?? false);
+    if (ranged) return ranged;
   }
-  if (mods.toggle) {
-    const paths = new Set(state.paths);
-    if (paths.has(path)) paths.delete(path);
-    else paths.add(path);
-    return { paths, anchor: path, focus: path };
-  }
+  if (mods.toggle) return toggleSelect(state, path);
   return { paths: new Set([path]), anchor: path, focus: path };
 }
 

@@ -97,6 +97,11 @@ jobs:
           - { id: windows, os: windows-2022, args: "", targets: "" }
     env:
       HAS_UPDATER_KEY: "true"
+      # First line of the release body: Developer ID and notarization when sign-macos runs, ad hoc otherwise.
+      MACOS_RELEASE_NOTE: >-
+        ${{ vars.APPLE_SIGNING_IDENTITY != ''
+        && 'macOS: `.dmg` installers for Apple Silicon and Intel, signed with a Developer ID certificate and notarized by Apple.'
+        || 'macOS: ad hoc signed `.dmg` installers for Apple Silicon and Intel, without notarization.' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -147,7 +152,7 @@ jobs:
           tagName: ${{ env.TAG }}
           releaseName: gitmini ${{ env.TAG }}
           releaseBody: |
-            ${{ vars.APPLE_SIGNING_IDENTITY != '' && 'macOS: `.dmg` installers for Apple Silicon and Intel, signed with a Developer ID certificate and notarized by Apple.' || 'macOS: ad hoc signed `.dmg` installers for Apple Silicon and Intel, without notarization.' }}
+            ${{ env.MACOS_RELEASE_NOTE }}
             Windows: per-user `-setup.exe` installer (no administrator rights needed). Linux builds are paused for now.
             See `docs/code-signing-policy.md` for the signature status of the Windows installer.
             Automatic updates are signed with the gitmini updater key. Verify downloads with `SHA256SUMS`.

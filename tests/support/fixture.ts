@@ -42,7 +42,7 @@ const GIT_DATE = '@1800000000 +0000';
 const TEST_NAME = 'Fixture Bot';
 const TEST_EMAIL = 'bot@fixtures.gitmini';
 /** File placed at the root of tmpdir: allows git-state.ts to recover the environment of a repository from its path. */
-export const MARKER = '.gitmini-fixture.json';
+const MARKER = '.gitmini-fixture.json';
 
 export type Env = Record<string, string>;
 
