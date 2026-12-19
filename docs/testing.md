@@ -41,6 +41,8 @@ just e2e-docker                     # Linux native tests from macOS
 
 Install the harness dependencies with `pnpm --dir tests/e2e install --frozen-lockfile`. E2E builds explicitly enable the GitHub flag; production builds keep it off. Native macOS WebDriver testing is unavailable; use browser coverage plus the release smoke tests described in [releases](releases.md).
 
+`tests/e2e/package.json` carries five `pnpm.overrides` (JSON cannot hold comments), all there to clear advisories in the WebdriverIO 9 dependency chain: `@puppeteer/browsers` `^3.3.3` (drops `extract-zip`, `basic-ftp` and `ip-address`; `@wdio/utils` only uses `install`, `canDownload`, `resolveBuildId`, `detectBrowserPlatform`, `Browser`, `ChromeReleaseChannel` and `computeExecutablePath`, which v3 still exports), `css-what` `^8.1.0`, `glob@<14` `^14.0.6`, `minimatch@^10` `^11.0.8` and `serialize-javascript` `^7.1.3`. Drop each override once WebdriverIO and Mocha ship releases that resolve those versions themselves. The harness needs Node 22.12 or later for the same reason.
+
 The harness stores failure logs, screenshots and recordings under `tests/e2e/.artifacts`. Each run has its own temporary repositories and process marker. `scripts/check-ghosts.mjs` detects leftover processes. The test-policy check rejects focused tests and unapproved skips; documented performance/self-test conditions are explicit exceptions.
 
 ### Playwright harness
