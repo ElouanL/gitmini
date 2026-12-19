@@ -134,7 +134,7 @@
           data-testid="repo-tab" data-repo-id={owner.repoId} data-path={owner.info?.workdir}
           aria-selected={owner === active} aria-controls="repo-panel" tabindex={owner === active ? 0 : -1}
           title={owner.info?.workdir} onclick={() => void select(owner)}>
-          <Icon name="branch" size={13} />
+          <span class="mg" aria-hidden="true">{(owner.info?.name ?? '?').slice(0, 1).toUpperCase()}</span>
           <span class="name">{owner.info?.name}</span>
           {#if branch}<span class="wt-branch" data-testid="repo-tab-branch" title={branch}>{branch}</span>{/if}
           {#if operation}
@@ -183,11 +183,10 @@
 </header>
 
 <style>
-  /* Folder tabs: the strip is the darker ground, the active tab has the colour of the toolbar under it and sits on it with no line
-     between (the strip's hairline is an inset shadow the tab covers), rounded on top only. */
-  .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: flex-end; gap: 2px; padding: 6px 8px 0 12px; background: var(--bg-sunken); box-shadow: inset 0 -1px 0 var(--border); }
+  /* The strip is the toolbar's neighbour: a pill for the active tab, a monogram for each repository. */
+  .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: center; gap: 2px; padding: 0 8px 0 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
   /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
-  .tabs { display: flex; align-items: stretch; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .tabs { display: flex; align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
   .tabs.fade-end { -webkit-mask-image: linear-gradient(to left, transparent, #000 24px); mask-image: linear-gradient(to left, transparent, #000 24px); }
@@ -196,14 +195,12 @@
     mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   }
   /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
-  .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; height: 100%; border-radius: var(--radius-md) var(--radius-md) 0 0; color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
-  .tab.active { color: var(--fg); background: var(--bg-elev); box-shadow: inset 1px 0 0 var(--border), inset -1px 0 0 var(--border), inset 0 2px 0 var(--accent); }
-  .tab.active .go > :global(svg) { color: var(--accent); }
+  .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 140px; max-width: 250px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
+  .tab.active { color: var(--fg); background: var(--bg-raised); box-shadow: var(--shadow-tab); }
   .tab:hover:not(.active) { background: var(--control-hover); color: var(--fg); }
-  /* A hairline between two resting tabs; none next to the active one, under the pointer or at the end. */
-  .tab:not(.active):not(:hover)::after { content: ''; position: absolute; right: -2px; top: 9px; bottom: 9px; width: 1px; background: var(--border); }
-  .tab:has(+ .tab.active)::after, .tab:last-child::after { display: none; }
-  .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 8px 0 10px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
+  .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 6px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
+  .mg { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--neutral-hover); color: var(--fg-soft); font: 600 11px/1 var(--font-ui); }
+  .tab.active .mg { background: var(--fg); color: var(--bg); }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .name { font-weight: 600; }
   .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
@@ -221,7 +218,7 @@
   .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
   .add, .list { position: relative; flex: none; }
-  .add-button { position: relative; align-self: flex-end; width: var(--size-tab); height: var(--size-tab); margin-bottom: 2px; border-radius: var(--radius-md); transition: background-color var(--duration-base), color var(--duration-base); }
+  .add-button { position: relative; width: var(--size-tab); height: var(--size-tab); border-radius: var(--radius-md); transition: background-color var(--duration-base), color var(--duration-base); }
   .list-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
   .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-menu); animation: menu-in var(--duration-enter) var(--ease-out); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
