@@ -1,27 +1,32 @@
 // Pure logic of 10 (remote): validation of entries, decision table of the push, texts derived from refs, clone names.
-// Backend remains the authority (`INVALID_ARGUMENT`, `ALREADY_EXISTS`): these functions avoid a aller-retour for obvious errors
-// and set IU decisions (tested in remote-logic.test.ts).
+// Backend remains the authority (`INVALID_ARGUMENT`, `ALREADY_EXISTS`): these functions avoid a aller-retour for
+// obvious errors and set IU decisions (tested in remote-logic.test.ts).
 import { t, tp } from '$i18n/index';
-import type { BranchInfo, RefsSnapshot, RemoteInfo } from '$lib/ipc/types';
+import type { BranchInfo, BranchUpstream, RefsSnapshot, RemoteInfo } from '$lib/ipc/types';
 
 // ── Remotes : validation
 
 export type RemoteNameProblem = 'empty' | 'leading-dash' | 'slash' | 'invalid';
 export type RemoteUrlProblem = 'empty' | 'leading-dash';
 
+/** `git check-ref-format` rules a remote name must follow, beyond the checks of `remoteNameProblem`. */
+function breaksRefFormat(name: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (/[\s~^:?*[\\\u0000-\u001f\u007f]/u.test(name)) return true;
+  if (name.includes('..') || name.includes('@{') || name === '@') return true;
+  return name.startsWith('.') || name.endsWith('.') || name.endsWith('.lock');
+}
+
 /**
  * Remote name (10 §Remote management): valid ref component, without `/` or `-` initial.
- * Forbidden (`git check-ref-format`): control spaces and characters, `~ ^ : ? * [ \`, `..`, `@{`, `.` initial or final, `.lock` suffix.
+ * Forbidden (`git check-ref-format`): control spaces and characters, `~ ^ : ? * [ \`, `..`, `@{`, `.` initial or
+ * final, `.lock` suffix.
  */
 export function remoteNameProblem(name: string): RemoteNameProblem | null {
   if (name === '') return 'empty';
   if (name.startsWith('-')) return 'leading-dash';
   if (name.includes('/')) return 'slash';
-  // eslint-disable-next-line no-control-regex
-  if (/[\s~^:?*[\\\u0000-\u001f\u007f]/u.test(name)) return 'invalid';
-  if (name.includes('..') || name.includes('@{') || name === '@') return 'invalid';
-  if (name.startsWith('.') || name.endsWith('.') || name.endsWith('.lock')) return 'invalid';
-  return null;
+  return breaksRefFormat(name) ? 'invalid' : null;
 }
 
 /** Remote URL: not empty and without initial `-` (never interpreted as an option). */
@@ -74,6 +79,16 @@ export function upstreamBranchName(upstream: { ref: string; remote: string }, fa
   return upstream.ref.startsWith(`${upstream.remote}/`) ? upstream.ref.slice(upstream.remote.length + 1) : fallback;
 }
 
+/** The decision for a branch that has an upstream: push straight away, refuse (behind), or confirm a force push. */
+function decideForUpstream(branchName: string, up: BranchUpstream): PushDecision {
+  const ahead = up.ahead ?? 0;
+  const behind = up.behind ?? 0;
+  const remoteBranch = upstreamBranchName(up, branchName);
+  if (behind > 0 && ahead > 0) return { kind: 'force', remote: up.remote, remoteBranch, ref: up.ref, replaced: behind };
+  if (behind > 0) return { kind: 'behind', ref: up.ref };
+  return { kind: 'direct', remote: up.remote, remoteBranch, upToDate: up.ahead === 0 && !up.gone };
+}
+
 export function decidePush(input: {
   /** Branch pushed; `null` if HEAD is detached and no branch is designated. */
   branch: Pick<BranchInfo, 'name' | 'upstream'> | null;
@@ -82,14 +97,8 @@ export function decidePush(input: {
   const { branch, remotes } = input;
   if (!branch) return { kind: 'detached' };
   if (remotes.length === 0) return { kind: 'no-remote' };
-  const up = branch.upstream;
-  if (!up) return { kind: 'dialog', remote: defaultPushRemote(remotes) ?? '' };
-  const ahead = up.ahead ?? 0;
-  const behind = up.behind ?? 0;
-  const remoteBranch = upstreamBranchName(up, branch.name);
-  if (behind > 0 && ahead > 0) return { kind: 'force', remote: up.remote, remoteBranch, ref: up.ref, replaced: behind };
-  if (behind > 0) return { kind: 'behind', ref: up.ref };
-  return { kind: 'direct', remote: up.remote, remoteBranch, upToDate: up.ahead === 0 && up.gone !== true };
+  if (!branch.upstream) return { kind: 'dialog', remote: defaultPushRemote(remotes) ?? '' };
+  return decideForUpstream(branch.name, branch.upstream);
 }
 
 /** Remote name entered in `push-dialog`: not empty, without space or initial `-`. */
@@ -101,12 +110,17 @@ export function remoteBranchProblem(name: string): 'empty' | 'invalid' | null {
 }
 
 // - - Texts derived from the refs
-/** `refs/remotes/<remote>/*` tracking branches removed with the remote (`git removes` also removes `branche.*.remote/merge` that point to it). */
+/**
+ * `refs/remotes/<remote>/*` tracking branches removed with the remote (`git removes` also removes
+ * `branche.*.remote/merge` that point to it).
+ */
 export function remoteTrackingCount(refs: Pick<RefsSnapshot, 'remote'> | null, name: string): number {
   return (refs?.remote ?? []).filter((b) => b.remote === name).length;
 }
 
-/** Remote GitHub from a branch: that of its upstream, otherwise `origin` (same rule as `github_open_pr`, 10 §Open a PR). */
+/**
+ * Remote GitHub from a branch: that of its upstream, otherwise `origin` (same rule as `github_open_pr`, 10 §Open a PR).
+ */
 export function githubRemoteFor(
   branch: Pick<BranchInfo, 'upstream'> | null,
   remotes: readonly Pick<RemoteInfo, 'name' | 'isGithub'>[],

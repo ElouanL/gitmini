@@ -1,4 +1,5 @@
-// Text and decisions of `auth-required-dialog` (10 §Cas of error, `AUTH_REQUIRED`). Pure logic, tested (auth-text.test.ts).
+// Text and decisions of `auth-required-dialog` (10 §Cas of error, `AUTH_REQUIRED`).
+// Pure logic, tested (auth-text.test.ts).
 import { t } from '$i18n/index';
 import type { AppError, RemoteInfo } from '$lib/ipc/types';
 
@@ -17,7 +18,10 @@ const REASONS: readonly string[] = ['credentials', 'forbidden', 'host-key', 'pub
 
 export function authDetails(error: Pick<AppError, 'details'>): AuthDetails {
   const d = (error.details ?? {}) as Record<string, unknown>;
-  const str = (k: string): string | undefined => (typeof d[k] === 'string' && d[k] !== '' ? (d[k] as string) : undefined);
+  const str = (k: string): string | undefined => {
+    const v = d[k];
+    return typeof v === 'string' && v !== '' ? v : undefined;
+  };
   const reason = str('reason');
   return {
     ...(str('remote') ? { remote: str('remote')! } : {}),
@@ -66,8 +70,8 @@ export function remoteFor(d: AuthDetails, remotes: readonly RemoteInfo[]): Remot
 }
 
 /** The failure is the host GitHub: backend indicator, `isGithub` recognized remote, or URL on `github.com`. */
-export function isGithubTarget(d: AuthDetails, remote: RemoteInfo | null): boolean {
-  if (d.github === true || remote?.isGithub === true) return true;
+function isGithubTarget(d: AuthDetails, remote: RemoteInfo | null): boolean {
+  if (d.github || remote?.isGithub) return true;
   const host = d.host ?? (d.url ? hostOfUrl(d.url) : null);
   return host === 'github.com';
 }
@@ -81,37 +85,51 @@ export function offersGithubLogin(d: AuthDetails, remote: RemoteInfo | null): bo
 }
 
 /**
- * Message from the dialog. Backend already writes the text of 10 §Cas error in `AppError.message` ("Connect to GitHub required to access to
- * octo-test/alpha.", "SSH key refused by github.com...": it is true. The text derived from the `details` serves as a fold (empty message).
+ * Message from the dialog. The backend already writes the text of 10 §Cas error in `AppError.message` ("Connect to
+ * GitHub required to access to octo-test/alpha.", "SSH key refused by github.com..."), so it wins. The text derived
+ * out of the `details` is only a fallback for an empty message.
  */
-export function authMessage(error: Pick<AppError, 'details'> & { message?: string }, remotes: readonly RemoteInfo[]): string {
+export function authMessage(
+  error: Pick<AppError, 'details'> & { message?: string },
+  remotes: readonly RemoteInfo[],
+): string {
   const message = error.message?.trim();
   if (message) return message;
   return derivedAuthMessage(error, remotes);
 }
 
-export function derivedAuthMessage(error: Pick<AppError, 'details'>, remotes: readonly RemoteInfo[]): string {
-  const d = authDetails(error);
-  const remote = remoteFor(d, remotes);
+/** The host and the repository (or URL) a failed command was talking to, with a generic text when none is known. */
+function authSubject(d: AuthDetails, remote: RemoteInfo | null): { host: string; target: string } {
   const url = d.url ?? remote?.fetchUrl ?? null;
   const host = d.host ?? (url ? hostOfUrl(url) : null) ?? t('auth.fallbackHost');
   const slug = remote?.githubSlug ?? (url ? slugOfUrl(url) : null);
-  const target = slug ?? url ?? t('auth.fallbackTarget');
+  return { host, target: slug ?? url ?? t('auth.fallbackTarget') };
+}
+
+/** Text of the failures that name their reason; `null` for a generic one. */
+function reasonMessage(d: AuthDetails, subject: { host: string; target: string }): string | null {
   switch (d.reason) {
     case 'forbidden':
-      return t('auth.forbidden', { target });
+      return t('auth.forbidden', { target: subject.target });
     case 'publickey':
-      return t('auth.publickey', { host });
+      return t('auth.publickey', { host: subject.host });
     case 'host-key':
-      return t('auth.hostKey', { host });
+      return t('auth.hostKey', { host: subject.host });
     case 'oauth':
       return d.oauthError ? t('auth.oauth', { code: d.oauthError }) : t('auth.oauth.unknown');
     default:
-      break;
+      return null;
   }
-  if (isGithubTarget(d, remote)) {
-    // Without remote or URL: 401 of the API GitHub (token deleted); otherwise, a git command on a repository GitHub without token.
-    return d.url || d.remote || remote ? t('auth.githubRequired', { target }) : t('auth.githubSession');
-  }
-  return t('auth.credentials', { host });
+}
+
+export function derivedAuthMessage(error: Pick<AppError, 'details'>, remotes: readonly RemoteInfo[]): string {
+  const d = authDetails(error);
+  const remote = remoteFor(d, remotes);
+  const subject = authSubject(d, remote);
+  const byReason = reasonMessage(d, subject);
+  if (byReason !== null) return byReason;
+  if (!isGithubTarget(d, remote)) return t('auth.credentials', { host: subject.host });
+  // Without remote or URL: 401 of the GitHub API (token deleted); otherwise, a git command on a GitHub repository
+  // without token.
+  return d.url || d.remote || remote ? t('auth.githubRequired', { target: subject.target }) : t('auth.githubSession');
 }

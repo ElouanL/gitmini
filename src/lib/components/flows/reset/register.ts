@@ -40,7 +40,10 @@ registerMenuItems('commit', [
     label: (ctx) => t('reset.menu', { branch: ctx.repo.head?.branch ?? 'HEAD' }),
     order: 45,
     // A single commit, HEAD on a branch.
-    visible: (ctx) => ctx.target.oids.length <= 1 && !!ctx.repo.head && !ctx.repo.head.detached && !ctx.repo.head.unborn,
+    visible: (ctx) => {
+      const { head } = ctx.repo;
+      return ctx.target.oids.length <= 1 && !!head && !head.detached && !head.unborn;
+    },
     enabled: (ctx) => ctx.op.blockReason('write') === null,
     run: async (ctx) => {
       await runReset(ctx.target.oid, ctx.session);

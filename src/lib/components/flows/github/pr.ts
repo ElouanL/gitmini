@@ -18,7 +18,9 @@ export function titleProblem(title: string): TitleProblem | null {
 
 /** Opens `url` in the browser (`open_external`); a failure is reported, never thrown. */
 export function openUrl(url: string): void {
-  commands.openExternal({ target: { kind: 'url', url } }).catch((e: unknown) => reportError(e, { command: 'open_external' }));
+  commands
+    .openExternal({ target: { kind: 'url', url } })
+    .catch((e: unknown) => reportError(e, { command: 'open_external' }));
 }
 
 /**

@@ -1,7 +1,8 @@
 // Domain "branch" (06) : creation / renaming / forced deletion / checkout with dirty worktree, entries of
 // `rename` and `delete` menu, and checkout-specific error handlers. The checkout itself (double-clic, `checkout` inputs
-// and `checkout-detached`) is provided by the base (`checkoutTarget`); the `merge` and `rebase*` inputs by the merge and rebase streams.
-// Lazy loading dialogues (initial JS budget, src/README.md): `register.ts` only carries registers and menu logic.
+// and `checkout-detached`) is provided by the base (`checkoutTarget`); the `merge` and `rebase*` inputs by the merge
+// and rebase streams. Lazy loading dialogues (initial JS budget, src/README.md): `register.ts` only carries registers
+// and menu logic.
 import { t } from '$i18n/index';
 import { registerDialog, openDialog } from '$lib/dialogs/registry';
 import { registerMenuItems } from '$lib/menus/registry';

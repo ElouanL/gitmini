@@ -9,7 +9,9 @@ export const TODO_ACTIONS: readonly TodoAction[] = ['pick', 'reword', 'squash', 
 
 /** Message field displayed on a line. */
 export interface MessageField {
-  /** `reword`: message from the line; `group`: final message from the squash/fixup group (carried by its last member). */
+  /**
+   * `reword`: message from the line; `group`: final message from the squash/fixup group (carried by its last member).
+   */
   kind: 'reword' | 'group';
   /** Current value: input, if not initial value. */
   value: string;
@@ -40,20 +42,8 @@ export interface TodoEdits {
 
 const trimEnd = (s: string): string => s.replace(/\s+$/, '');
 
-/**
- * Lines displayed, in the current order. A line `squash`/`fixup` joins the last line `pick`/`reword` that precedes it
- * (`drop` lines intersected are ignored, as in the git todo).
- */
-export function buildRows(order: readonly TodoPreviewItem[], actions: Readonly<Record<string, TodoAction>>, edits: TodoEdits): TodoRow[] {
-  const rows: TodoRow[] = order.map((item) => ({
-    item,
-    action: actions[item.oid] ?? 'pick',
-    joins: null,
-    members: 0,
-    lastOfGroup: false,
-    field: null,
-  }));
-
+/** Attaches each squash/fixup line to the head (pick/reword) that precedes it; `drop` lines are ignored. */
+function groupByHead(rows: readonly TodoRow[]): Map<TodoRow, TodoRow[]> {
   const groups = new Map<TodoRow, TodoRow[]>();
   let head: TodoRow | null = null;
   for (const row of rows) {
@@ -68,23 +58,49 @@ export function buildRows(order: readonly TodoPreviewItem[], actions: Readonly<R
     head = row;
     groups.set(row, []);
   }
+  return groups;
+}
 
-  for (const [h, members] of groups) {
-    h.members = members.length;
-    if (members.length === 0) {
-      if (h.action === 'reword') {
-        const initial = trimEnd(h.item.message);
-        const value = edits.reword[h.item.oid] ?? initial;
-        h.field = { kind: 'reword', initial, value, edited: value !== initial };
-      }
-      continue;
-    }
-    const last = members[members.length - 1]!;
-    last.lastOfGroup = true;
-    const initial = [h, ...members.filter((m) => m.action === 'squash')].map((r) => trimEnd(r.item.message)).join('\n\n');
-    const value = edits.group[h.item.oid] ?? initial;
-    last.field = { kind: 'group', initial, value, edited: value !== initial };
+/** Message field of a lone `reword` line: the original message, or what was typed. */
+function rewordField(row: TodoRow, edits: TodoEdits): MessageField {
+  const initial = trimEnd(row.item.message);
+  const value = edits.reword[row.item.oid] ?? initial;
+  return { kind: 'reword', initial, value, edited: value !== initial };
+}
+
+/** Fills in the member count of a group head and the message field of its `reword` line or of its last member. */
+function describeGroup(head: TodoRow, members: readonly TodoRow[], edits: TodoEdits): void {
+  head.members = members.length;
+  if (members.length === 0) {
+    if (head.action === 'reword') head.field = rewordField(head, edits);
+    return;
   }
+  const last = members[members.length - 1]!;
+  last.lastOfGroup = true;
+  const squashed = members.filter((m) => m.action === 'squash');
+  const initial = [head, ...squashed].map((r) => trimEnd(r.item.message)).join('\n\n');
+  const value = edits.group[head.item.oid] ?? initial;
+  last.field = { kind: 'group', initial, value, edited: value !== initial };
+}
+
+/**
+ * Lines displayed, in the current order. A line `squash`/`fixup` joins the last line `pick`/`reword` that precedes it
+ * (`drop` lines intersected are ignored, as in the git todo).
+ */
+export function buildRows(
+  order: readonly TodoPreviewItem[],
+  actions: Readonly<Record<string, TodoAction>>,
+  edits: TodoEdits,
+): TodoRow[] {
+  const rows: TodoRow[] = order.map((item) => ({
+    item,
+    action: actions[item.oid] ?? 'pick',
+    joins: null,
+    members: 0,
+    lastOfGroup: false,
+    field: null,
+  }));
+  for (const [head, members] of groupByHead(rows)) describeGroup(head, members, edits);
   return rows;
 }
 
@@ -101,8 +117,8 @@ export function validateTodo(rows: readonly TodoRow[]): TodoProblem | null {
 }
 
 /**
- * `TodoItem[]` sent to `rebase_interactive_start`. A `reword` head that receives squash/fixup is sent to `pick`: the message
- * final group (carried by its last member) premium. A group message left as pre-filled is not sent
+ * `TodoItem[]` sent to `rebase_interactive_start`. A `reword` head that receives squash/fixup is sent to `pick`: the
+ * message final group (carried by its last member) premium. A group message left as pre-filled is not sent
  * (git combines itself).
  */
 export function toTodoItems(rows: readonly TodoRow[]): TodoItem[] {
@@ -118,7 +134,8 @@ export function toTodoItems(rows: readonly TodoRow[]): TodoItem[] {
         return { oid, action: 'reword', message: r.field.value };
       case 'squash':
       case 'fixup':
-        return r.lastOfGroup && r.field?.edited ? { oid, action: r.action, message: r.field.value } : { oid, action: r.action };
+        if (r.lastOfGroup && r.field?.edited) return { oid, action: r.action, message: r.field.value };
+        return { oid, action: r.action };
     }
   });
 }
@@ -138,7 +155,9 @@ export function summarize(rows: readonly TodoRow[]): TodoSummary {
   };
 }
 
-/** `true` if the list is identical to the original (same order, all `pick`, no message entered): nothing will change. */
+/**
+ * `true` if the list is identical to the original (same order, all `pick`, no message entered): nothing will change.
+ */
 export function isUnchanged(original: readonly TodoPreviewItem[], rows: readonly TodoRow[]): boolean {
   if (original.length !== rows.length) return false;
   return rows.every((r, i) => r.item.oid === original[i]!.oid && r.action === 'pick');

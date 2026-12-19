@@ -1,6 +1,7 @@
 // Domain "stash" (08): dialogs, retail panel, menu entries (`stash`, `wip`, `wt-file`), actions.
-// Replaces `stash.save` and `stash.pop` of the base (same id) to go through `stash-ops`: announced conflicts, `INDEX_CONFLICT`, undo of the drop.
-// Components and heavy logic (`stash-ops`) are loaded on demand (initial JS budget, `pnpm size`): here only registers.
+// Replaces `stash.save` and `stash.pop` of the base (same id) to go through `stash-ops`: announced conflicts,
+// `INDEX_CONFLICT`, undo of the drop. Components and heavy logic (`stash-ops`) are loaded on demand (initial JS
+// budget, `pnpm size`): here only registers.
 import { trackActivity } from '$lib/activity';
 import { registerAction } from '$lib/actions/registry';
 import { openDialog, registerDialog } from '$lib/dialogs/registry';
@@ -16,7 +17,8 @@ registerDialog('stash-save-dialog', () => import('./StashSaveDialog.svelte'));
 registerDialog('stash-branch-dialog', () => import('./StashBranchDialog.svelte'));
 registerRightPanel('stash-detail-panel', () => import('./StashDetailPanel.svelte'));
 
-// `trackActivity` : `window.__gitmini.idle` also awaits loading of the action chunk (if not it resolves before the start of the command).
+// `trackActivity` : `window.__gitmini.idle` also awaits loading of the action chunk (if not it resolves before the
+// start of the command).
 const ops = () => trackActivity('chunk:stash-ops', import('./stash-ops'));
 
 // ── Actions
@@ -26,7 +28,8 @@ const noRepo = (repoId: number | null): string | null => (repoId === null ? t('a
 registerAction({
   id: 'stash.save',
   label: () => t('action.stashSave'),
-  disabledReason: (ctx) => noRepo(ctx.repoId) ?? ctx.op.blockReason('write') ?? (ctx.status.clean ? t('toolbar.stashNothing') : null),
+  disabledReason: (ctx) =>
+    noRepo(ctx.repoId) ?? ctx.op.blockReason('write') ?? (ctx.status.clean ? t('toolbar.stashNothing') : null),
   // `toolbar-stash-btn`: immediate stash, not followed, without message (08 §Sidebar and toolbar).
   run: async () => {
     await (await ops()).saveStash({ includeUntracked: true, keepIndex: false });
@@ -36,7 +39,8 @@ registerAction({
 registerAction({
   id: 'stash.pop',
   label: () => t('action.stashPop'),
-  disabledReason: (ctx) => noRepo(ctx.repoId) ?? ctx.op.blockReason('write') ?? (ctx.refs.stashes.length === 0 ? t('toolbar.noStash') : null),
+  disabledReason: (ctx) =>
+    noRepo(ctx.repoId) ?? ctx.op.blockReason('write') ?? (ctx.refs.stashes.length === 0 ? t('toolbar.noStash') : null),
   run: async (ctx) => {
     const top = ctx.refs.stashes[0];
     if (top) await (await ops()).applyStash('pop', top, false, ctx.session);

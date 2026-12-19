@@ -9,8 +9,14 @@ import type { RepoInfo } from '$lib/ipc/types';
 
 export const oid = (c: string): string => c.repeat(40).slice(0, 40);
 
-/** Installs a false transport with the basic readings, opens a repository fake (id 1) and waits for the end of the loadings. */
-export async function openTestRepo(handlers: Record<string, Handler> = {}, info: Partial<RepoInfo> = {}): Promise<FakeTransport> {
+/**
+ * Installs a false transport with the basic readings, opens a repository fake (id 1) and waits for the end of the
+ * loadings.
+ */
+export async function openTestRepo(
+  handlers: Record<string, Handler> = {},
+  info: Partial<RepoInfo> = {},
+): Promise<FakeTransport> {
   installErrorRouting();
   const fake = createFakeTransport({
     log_page: () => makeLogPage(),

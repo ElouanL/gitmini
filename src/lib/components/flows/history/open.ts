@@ -1,5 +1,5 @@
-// Opening the file history from anywhere (diff header, file menus, palette). Light on purpose: it imports no component, so
-// a caller does not pull the view's chunk until the view is actually opened.
+// Opening the file history from anywhere (diff header, file menus, palette). Light on purpose: it imports no
+// component, so a caller does not pull the view's chunk until the view is actually opened.
 import type { DiffSource, FileStatus } from '$lib/ipc/types';
 import { ui } from '$lib/stores/ui.svelte';
 import { historyPathOf } from './history-logic';
@@ -21,11 +21,15 @@ export function openFileHistory(path: string, opts: { rev?: string | null; mode?
 }
 
 /**
- * The name the history of an open diff's file is read under. A working-tree diff goes by the name the file has in HEAD (the
- * old name of a renamed file, as for the file menus), `null` when it has no commit yet; a commit or range diff goes by its own
- * `path`, the name in that commit. `entry`: the diff's file in the status, when it is listed.
+ * The name the history of an open diff's file is read under. A working-tree diff goes by the name the file has in
+ * HEAD (the old name of a renamed file, as for the file menus), `null` when it has no commit yet; a commit or range
+ * diff goes by its own `path`, the name in that commit. `entry`: the diff's file in the status, when it is listed.
  */
-export function diffHistoryPath(kind: DiffSource['kind'] | undefined, path: string, entry: Parameters<typeof historyPathOf>[0] | null): string | null {
+export function diffHistoryPath(
+  kind: DiffSource['kind'] | undefined,
+  path: string,
+  entry: Parameters<typeof historyPathOf>[0] | null,
+): string | null {
   const workingTree = kind === 'unstaged' || kind === 'staged' || kind === 'conflict';
   return workingTree && entry !== null ? historyPathOf(entry) : path;
 }
@@ -43,7 +47,9 @@ export function currentFile(files: readonly FileStatus[]): CurrentFile | null {
   const v = ui.centerView;
   const props = v.props as { path?: unknown; rev?: unknown; source?: { kind?: DiffSource['kind']; oid?: unknown } };
   if (typeof props.path !== 'string' || props.path === '') return null;
-  if (v.id === FILE_HISTORY_VIEW) return { path: props.path, rev: typeof props.rev === 'string' ? props.rev : null, view: 'file-history' };
+  if (v.id === FILE_HISTORY_VIEW) {
+    return { path: props.path, rev: typeof props.rev === 'string' ? props.rev : null, view: 'file-history' };
+  }
   if (v.id === 'diff') {
     const source = props.source;
     const rev = source?.kind === 'commit' && typeof source.oid === 'string' ? source.oid : null;

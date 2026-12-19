@@ -1,5 +1,5 @@
-// Pure logic of `github-publish-dialog`: GitHub repository name (same rule as `github_create_repo`), name suggested from
-// the folder, remote name used for the new repository.
+// Pure logic of `github-publish-dialog`: GitHub repository name (same rule as `github_create_repo`), name suggested
+// from the folder, remote name used for the new repository.
 
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 

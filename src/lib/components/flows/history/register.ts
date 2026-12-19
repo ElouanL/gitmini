@@ -1,6 +1,6 @@
-// Domain "file history": the `file-history` center view (list of the commits that changed a file, their changes, blame), the
-// entries of the file menus that open it, and the palette actions. Imported automatically on startup (`register-domains.ts`).
-// The view loads lazily (initial JS budget); this module imports no component.
+// Domain "file history": the `file-history` center view (list of the commits that changed a file, their changes,
+// blame), the entries of the file menus that open it, and the palette actions. Imported automatically on startup
+// (`register-domains.ts`). The view loads lazily (initial JS budget); this module imports no component.
 import { registerAction, type ActionContext } from '$lib/actions/registry';
 import type { MenuTargetOf } from '$lib/menus/types';
 import { registerMenuItems } from '$lib/menus/registry';

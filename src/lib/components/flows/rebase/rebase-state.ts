@@ -1,10 +1,12 @@
 // Pure derivatives of rebase single dialog from `BranchCompare` (, 07 "rebase single dialog").
-// For a rebase: `ahead` = commits of `branch` replayed (target..branche), `behind` = commits of `target` absent from `branch`.
-// Also the error texts shared by `rebase-todo-panel` and `squash-dialog`.
+// For a rebase: `ahead` = commits of `branch` replayed (target..branche), `behind` = commits of `target` absent from
+// `branch`. Also the error texts shared by `rebase-todo-panel` and `squash-dialog`.
 import { t } from '$i18n/index';
 import type { AppError, BranchCompare } from '$lib/ipc/types';
 
-/** `nothing`: `branch` already contains `target`; `advance`: simple fast advance; `replay`: commits will be replayed. */
+/**
+ * `nothing`: `branch` already contains `target`; `advance`: simple fast advance; `replay`: commits will be replayed.
+ */
 export type RebaseKind = 'nothing' | 'advance' | 'replay';
 
 export function rebaseKind(c: Pick<BranchCompare, 'ahead' | 'behind'>): RebaseKind {
@@ -13,7 +15,10 @@ export function rebaseKind(c: Pick<BranchCompare, 'ahead' | 'behind'>): RebaseKi
   return 'replay';
 }
 
-/** Default branch (`main` or `master`): the `rebase-confirm-default-branch-checkbox` box must be checked (07 "Focus Guards" 6). */
+/**
+ * Default branch (`main` or `master`): the `rebase-confirm-default-branch-checkbox` box must be checked (07 "Focus
+ * Guards" 6).
+ */
 export function isDefaultBranchName(name: string | null): boolean {
   return name === 'main' || name === 'master';
 }
@@ -57,7 +62,9 @@ export function loadErrorText(e: AppError): string {
 export function startErrorText(e: AppError): string | null {
   if (e.code === 'INVALID_ARGUMENT' && e.details?.field === 'todo') {
     const reason = e.details.reason;
-    return reason === 'all-dropped' || reason === 'first-is-squash' || reason === 'empty-message' ? t(`rebase.todo.error.${reason}`) : e.message;
+    return reason === 'all-dropped' || reason === 'first-is-squash' || reason === 'empty-message'
+      ? t(`rebase.todo.error.${reason}`)
+      : e.message;
   }
   if (e.code === 'DIRTY_WORKTREE') return t('rebase.todo.error.dirty');
   if (e.code === 'DETACHED_HEAD' || e.code === 'UNSUPPORTED_MERGES') return loadErrorText(e);
