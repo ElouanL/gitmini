@@ -101,6 +101,8 @@ export class GraphController {
   #stashSel: string | null = null;
   #wipSel = false;
   #matchRows: Set<number> | null = null;
+  /** Past this row a truncated list of results says nothing (more may exist beyond its last): `Infinity` when it is complete. */
+  #matchUpTo = Infinity;
   /** The filter the pages in the store were asked with (a different one in the store means asking again). */
   #askedFilter: LogFilter | null = null;
   #hover: number | null = null;
@@ -149,7 +151,7 @@ export class GraphController {
   constructor() {
     this.#params = {
       w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, others: [], graphX: 0, graphW: 0, maxLanes: 0,
-      rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, filterActive: false,
+      rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, matchUpTo: Infinity, filterActive: false,
       headOid: null, wipLane: 0, wipColor: 0, headRow: -3, palette: this.#palette,
     };
     this.search = new SearchEngine({
@@ -425,11 +427,25 @@ export class GraphController {
     });
   }
 
-  /** Search results → highlighted bands. */
+  /**
+   * Search results → what is in full and what fades. While there are results, every row the search did not find fades like a
+   * row the filter does not match (canvas lanes and the row's text); the results keep their look, and the selected one is the
+   * current result. The lines are rewritten (`touch`): their `data-filtered` follows.
+   */
   onMatches(): void {
     const m = this.search.matches;
     this.#matchRows = m.length ? new Set(m.map((x) => x.row)) : null;
-    this.invalidate();
+    this.#matchUpTo = m.length && this.search.truncated ? m.reduce((last, x) => Math.max(last, x.row), 0) : Infinity;
+    this.touch();
+  }
+
+  /**
+   * A loaded row the search left out. Fading rule, for the text (`data-filtered`) and the lanes alike: a row is in full only
+   * if it passes the filter (when one is in force) AND, while a search has results, is one of them. A truncated list of
+   * results fades nothing past its last result.
+   */
+  #searchFaded(row: number): boolean {
+    return this.#matchRows !== null && row <= this.#matchUpTo && !this.#matchRows.has(row);
   }
 
   setHover(row: number | null): void {
@@ -867,7 +883,7 @@ export class GraphController {
       kind: stash ? 'stash' : 'commit', index: real, oid: r.oid, stashIndex: r.stashIndex, summary, author,
       avatar: avatarColor(email || author), initials: initials(author), date: formatGraphDate(r.time, this.#now), sha: r.oid.slice(0, 7),
       color: r.color, labels: r.refs.length ? layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null) : null, wip: null,
-      dim: this.#dim && !this.#reach.isReachable(r), filtered: this.#view.isUnmatched(real), label: `${summary} — ${author} — ${r.oid.slice(0, 7)}`,
+      dim: this.#dim && !this.#reach.isReachable(r), filtered: this.#view.isUnmatched(real) || this.#searchFaded(real), label: `${summary} — ${author} — ${r.oid.slice(0, 7)}`,
       shallow: this.#shallow && r.parents.length === 0 && !stash, lane: r.lane,
     };
   }
@@ -989,6 +1005,7 @@ export class GraphController {
       p.wipSelected = this.#wipSel;
       p.hoverRow = this.#hover;
       p.matchRows = this.#matchRows;
+      p.matchUpTo = this.#matchUpTo;
       p.filterActive = this.#scope.graph.filter !== null;
       p.headOid = head;
       p.wipLane = this.#headLane;

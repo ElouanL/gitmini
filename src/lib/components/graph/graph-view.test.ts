@@ -586,15 +586,17 @@ describe('recherche (GRAPH-03)', () => {
     await settle();
   };
   const count = (): string => document.querySelector('[data-testid="graph-search-count"]')!.textContent!;
+  /** Rows pushed back (text opacity, `data-filtered`): by a filter or, here, by a search that has results. */
+  const fadedRows = (): number[] => rowEls().filter((r) => r.dataset.filtered === 'true').map((r) => Number(r.dataset.index)).sort((a, b) => a - b);
 
-  it("input → result is selected and visible, counter 1 / 1 ; close keeps selection", async () => {
+  it("input → result is selected and visible, counter « 1 of 1 » ; close keeps selection", async () => {
     await mount(new Backend(50));
     graph.searchOpen = true;
     await settle();
     const input = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
     expect(document.activeElement).toBe(input);
     await type('commit 7');
-    expect(count()).toBe('1 / 1');
+    expect(count()).toBe('1 of 1');
     expect(graph.selectedOids).toEqual([be.oidAt(43)]); // « commit 7 » = rang 43 de l'historique
     expect(selectedIdx()).toEqual([43]);
     expect(input.dataset.emptyResult).toBeUndefined();
@@ -609,32 +611,60 @@ describe('recherche (GRAPH-03)', () => {
     graph.searchOpen = true;
     await settle();
     await type('commit 1'); // commit 1, 10..19
-    expect(count()).toBe('1 / 11');
+    expect(count()).toBe('1 of 11');
     const first = graph.selectedOids[0];
     const input = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
     await fireEvent.keyDown(input, { key: 'Enter' });
     await settle();
-    expect(count()).toBe('2 / 11');
+    expect(count()).toBe('2 of 11');
     expect(graph.selectedOids[0]).not.toBe(first);
     await fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     await fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     await settle();
-    expect(count()).toBe('11 / 11');
+    expect(count()).toBe('11 of 11');
     await fireEvent.click(document.querySelector('[data-testid="graph-search-next-btn"]')!);
     await settle();
-    expect(count()).toBe('1 / 11');
+    expect(count()).toBe('1 of 11');
     await fireEvent.click(document.querySelector('[data-testid="graph-search-prev-btn"]')!);
     await settle();
-    expect(count()).toBe('11 / 11');
+    expect(count()).toBe('11 of 11');
   });
 
-  it("no result : 0 / 0 and data-empty-result, no error", async () => {
+  it("the results stay in full and every other row fades; closing the search brings them back", async () => {
+    await mount(new Backend(50));
+    graph.searchOpen = true;
+    await settle();
+    expect(fadedRows()).toEqual([]);
+    await type('commit 1'); // 11 results: commit 1, 10..19
+    const loaded = rowEls().filter((r) => r.dataset.loaded === 'true').map((r) => Number(r.dataset.index));
+    const found = new Set(activeGraph()!.search.matches.map((x) => x.row));
+    expect(found.size).toBe(11);
+    expect(fadedRows()).toEqual(loaded.filter((i) => !found.has(i)).sort((a, b) => a - b));
+    expect(fadedRows().length).toBeGreaterThan(0);
+    expect(fadedRows().some((i) => found.has(i))).toBe(false);
+    await fireEvent.click(document.querySelector('[data-testid="graph-search-close-btn"]')!);
+    await settle();
+    expect(fadedRows()).toEqual([]);
+  });
+
+  it("the search box floats over the column titles: it is not a row of the view", async () => {
+    await mount(new Backend(50));
+    graph.searchOpen = true;
+    await settle();
+    const box = document.querySelector('[data-testid="graph-search"]')!;
+    expect(box.parentElement).toBe(document.querySelector('[data-testid="graph"]'));
+    expect(document.querySelector('[data-testid="graph"]')).toHaveAttribute('data-search-open', 'true');
+    expect(box).toHaveAttribute('role', 'search');
+  });
+
+  it("no result : « No results » and data-empty-result, no error", async () => {
     await mount(new Backend(50));
     graph.searchOpen = true;
     await settle();
     await type('introuvable');
-    expect(count()).toBe('0 / 0');
+    expect(count()).toBe('No results');
     expect(document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!.dataset.emptyResult).toBe('true');
+    expect(fadedRows()).toEqual([]); // nothing found: nothing is pushed back
     expect(document.querySelector('[data-testid="toast"]')).toBeNull();
   });
 
@@ -979,6 +1009,32 @@ describe('filtre par auteur (author filter popover)', () => {
     expect(funnel().dataset.lit).toBe('true');
     expect(funnel().getAttribute('title')).toBe('Filtered by author: bob@example.org');
     expect(document.activeElement).toBe(funnel());
+  });
+
+  it("with a search that has results on top of the author filter, a row is in full only if it passes the filter AND is a result", async () => {
+    await mount(new Backend(100), undefined, filtering());
+    graph.filter = { author: 'alice' }; // even rows are Alice's, odd rows Bob's
+    await settle();
+    expect(dimmed().every((i) => i % 2 === 1)).toBe(true);
+    graph.searchOpen = true;
+    await settle();
+    const field = document.querySelector<HTMLInputElement>('[data-testid="graph-search-input"]')!;
+    await fireEvent.input(field, { target: { value: 'commit 1' } });
+    await new Promise((r) => setTimeout(r, 200)); // debounce of 150 ms
+    await settle();
+    const found = new Set(activeGraph()!.search.matches.map((x) => x.row));
+    expect(found.size).toBeGreaterThan(1);
+    const loaded = rowEls().filter((r) => r.dataset.loaded === 'true');
+    expect(loaded.length).toBeGreaterThan(10);
+    for (const r of loaded) {
+      const i = Number(r.dataset.index);
+      expect(r.dataset.filtered === 'false', `row ${i}`).toBe(i % 2 === 0 && found.has(i));
+    }
+    // Closing the search leaves the filter's own fade, nothing more.
+    await fireEvent.click(document.querySelector('[data-testid="graph-search-close-btn"]')!);
+    await settle();
+    expect(dimmed().every((i) => i % 2 === 1)).toBe(true);
+    expect(rowEls().filter((r) => r.dataset.loaded === 'true' && r.dataset.index && Number(r.dataset.index) % 2 === 0).every((r) => r.dataset.filtered === 'false')).toBe(true);
   });
 
   it("the author in force is marked; picking it again takes the filter off", async () => {

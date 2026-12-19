@@ -126,12 +126,37 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); color: var(--fg-muted); font-size: 12px; box-shadow: var(--shadow);
 }
 
-/* Recherche */
-.gr-search { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
-.gr-search .input { flex: 1; min-width: 120px; }
-.gr-search .input[data-empty-result='true'] { border-color: var(--danger); }
-.gr-search-count { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; font-size: 12px; }
-.gr-flip { display: inline-flex; transform: rotate(180deg); }
+/* Search (GRAPH-03): a small box floating at the top right of the graph, over the column titles, like GitKraken's: it takes no
+   row from the list. Tinted by the accent, it reads on both themes; the results are told by the graph itself (they stay in
+   full, the other rows fade), so the box holds only the field, the counter and the buttons. */
+.gr-search {
+  position: absolute; top: 3px; right: 14px; z-index: 5; display: flex; align-items: center; gap: 2px; box-sizing: border-box;
+  width: min(380px, calc(100% - 28px)); height: 32px; padding: 0 4px 0 9px; border: 1px solid var(--accent); border-radius: var(--radius);
+  background: var(--bg-elev); box-shadow: var(--shadow); animation: gr-search-in 120ms ease-out;
+}
+@supports (background: color-mix(in srgb, red, blue)) {
+  .gr-search { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev)); }
+}
+@keyframes gr-search-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .gr-search { animation: none; } }
+.gr-search-icon { display: inline-flex; flex: none; color: var(--fg-muted); }
+.gr-search-input {
+  flex: 1; min-width: 0; height: 24px; margin-left: 4px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit;
+}
+.gr-search-input::placeholder { color: var(--fg-muted); }
+.gr-search-input::-webkit-search-cancel-button, .gr-search-input::-webkit-search-decoration { display: none; appearance: none; }
+.gr-search-input:focus { outline: none; background: var(--bg); box-shadow: inset 0 0 0 2px var(--accent); }
+.gr-search-input[data-empty-result='true'], .gr-search-input[data-empty-result='true']:focus { box-shadow: inset 0 0 0 2px var(--danger); }
+.gr-search-count { flex: none; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--fg); }
+.gr-search-count[data-none='true'] { color: var(--fg-muted); }
+.gr-search-btn {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0;
+  border-radius: var(--radius-sm); background: transparent; color: var(--fg);
+}
+.gr-search-btn:hover:not(:disabled) { background: var(--row-hover); }
+.gr-search-btn:disabled { opacity: 0.4; cursor: default; }
+/* The loading badge hangs from the same corner: with the box open it goes under it. */
+.gr-root[data-search-open] .gr-loading { top: 20px; }
 
 /* repository Menu (slide-drop) */
 .gr-drop-menu {

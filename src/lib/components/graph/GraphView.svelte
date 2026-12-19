@@ -1,7 +1,7 @@
 <script lang="ts">
   import { captureStores } from '$lib/stores/context';
   const { graph, op, refs, repo, status } = captureStores();
-  // Central view "graph" (04): search bar, column headers, virtualized scrollable viewport.
+  // Central view "graph" (04): column headers, virtualized scrollable viewport, and the search box floating over their right end.
   // Structure: `graph-viewport` (native thread) > `.gr-sizer` (virtual height) > `.gr-stage` (sticky, viewport size) which
   // carries the Canvas (`graph-canvas`, Lanes + Background Bands) and the DOM Line Pool. Everything is repositioned in the SAME frame
   // (rAF) from `scrollTop`: Canvas and text never move away from each other.
@@ -101,7 +101,7 @@
   const showLoading = $derived(graph.loading ? ctrl.missingVisible || graph.pages.length === 0 : ctrl.missingVisible);
 </script>
 
-<div class="gr-root" data-testid="graph" bind:this={root}>
+<div class="gr-root" data-testid="graph" data-search-open={graph.searchOpen ? 'true' : undefined} bind:this={root}>
   {#if graph.searchOpen}
     <GraphSearch {ctrl} />
   {/if}

@@ -54,8 +54,10 @@ export interface DrawParams {
   wipSelected: boolean;
   /** Real-life-range over (−1 = WIP), `null` off the list. */
   hoverRow: number | null;
-  /** Actual scores of research results. */
+  /** Rows a search found (`null`: none, nothing to leave out): the other loaded rows fade, as those a filter does not match do. */
   matchRows: ReadonlySet<number> | null;
+  /** Last row the results speak for: a truncated list says nothing past its last result (`Infinity` when complete). */
+  matchUpTo: number;
   /** A filter is in force: the rows its pages report as not matching fade (lanes and knots; the text is the row's own business). */
   filterActive: boolean;
   headOid: string | null;
@@ -285,20 +287,24 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
     ctx.fillRect(graphX + graphW - FADE_W, 0, FADE_W, h);
   }
 
-  // Rows the filter does not match: what was drawn on them fades (destination-out); the backgrounds come after, untouched.
-  if (p.filterActive) {
+  // Rows the filter does not match, and (while a search has results) the rows it did not find: what was drawn on them fades
+  // (destination-out), once however many reasons a row has; the backgrounds come after, untouched.
+  if (p.filterActive || p.matchRows !== null) {
     ctx.globalCompositeOperation = 'destination-out';
     ctx.fillStyle = `rgba(0, 0, 0, ${FILTER_FADE})`;
     for (let v = first; v <= last; v++) {
       const y = v * ROW_H - vTop;
       const row = v - off;
       if (y + ROW_H < 0 || y > h || row < 0 || row >= p.rowCount) continue;
-      if (p.rows.isUnmatched(row)) ctx.fillRect(graphX, y, graphW, ROW_H);
+      const filtered = p.filterActive && p.rows.isUnmatched(row);
+      const unfound = p.matchRows !== null && row <= p.matchUpTo && !p.matchRows.has(row);
+      if (filtered || unfound) ctx.fillRect(graphX, y, graphW, ROW_H);
     }
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  // Background SOUS the Lanes (destination-over): selection, overview, search results (--warn at 25%).
+  // Background SOUS the Lanes (destination-over): selection, overview. (Search results have no band of their own: they stay in
+  // full while the rest fades, above.)
   ctx.globalCompositeOperation = 'destination-over';
   let drawn = 0;
   for (let v = first; v <= last; v++) {
@@ -315,13 +321,6 @@ export function draw(ctx: CanvasRenderingContext2D, p: DrawParams, mk: PathFacto
       const r = p.rows.row(row);
       if (r !== null) drawn++;
       selected = r !== null && (r.kind === 'stash' ? r.oid === p.stashSelected : p.selected.has(r.oid));
-    }
-    const matched = p.matchRows !== null && p.matchRows.has(row);
-    if (matched) {
-      ctx.globalAlpha = 0.25;
-      ctx.fillStyle = palette.warn;
-      ctx.fillRect(0, y, w, ROW_H);
-      ctx.globalAlpha = 1;
     }
     if (selected) {
       ctx.fillStyle = palette.selected;

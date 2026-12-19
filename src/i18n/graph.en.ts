@@ -24,6 +24,8 @@ export default {
   'graph.search.prev': "Previous result (Shift+Enter)",
   'graph.search.next': "Next result (Enter)",
   'graph.search.close': "Close search (Escape)",
+  'graph.search.count': "{n} of {total}",
+  'graph.search.none': "No results",
   // Author filter popover (funnel of the AUTHOR column)
   'graph.filter.label': 'Filter the graph by author',
   'graph.filter.placeholder': 'Filter the graph by author',
