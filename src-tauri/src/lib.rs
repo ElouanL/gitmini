@@ -33,19 +33,30 @@ pub(crate) fn context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 /// Tao (0.35) places the traffic lights where `traffic_light_position` says only when its own view is drawn, and the web
 /// view that covers it never makes it draw. A resize does: a change of the size and back in one go is not seen, and Tao
-/// places the buttons. Done a few times, because the window may not be laid out at the first one.
+/// places the buttons. AppKit puts them back where they were by default whenever the title changes, so this is also done
+/// after each one (`ipc::set_window_title`).
 #[cfg(target_os = "macos")]
-fn place_traffic_lights(window: tauri::WebviewWindow) {
+pub(crate) fn place_traffic_lights<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    if let Ok(size) = window.inner_size() {
+        let _ = window.set_size(tauri::PhysicalSize::new(size.width + 2, size.height));
+        let _ = window.set_size(size);
+    }
+}
+
+/// [`place_traffic_lights`] after each delay (in ms), from another thread: the window may not be laid out, or AppKit not
+/// be done with the title, at the first one.
+#[cfg(target_os = "macos")]
+pub(crate) fn place_traffic_lights_later<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    delays: &'static [u64],
+) {
     std::thread::spawn(move || {
-        for ms in [300u64, 600, 1200] {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
-                continue;
-            }
-            if let Ok(size) = window.inner_size() {
-                let _ = window.set_size(tauri::PhysicalSize::new(size.width + 2, size.height));
-                let _ = window.set_size(size);
-            }
+        for ms in delays {
+            std::thread::sleep(std::time::Duration::from_millis(*ms));
+            place_traffic_lights(&window);
         }
     });
 }
@@ -149,7 +160,7 @@ pub fn run() {
                 }
                 let _window = window.build()?;
                 #[cfg(target_os = "macos")]
-                place_traffic_lights(_window.clone());
+                place_traffic_lights_later(_window.clone(), &[300, 300, 600]);
                 #[cfg(all(target_os = "windows", feature = "e2e"))]
                 if std::env::var("GITMINI_TEST_MODE").as_deref() == Ok("1") {
                     // Tao initially fits the window to the hosted 1024 px desktop.

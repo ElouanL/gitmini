@@ -100,6 +100,9 @@ pub(crate) fn set_window_title<R: Runtime>(window: &WebviewWindow<R>, repo: Opti
     if let Err(e) = window.set_title(&window_title(repo)) {
         tracing::debug!(target: "gitmini::ipc", error = %e, "window title not modified");
     }
+    // AppKit puts the traffic lights back at their default place when the title changes.
+    #[cfg(target_os = "macos")]
+    crate::place_traffic_lights_later(window.clone(), &[60, 250]);
 }
 
 /// Runs the `gitmini-core` function of a command in a `tracing` span and logs the call

@@ -127,7 +127,7 @@
 }} />
 
 <header class="tabs-bar" class:overlay data-tauri-drag-region data-testid="repo-tabs" bind:this={root}>
-  <div class="tabs" data-tauri-drag-region class:fade-start={fadeStart} class:fade-end={fadeEnd} role="tablist" tabindex="-1"
+  <div class="tabs" data-tauri-drag-region style:--count={repo.tabs.length} class:fade-start={fadeStart} class:fade-end={fadeEnd} role="tablist" tabindex="-1"
     aria-label={t('tabs.label')} bind:this={strip} onkeydown={onkey} onscroll={measure}>
     {#each repo.tabs as owner (owner)}
       {@const operation = opFor(owner).inflight}
@@ -193,7 +193,9 @@
   .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: center; gap: 2px; padding: 0 8px 0 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
   /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
   .tabs-bar.overlay { padding-left: var(--lights, 92px); }
-  .tabs { display: flex; align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  /* Room for every tab at its own width (176 px and the gap), so that nothing moves when the selection does; less when the bar is full. */
+  /* The padding (taken back by the margin) is room for the ring and the shadow of the first and last tab, which the scrolling box would cut. */
+  .tabs { box-sizing: content-box; padding: 0 3px; margin: 0 -3px; display: flex; flex: 0 1 calc(var(--count, 1) * 178px - 2px); align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
   .tabs.fade-end { -webkit-mask-image: linear-gradient(to left, transparent, #000 24px); mask-image: linear-gradient(to left, transparent, #000 24px); }
@@ -202,10 +204,10 @@
     mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   }
   /* Tabs shrink (name ellipsized) down to a floor before the strip starts scrolling. */
-  .tab { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-width: 112px; max-width: 250px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
+  .tab { position: relative; display: flex; flex: 0 1 176px; align-items: center; min-width: 112px; height: var(--size-tab); border-radius: var(--radius-md); color: var(--fg-soft); transition: background-color var(--duration-base), color var(--duration-base); }
   .tab.active { color: var(--fg); background: var(--bg-raised); box-shadow: var(--shadow-tab); }
   .tab:hover:not(.active) { background: var(--control-hover); color: var(--fg); }
-  .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 6px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
+  .go { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 6px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
   .mg { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--neutral-hover); color: var(--fg-soft); font: 600 11px/1 var(--font-ui); }
   .tab.active .mg { background: var(--fg); color: var(--bg); }
   /* The picture of the project (its favicon or app icon) takes the place of the letter, on no ground of its own. */
