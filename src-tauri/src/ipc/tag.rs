@@ -1,5 +1,5 @@
-//! Tags: `tag_create`, `tag_delete`, `tag_push` [W] (`tag_push` is [L]: cancelled by `op_cancel`; with `delete` it removes the
-//! tag on the remote instead of pushing it).
+//! Tags: `tag_create`, `tag_delete`, `tag_push` [W] (`tag_push` is [L]: cancelled by `op_cancel`; with `delete` it
+//! removes the tag on the remote instead of pushing it).
 use gitmini_core::AppError;
 use gitmini_core::types::RefsSnapshot;
 use gitmini_core::write::tag::{TagCreateArgs, TagDeleteArgs, TagDeleteResult, TagPushArgs};

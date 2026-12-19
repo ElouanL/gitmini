@@ -6,7 +6,7 @@
 //! No logic here; the list of commands is written only once, in `registry!` ci-dessous.
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use gitmini_core::types::RepoId;
@@ -71,22 +71,27 @@ impl<'de, R: Runtime, T: DeserializeOwned> CommandArg<'de, R> for Args<T> {
 pub struct OpenRepos(Mutex<BTreeSet<RepoId>>);
 
 impl OpenRepos {
+    /// The set only ever gets a single `insert`, `remove` or `take`: a panic while it is held cannot leave it
+    /// half-edited, and `take_all` must still release the repositories when the window closes, so a poisoned
+    /// lock is taken back.
+    fn ids(&self) -> MutexGuard<'_, BTreeSet<RepoId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn insert(&self, id: RepoId) {
-        self.0.lock().unwrap().insert(id);
+        self.ids().insert(id);
     }
 
     pub fn remove(&self, id: RepoId) {
-        self.0.lock().unwrap().remove(&id);
+        self.ids().remove(&id);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().is_empty()
+        self.ids().is_empty()
     }
 
     pub fn take_all(&self) -> Vec<RepoId> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-            .into_iter()
-            .collect()
+        std::mem::take(&mut *self.ids()).into_iter().collect()
     }
 }
 
@@ -98,8 +103,8 @@ pub(crate) fn window_title(repo: Option<&str>) -> String {
 
 /// Sets the native title. Rust side: no `core:window` permission is granted to the front.
 ///
-/// Not on macOS: the title is not shown there (overlay title bar), and AppKit puts the traffic lights back at their default
-/// place whenever it changes, which showed as a jump of the three buttons at each switch of tab.
+/// Not on macOS: the title is not shown there (overlay title bar), and AppKit puts the traffic lights back at their
+/// default place whenever it changes, which showed as a jump of the three buttons at each switch of tab.
 pub(crate) fn set_window_title<R: Runtime>(window: &WebviewWindow<R>, repo: Option<&str>) {
     #[cfg(target_os = "macos")]
     let _ = (window, repo);
@@ -155,9 +160,15 @@ registry! {
     log => [log_page, log_search],
     diff => [commit_details, diff_file, file_log, file_blame],
     status => [status_get],
-    index => [stage_paths, stage_all, unstage_paths, discard_paths, resolve_paths, resolve_chunk, stage_hunk, unstage_hunk, discard_hunk],
+    index => [
+        stage_paths, stage_all, unstage_paths, discard_paths, resolve_paths, resolve_chunk, stage_hunk, unstage_hunk,
+        discard_hunk
+    ],
     commit => [commit_create, config_set_identity],
-    branch => [refs_list, reflog_list, branch_compare, branch_create, branch_checkout, branch_rename, branch_delete, branch_reset],
+    branch => [
+        refs_list, reflog_list, branch_compare, branch_create, branch_checkout, branch_rename, branch_delete,
+        branch_reset
+    ],
     tag => [tag_create, tag_delete, tag_push],
     trash => [discard_list, discard_restore],
     merge => [merge_preview, merge_branch, merge_continue, merge_abort],
@@ -165,7 +176,10 @@ registry! {
     stash => [stash_list, stash_show, stash_save, stash_apply, stash_pop, stash_drop, stash_branch],
     pick => [cherry_pick, revert_commit, sequencer_continue, sequencer_skip, sequencer_abort],
     remote => [remote_list, remote_fetch, remote_pull, remote_push, remote_add, remote_remove],
-    github => [github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr, gitlab_open_mr, github_pr_defaults, github_create_pr, github_orgs, github_create_repo],
+    github => [
+        github_status, github_login_start, github_login_poll, github_logout, github_repos, github_open_pr,
+        gitlab_open_mr, github_pr_defaults, github_create_pr, github_orgs, github_create_repo
+    ],
     worktree => [worktree_list, worktree_changes, worktree_add, worktree_remove, worktree_prune],
     undo => [undo_peek, undo_last],
     op => [op_cancel],

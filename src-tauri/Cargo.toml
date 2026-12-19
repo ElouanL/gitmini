@@ -31,7 +31,6 @@ gitmini-core = { path = "../crates/gitmini-core" }
 # No plugin fs / shell / opener; `dialog` only for `dialog:allow-open`.
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt"] }

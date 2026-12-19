@@ -58,45 +58,66 @@ where
     while let Some(arg) = args.next() {
         if only_positional || !arg.starts_with('-') || arg == "-" {
             set_repo(&mut cli, arg)?;
-            continue;
-        }
-        if arg == "--" {
+        } else if arg == "--" {
             only_positional = true;
-            continue;
-        }
-        let (flag, inline) = match arg.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
-            _ => (arg, None),
-        };
-        match flag.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Help),
-            "-V" | "--version" => return Ok(Parsed::Version),
-            "--port" => {
-                let v = value(&flag, inline, &mut args)?;
-                cli.port = v
-                    .parse::<u16>()
-                    .map_err(|_| format!("--port: \"{v}\" is not a port (0-65535)"))?;
+        } else {
+            let (flag, inline) = split_inline_value(arg);
+            match apply_flag(&mut cli, &flag, inline, &mut args)? {
+                Flag::Applied => {}
+                Flag::Help => return Ok(Parsed::Help),
+                Flag::Version => return Ok(Parsed::Version),
             }
-            "--host" => {
-                let v = value(&flag, inline, &mut args)?;
-                cli.host = match v.as_str() {
-                    "127.0.0.1" | "localhost" => Ipv4Addr::LOCALHOST,
-                    _ => {
-                        return Err(format!(
-                            "--host: address refused \"{v}\". The bridge gives access to git and disk: \
-He only listens to 127.0.0.1."
-                        ));
-                    }
-                };
-            }
-            "--static-dir" => cli.static_dir = PathBuf::from(value(&flag, inline, &mut args)?),
-            "--config-dir" => {
-                cli.config_dir = Some(PathBuf::from(value(&flag, inline, &mut args)?))
-            }
-            _ => return Err(format!("unknown option: {flag}")),
         }
     }
     Ok(Parsed::Run(cli))
+}
+
+/// What an option did: changed the command line, or asks to display the help or the version instead of running.
+enum Flag {
+    Applied,
+    Help,
+    Version,
+}
+
+/// `--flag=value` becomes (`--flag`, `Some("value")`); anything else is left as it is.
+fn split_inline_value(arg: String) -> (String, Option<String>) {
+    match arg.split_once('=') {
+        Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+        _ => (arg, None),
+    }
+}
+
+fn apply_flag(
+    cli: &mut Cli,
+    flag: &str,
+    inline: Option<String>,
+    rest: &mut impl Iterator<Item = String>,
+) -> Result<Flag, String> {
+    match flag {
+        "-h" | "--help" => return Ok(Flag::Help),
+        "-V" | "--version" => return Ok(Flag::Version),
+        "--port" => cli.port = parse_port(&value(flag, inline, rest)?)?,
+        "--host" => cli.host = parse_host(&value(flag, inline, rest)?)?,
+        "--static-dir" => cli.static_dir = PathBuf::from(value(flag, inline, rest)?),
+        "--config-dir" => cli.config_dir = Some(PathBuf::from(value(flag, inline, rest)?)),
+        _ => return Err(format!("unknown option: {flag}")),
+    }
+    Ok(Flag::Applied)
+}
+
+fn parse_port(v: &str) -> Result<u16, String> {
+    v.parse::<u16>()
+        .map_err(|_| format!("--port: \"{v}\" is not a port (0-65535)"))
+}
+
+fn parse_host(v: &str) -> Result<Ipv4Addr, String> {
+    match v {
+        "127.0.0.1" | "localhost" => Ok(Ipv4Addr::LOCALHOST),
+        _ => Err(format!(
+            "--host: address refused \"{v}\". The bridge gives access to git and disk: \
+He only listens to 127.0.0.1."
+        )),
+    }
 }
 
 fn set_repo(cli: &mut Cli, arg: String) -> Result<(), String> {

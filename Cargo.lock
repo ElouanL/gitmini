@@ -1789,7 +1789,6 @@ dependencies = [
  "gitmini-core",
  "minisign",
  "minisign-verify",
- "regex",
  "serde",
  "serde_json",
  "tauri",
