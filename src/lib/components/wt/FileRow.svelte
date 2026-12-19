@@ -159,10 +159,12 @@
     gap: 6px;
     height: var(--size-row);
     /* Overlay scrollbars reserve no layout gutter but intercept pointer events. */
-    padding: 0 22px 0 8px;
+    padding: 0 16px 0 8px;
+    margin: 0 6px;
+    border-radius: var(--radius-row);
     cursor: default;
     user-select: none;
-    border-left: 2px solid transparent;
+    transition: background-color var(--duration-base);
   }
   .row.virtual {
     position: absolute;
@@ -177,7 +179,7 @@
     background: var(--row-selected);
   }
   .row.open {
-    border-left-color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
   }
   /* The "focused" file is highlighted only when the list has the keyboard focus. */
   :global([role='listbox']:focus-within) .row.focused {

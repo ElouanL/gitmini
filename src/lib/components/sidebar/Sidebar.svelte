@@ -720,12 +720,15 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    width: 100%;
+    /* Rows are inset and rounded (6px each side), so the hover and selection read as a pill. */
+    width: calc(100% - 12px);
     height: var(--size-row);
+    margin: 0 6px;
     /* `--base` is the indent of the list, `--depth` the number of folders above the row (18px: chevron and gap, so a leaf lines up with the icon of its folder). */
-    padding: 0 8px 0 calc(var(--base, 12px) + var(--depth, 0) * 18px);
+    padding: 0 8px 0 calc(var(--base, 12px) - 6px + var(--depth, 0) * 18px);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-row);
+    transition: background-color var(--duration-base);
     background: transparent;
     color: var(--fg);
     text-align: left;
@@ -736,7 +739,6 @@
   .item:focus-visible {
     background: var(--row-selected);
     box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 0;
   }
   /* The checked-out branch keeps its alphabetical place: it is told apart by weight, tint and an accent bar. */
   .item.current {
