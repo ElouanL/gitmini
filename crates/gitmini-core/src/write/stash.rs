@@ -172,13 +172,20 @@ async fn stash_log(repo: &Arc<RepoHandle>) -> AppResult<Vec<StashLogEntry>> {
 /// Paths having an entry to courses 1 to 3 (index reread on disk).
 async fn unmerged(repo: &Arc<RepoHandle>) -> Vec<String> {
     let repo = repo.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::read::opstate::open_index(&repo.thread_repo())
-            .map(|index| crate::read::opstate::unmerged_paths(&index))
-            .unwrap_or_default()
+    let read = tokio::task::spawn_blocking(move || {
+        // No readable index: no unmerged path.
+        crate::read::opstate::open_index(&repo.thread_repo()).map_or_else(Vec::new, |index| {
+            crate::read::opstate::unmerged_paths(&index)
+        })
     })
-    .await
-    .unwrap_or_default()
+    .await;
+    match read {
+        Ok(paths) => paths,
+        Err(e) => {
+            tracing::warn!("stash: unmerged paths not read, counted as none: {e}");
+            Vec::new()
+        }
+    }
 }
 
 fn stash_ref(index: u32) -> String {
@@ -243,8 +250,8 @@ async fn run_stash_apply_like(
     ))
 }
 
-/// `git stash apply` reports a non-tracking already present by `<path> already exists, no checkout` (unidentified line):
-/// `map_failure` only reads lines indented by a tab; `details.paths` is completed.
+/// `git stash apply` reports a non-tracking already present by `<path> already exists, no checkout` (unidentified
+/// line): `map_failure` only reads lines indented by a tab; `details.paths` is completed.
 fn enrich_untracked(err: AppError, out: &GitOutput) -> AppError {
     if err.code != ErrorCode::UntrackedWouldBeOverwritten {
         return err;
@@ -389,7 +396,8 @@ fn validate_branch_name(git: &gix::Repository, name: &str) -> AppResult<()> {
 
 // ── Commandes
 
-/// `stash_save` : `git stash push [-m <msg>] [--include-untracked] [--keep-index] [--pathspec-from-file=- --pathspec-file-nul]`.
+/// `stash_save` : `git stash push [-m <msg>] [--include-untracked] [--keep-index]
+/// [--pathspec-from-file=- --pathspec-file-nul]`.
 /// `created = null` if git didn't create anything ("No local changes to save").
 pub async fn stash_save(state: &AppState, args: StashSaveArgs) -> AppResult<StashSaveResult> {
     let repo = state.repo(args.repo_id)?;
@@ -517,8 +525,8 @@ async fn apply_or_pop(
     run_stash_apply_like(repo, &git_args, command).await
 }
 
-/// `stash_drop`: `git stash drop stash@{n}`, without confirmation. Permit during an ongoing operation (does not touch or
-/// HEAD ni l'index).
+/// `stash_drop`: `git stash drop stash@{n}`, without confirmation. Permit during an ongoing operation (does not
+/// touch or HEAD ni l'index).
 pub async fn stash_drop(state: &AppState, args: StashDropArgs) -> AppResult<StashDropResult> {
     let repo = state.repo(args.repo_id)?;
     let g = repo.begin_write(

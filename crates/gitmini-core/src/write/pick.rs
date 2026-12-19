@@ -4,9 +4,8 @@
 //! preconditions (gix, under lock, above all subprocess), then apply the state rule at the end.
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 use specta::Type;
@@ -16,7 +15,7 @@ use crate::events::ChangeKindEv;
 use crate::read::opstate::read_opstate;
 use crate::read::status::RepoArgs;
 use crate::state::{AppState, RepoHandle, WriteSpec};
-use crate::types::{Oid, OpKind, RepoId, StopReason, WriteResult};
+use crate::types::{Oid, OpKind, RepoId, RepoOpState, StopReason, WriteResult};
 use crate::write::errors::map_failure;
 use crate::write::finish_state_rule;
 use crate::write::identity::{ensure_identity, identity_error};
@@ -66,6 +65,14 @@ impl Verb {
         }
     }
 
+    /// How the verb reads at the end of "commit or stash before …".
+    fn action(self) -> &'static str {
+        match self {
+            Verb::CherryPick => "cherry-picker",
+            Verb::Revert => "reverter",
+        }
+    }
+
     fn of_kind(kind: OpKind) -> Option<Verb> {
         match kind {
             OpKind::CherryPick => Some(Verb::CherryPick),
@@ -88,28 +95,24 @@ const DECLARED: [ChangeKindEv; 4] = [
 /// `cherry_pick` : `git cherry-pick [-x] [-m <n>] --end-of-options <oids oldest→newest>`. The order of descent is
 /// imposed by the backend, regardless of the order received (`pick_order_is_ancestry_order`).
 pub async fn cherry_pick(state: &AppState, args: CherryPickArgs) -> AppResult<WriteResult> {
-    start(
-        state,
-        args.repo_id,
-        Verb::CherryPick,
-        args.oids,
-        args.mainline,
-        args.record_origin.unwrap_or(false),
-    )
-    .await
+    let request = PickRequest {
+        verb: Verb::CherryPick,
+        oids: args.oids,
+        mainline: args.mainline,
+        record_origin: args.record_origin.unwrap_or(false),
+    };
+    start(state, args.repo_id, request).await
 }
 
 /// `revert_commit`: `git revert --no-edit [-m <n>] --end-of-options <oids newest→oldest>`.
 pub async fn revert_commit(state: &AppState, args: RevertArgs) -> AppResult<WriteResult> {
-    start(
-        state,
-        args.repo_id,
-        Verb::Revert,
-        args.oids,
-        args.mainline,
-        false,
-    )
-    .await
+    let request = PickRequest {
+        verb: Verb::Revert,
+        oids: args.oids,
+        mainline: args.mainline,
+        record_origin: false,
+    };
+    start(state, args.repo_id, request).await
 }
 
 /// `sequencer_continue`: `git cherry-pick|revert --continue`. Git front guard: `UNRESOLVED_CONFLICTS`,
@@ -133,33 +136,35 @@ fn plural(n: usize) -> &'static str {
     if n > 1 { "s" } else { "" }
 }
 
-async fn start(
-    state: &AppState,
-    repo_id: RepoId,
+/// What `cherry_pick` / `revert_commit` ask `start` to run.
+struct PickRequest {
     verb: Verb,
     oids: Vec<Oid>,
     mainline: Option<u32>,
     record_origin: bool,
-) -> AppResult<WriteResult> {
+}
+
+async fn start(state: &AppState, repo_id: RepoId, request: PickRequest) -> AppResult<WriteResult> {
     let repo = state.repo(repo_id)?;
-    let n = oids.len();
+    let verb = request.verb;
+    let n = request.oids.len();
     let label = match verb {
         Verb::CherryPick => format!("Cherry-pick de {n} commit{}…", plural(n)),
         Verb::Revert => format!("Revert de {n} commit{}…", plural(n)),
     };
     let g = repo.begin_write(WriteSpec::new(verb.git(), label).declares(&DECLARED))?;
-    let res = start_locked(&repo, verb, oids, mainline, record_origin).await;
+    let res = start_locked(&repo, request).await;
     g.finish();
     res
 }
 
-async fn start_locked(
-    repo: &Arc<RepoHandle>,
-    verb: Verb,
-    oids: Vec<Oid>,
-    mainline: Option<u32>,
-    record_origin: bool,
-) -> AppResult<WriteResult> {
+async fn start_locked(repo: &Arc<RepoHandle>, request: PickRequest) -> AppResult<WriteResult> {
+    let PickRequest {
+        verb,
+        oids,
+        mainline,
+        record_origin,
+    } = request;
     // 2. ongoing operation
     repo.require_no_op()?;
     // 3. to 8.: readings gix
@@ -221,10 +226,10 @@ fn write_result(repo: &RepoHandle) -> WriteResult {
 
 /// Status Rule for `cherry_pick` / `revert_commit`:
 /// - a failure of** identity** (git cannot create the commit) leaves `CHERRY_PICK_HEAD` and changes in the index:
-///   if HEAD has not moved, `--abort` returns as before and the error becomes `IDENTITY_MISSING`, not `CONFLICT`
-///   (if not the `identity-dialog` would never open);
-/// - an orphaned ** `<git_dir>/sequencer/`** (without `CHERRY_PICK_HEAD` or `REVERT_HEAD`, HEAD unchanged) is cleaned by
-///   `--quit` (which does not affect HEAD or worktree) and the original error is returned;
+///   if HEAD has not moved, `--abort` returns as before and the error becomes `IDENTITY_MISSING`, not
+///   `CONFLICT` (if not the `identity-dialog` would never open);
+/// - an orphaned ** `<git_dir>/sequencer/`** (without `CHERRY_PICK_HEAD` or `REVERT_HEAD`, HEAD unchanged) is
+///   cleaned by `--quit` (which does not affect HEAD or worktree) and the original error is returned;
 /// - Otherwise, a present state turns the error into `CONFLICT`.
 async fn after_failure(
     repo: &Arc<RepoHandle>,
@@ -273,6 +278,16 @@ async fn after_failure(
 
 // ── Identity
 
+/// Fragments (lowercase) of the messages git prints when it cannot build a committer identity.
+const IDENTITY_FAILURE_MARKERS: [&str; 6] = [
+    "identity unknown",
+    "please tell me who you are",
+    "empty ident name",
+    "name consists only of disallowed characters",
+    "unable to auto-detect email address",
+    "no email was given and auto-detection is disabled",
+];
+
 /// Git refused to create a commit for lack of exploitable identity: pattern #3 of , plus variants that
 /// fall back to `GIT_FAILED` in the table (`user.name` containing only ignored characters, no address
 /// detectable, automatic detection disabled).
@@ -283,16 +298,14 @@ fn is_identity_failure(err: &AppError) -> bool {
     if err.code != ErrorCode::GitFailed {
         return false;
     }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)(identity unknown|Please tell me who you are|empty ident name|name consists only of disallowed characters|unable to auto-detect email address|no email was given and auto-detection is disabled)",
-        )
-        .expect("regex valide")
-    });
     err.detail("stderr")
         .and_then(|s| s.as_str())
-        .is_some_and(|s| re.is_match(s))
+        .is_some_and(|stderr| {
+            let stderr = stderr.to_ascii_lowercase();
+            IDENTITY_FAILURE_MARKERS
+                .iter()
+                .any(|marker| stderr.contains(marker))
+        })
 }
 
 fn current_head(repo: &RepoHandle) -> Option<String> {
@@ -323,8 +336,8 @@ fn not_found_oid(oid: &str) -> AppError {
 /// Control of `mainline` (condition 5) from the number of parents of each selected commit.
 ///
 /// - no merge: `mainline` refused (it would accept `-m 1`, but the contract said "provided without a merge").
-/// - at least one merge : `mainline` required, in `1…min(p)` of the merges ; `1` imposed if the selection mix merges and
-///   Simple commits (it refuses `-m 2` on a simple commit).
+/// - at least one merge : `mainline` required, in `1…min(p)` of the merges ; `1` imposed if the selection mix
+///   merges and simple commits (it refuses `-m 2` on a simple commit).
 pub fn validate_mainline(parent_counts: &[usize], mainline: Option<u32>) -> AppResult<Option<u32>> {
     let merges: Vec<usize> = parent_counts.iter().copied().filter(|&p| p > 1).collect();
     let mixed = merges.len() != parent_counts.len();
@@ -381,6 +394,40 @@ pub fn prepare(
     let head_id = git.head_id().map_err(gix_err)?.detach();
 
     // 4. arguments: 1 to 500 separate oids, each one a commit
+    let (ids, parent_counts) = parse_selection(&git, oids)?;
+
+    // 5. mainline
+    let mainline = validate_mainline(&parent_counts, mainline)?;
+
+    // 6. Membership in HEAD: `merge_base(oid, HEAD) == oid`
+    let branch = head.branch.as_deref().unwrap_or("HEAD");
+    check_head_membership(&git, verb, &ids, head_id, branch)?;
+
+    // 7. worktree clean
+    ensure_tracked_clean(repo, verb)?;
+
+    // 7 bis. identity: without it git would stop with a `CHERRY_PICK_HEAD` that nothing can solve
+    ensure_identity(repo, verb == Verb::Revert)?;
+
+    let ordered_ids = execution_order(repo, &git, verb, head_id, &ids)?;
+    Ok(Plan {
+        ordered: ordered_ids.iter().map(|id| id.to_string()).collect(),
+        mainline,
+        head_before: Some(head_id.to_string()),
+        head_ref: git
+            .head_name()
+            .ok()
+            .flatten()
+            .map(|n| n.as_bstr().to_string()),
+    })
+}
+
+/// Condition 4: the received oids parsed and checked (1 to `MAX_OIDS`, no duplicate, each one a commit), with the
+/// number of parents of each one.
+fn parse_selection(
+    git: &gix::Repository,
+    oids: &[Oid],
+) -> AppResult<(Vec<gix::ObjectId>, Vec<usize>)> {
     if oids.is_empty() {
         return Err(AppError::invalid_argument_reason(
             "oids",
@@ -412,11 +459,17 @@ pub fn prepare(
         parent_counts.push(commit.parent_ids().count());
         ids.push(id);
     }
+    Ok((ids, parent_counts))
+}
 
-    // 5. mainline
-    let mainline = validate_mainline(&parent_counts, mainline)?;
-
-    // 6. Membership in HEAD: `merge_base(oid, HEAD) == oid`
+/// Condition 6: a cherry-pick refuses commits already in HEAD, a revert only accepts commits that are in HEAD.
+fn check_head_membership(
+    git: &gix::Repository,
+    verb: Verb,
+    ids: &[gix::ObjectId],
+    head_id: gix::ObjectId,
+    branch: &str,
+) -> AppResult<()> {
     let cache = git.commit_graph_if_enabled().ok().flatten();
     let mut graph = git.revision_graph(cache.as_ref());
     let in_head: Vec<bool> = ids
@@ -427,37 +480,22 @@ pub fn prepare(
                 .unwrap_or(false)
         })
         .collect();
-    let branch = head.branch.clone().unwrap_or_else(|| "HEAD".into());
+    let select = |wanted: bool| -> Vec<String> {
+        ids.iter()
+            .zip(&in_head)
+            .filter(|(_, inside)| **inside == wanted)
+            .map(|(id, _)| id.to_string())
+            .collect()
+    };
     match verb {
         Verb::CherryPick => {
-            let already: Vec<String> = ids
-                .iter()
-                .zip(&in_head)
-                .filter(|(_, in_head)| **in_head)
-                .map(|(id, _)| id.to_string())
-                .collect();
+            let already = select(true);
             if !already.is_empty() {
-                let msg = if already.len() == 1 {
-                    format!("This commit is already in {branch}: nothing at cherry-picker.")
-                } else {
-                    format!(
-                        "{} commits are already in {branch}: nothing at cherry-picker.",
-                        already.len()
-                    )
-                };
-                return Err(
-                    AppError::invalid_argument_reason("oids", "already-in-head", msg)
-                        .with_detail("oids", json!(already)),
-                );
+                return Err(already_in_head_error(already, branch));
             }
         }
         Verb::Revert => {
-            let outside: Vec<String> = ids
-                .iter()
-                .zip(&in_head)
-                .filter(|(_, in_head)| !**in_head)
-                .map(|(id, _)| id.to_string())
-                .collect();
+            let outside = select(false);
             if !outside.is_empty() {
                 return Err(AppError::invalid_argument_reason(
                     "oids",
@@ -468,54 +506,61 @@ pub fn prepare(
             }
         }
     }
+    Ok(())
+}
 
-    // 7. worktree clean (modifications followed by index or worktree; neither tracked nor gitlinks, )
+fn already_in_head_error(already: Vec<String>, branch: &str) -> AppError {
+    let msg = if already.len() == 1 {
+        format!("This commit is already in {branch}: nothing at cherry-picker.")
+    } else {
+        format!(
+            "{} commits are already in {branch}: nothing at cherry-picker.",
+            already.len()
+        )
+    };
+    AppError::invalid_argument_reason("oids", "already-in-head", msg)
+        .with_detail("oids", json!(already))
+}
+
+/// Condition 7: no modification followed by index or worktree (neither untracked nor gitlinks).
+fn ensure_tracked_clean(repo: &RepoHandle, verb: Verb) -> AppResult<()> {
     let mut dirty = crate::read::status::tracked_dirty_paths(repo, 0)?;
-    if !dirty.is_empty() {
-        let what = match verb {
-            Verb::CherryPick => "cherry-picker",
-            Verb::Revert => "reverter",
-        };
-        let msg = format!(
-            "{} file{} modified{}: commit or stash before {what}.",
-            dirty.len(),
-            plural(dirty.len()),
-            plural(dirty.len())
-        );
-        dirty.truncate(20);
-        return Err(
-            AppError::new(ErrorCode::DirtyWorktree, msg).with_details(json!({ "paths": dirty }))
-        );
+    if dirty.is_empty() {
+        return Ok(());
     }
+    let msg = format!(
+        "{} file{} modified{}: commit or stash before {}.",
+        dirty.len(),
+        plural(dirty.len()),
+        plural(dirty.len()),
+        verb.action()
+    );
+    dirty.truncate(20);
+    Err(AppError::new(ErrorCode::DirtyWorktree, msg).with_details(json!({ "paths": dirty })))
+}
 
-    // 7 bis. identity: without it git would stop with a `CHERRY_PICK_HEAD` that nothing can solve
-    ensure_identity(repo, verb == Verb::Revert)?;
-
-    // Application order: old → recent first (cherry-pick), reversed for avert.
-    let mut ordered_ids = match indexed_order(repo, &ids) {
+/// Application order: old → recent first (cherry-pick), reversed for revert.
+fn execution_order(
+    repo: &RepoHandle,
+    git: &gix::Repository,
+    verb: Verb,
+    head_id: gix::ObjectId,
+    ids: &[gix::ObjectId],
+) -> AppResult<Vec<gix::ObjectId>> {
+    let mut ordered_ids = match indexed_order(repo, ids) {
         Some(order) => order,
         None => {
             let hide = match verb {
                 Verb::CherryPick => vec![head_id],
-                Verb::Revert => revert_hide(&git, &ids),
+                Verb::Revert => revert_hide(git, ids),
             };
-            ancestry_order(&git, &ids, hide)?
+            ancestry_order(git, ids, hide)?
         }
     };
     if verb == Verb::Revert {
         ordered_ids.reverse();
     }
-
-    Ok(Plan {
-        ordered: ordered_ids.iter().map(|id| id.to_string()).collect(),
-        mainline,
-        head_before: Some(head_id.to_string()),
-        head_ref: git
-            .head_name()
-            .ok()
-            .flatten()
-            .map(|n| n.as_bstr().to_string()),
-    })
+    Ok(ordered_ids)
 }
 
 /// Points of the course of a revert : the parents of the best common ancestor commits to return, so that the
@@ -527,9 +572,16 @@ fn revert_hide(git: &gix::Repository, ids: &[gix::ObjectId]) -> Vec<gix::ObjectI
     let Ok(base) = git.merge_base_octopus(ids.iter().copied()) else {
         return Vec::new();
     };
-    git.find_commit(base.detach())
-        .map(|c| c.parent_ids().map(|p| p.detach()).collect())
-        .unwrap_or_default()
+    match git.find_commit(base.detach()) {
+        Ok(c) => c.parent_ids().map(|p| p.detach()).collect(),
+        Err(e) => {
+            // Walking without a stop point only costs time (the whole history is traversed): keep going.
+            tracing::debug!(
+                "revert: common ancestor commit unreadable, walking the whole history: {e}"
+            );
+            Vec::new()
+        }
+    }
 }
 
 // ── Ordre d'ascendance
@@ -546,8 +598,8 @@ fn indexed_order(repo: &RepoHandle, ids: &[gix::ObjectId]) -> Option<Vec<gix::Ob
     Some(rows.into_iter().map(|(_, id)| id).collect())
 }
 
-/// Sort `selected` from the oldest to the most recent **depending on the ancestry**: a commit always comes after its ancestors
-/// selected; two unlinked commitss are separated by date of commit and then by oid (determinism).
+/// Sort `selected` from the oldest to the most recent **depending on the ancestry**: a commit always comes after
+/// its ancestors selected; two unlinked commitss are separated by date of commit and then by oid (determinism).
 ///
 /// Equivalent of a sorting by descending line index in the `GraphIndex` (topological order), without depending on
 /// the graph index (which may be under construction, 09 "Application Order") : we go through the beach
@@ -625,7 +677,10 @@ fn kahn_order(nodes: &HashMap<gix::ObjectId, (i64, Vec<gix::ObjectId>)>) -> Vec<
     while let Some(Reverse((_, id))) = ready.pop() {
         out.push(id);
         for child in children.get(&id).into_iter().flatten() {
-            let n = pending.get_mut(child).expect("enfant connu");
+            // Every child was recorded as a node of the sub-graph, so it has a counter.
+            let Some(n) = pending.get_mut(child) else {
+                continue;
+            };
             *n -= 1;
             if *n == 0 {
                 ready.push(Reverse((nodes[child].0, *child)));
@@ -703,6 +758,28 @@ async fn sequencer(state: &AppState, repo_id: RepoId, op: SeqOp) -> AppResult<Wr
 }
 
 async fn sequencer_locked(repo: &Arc<RepoHandle>, op: SeqOp) -> AppResult<WriteResult> {
+    let (state, verb) = require_sequencer_state(repo).await?;
+    let stale = state.stop_reason == Some(StopReason::Stale);
+    let backed_up = match op {
+        SeqOp::Continue => {
+            continue_sequencer(repo, verb, &state).await?;
+            0
+        }
+        SeqOp::Skip => skip_sequencer(repo, verb, stale).await?,
+        SeqOp::Abort => {
+            let flag = if stale { "--quit" } else { "--abort" };
+            abort_sequencer(repo, verb, flag).await?;
+            0
+        }
+    };
+    Ok(WriteResult {
+        backed_up: (backed_up > 0).then_some(backed_up),
+        ..write_result(repo)
+    })
+}
+
+/// The cherry-pick / revert in progress, or `INVALID_ARGUMENT { field: "kind" }`.
+async fn require_sequencer_state(repo: &Arc<RepoHandle>) -> AppResult<(RepoOpState, Verb)> {
     // The state is reread on the disk, under lock: a cherry-pick launched in terminal also counts.
     let state = {
         let repo = repo.clone();
@@ -718,81 +795,85 @@ async fn sequencer_locked(repo: &Arc<RepoHandle>, op: SeqOp) -> AppResult<WriteR
     let Some(verb) = Verb::of_kind(state.kind) else {
         return Err(AppError::invalid_argument(
             "kind",
-            "This command only deals with the cherry-pick and the revert: use the command of the current rebase or merge.",
+            "This command only deals with the cherry-pick and the revert: \
+             use the command of the current rebase or merge.",
         ));
     };
-    let stale = state.stop_reason == Some(StopReason::Stale);
-    let bad_stop_reason = |msg: &str| Err(AppError::invalid_argument("stopReason", msg));
-    let mut backed_up = 0;
+    Ok((state, verb))
+}
 
-    match op {
-        SeqOp::Continue => {
-            if stale {
-                return bad_stop_reason("The condition is incomplete: give up to clean it.");
-            }
-            if state.stop_reason == Some(StopReason::Empty) {
-                return bad_stop_reason("The commit is empty: skip it or abort.");
-            }
-            if !state.conflicted_paths.is_empty() {
-                let paths = &state.conflicted_paths;
-                return Err(AppError::new(
-                    ErrorCode::UnresolvedConflicts,
-                    format!(
-                        "There's still {} file {} in conflict: {}",
-                        paths.len(),
-                        plural(paths.len()),
-                        paths
-                            .iter()
-                            .take(20)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                )
-                .with_details(json!({ "paths": paths })));
-            }
-            // git commits only the index: unindexed changes would be left out.
-            let unstaged = {
-                let repo = repo.clone();
-                tokio::task::spawn_blocking(move || unstaged_changes(&repo.thread_repo())).await??
-            };
-            if !unstaged.is_empty() {
-                let mut paths = unstaged;
-                paths.truncate(20);
-                return Err(AppError::new(
-                    ErrorCode::DirtyWorktree,
-                    "Index or cancel these changes before continuing.",
-                )
-                .with_details(json!({ "paths": paths })));
-            }
-            check_identity(repo, verb).await?;
-            run_sequencer(repo, verb, "--continue", "sequencer_continue").await?;
-        }
-        SeqOp::Skip => {
-            if stale {
-                return bad_stop_reason("The condition is incomplete: give up to clean it.");
-            }
-            check_identity(repo, verb).await?;
-            // `reset --merge` throws away the conflicted files and the staged changes: saved first, or refused
-            // (`DIRTY_WORKTREE`) for a path git would not reset.
-            let backup = backup_before_skip(repo, SkipMode::Merge).await?;
-            match run_sequencer(repo, verb, "--skip", "sequencer_skip").await {
-                Ok(()) => backed_up = backup.listed(),
-                Err(e) => {
-                    let n = backup.settle_failure(repo).await;
-                    return Err(with_backed_up(e, n));
-                }
-            }
-        }
-        SeqOp::Abort => {
-            let flag = if stale { "--quit" } else { "--abort" };
-            abort_sequencer(repo, verb, flag).await?;
+fn bad_stop_reason(msg: &str) -> AppError {
+    AppError::invalid_argument("stopReason", msg)
+}
+
+/// `--continue`: refused while the stop is stale or empty, files conflict or changes are not in the index.
+async fn continue_sequencer(
+    repo: &Arc<RepoHandle>,
+    verb: Verb,
+    state: &RepoOpState,
+) -> AppResult<()> {
+    if state.stop_reason == Some(StopReason::Stale) {
+        return Err(bad_stop_reason(
+            "The condition is incomplete: give up to clean it.",
+        ));
+    }
+    if state.stop_reason == Some(StopReason::Empty) {
+        return Err(bad_stop_reason("The commit is empty: skip it or abort."));
+    }
+    if !state.conflicted_paths.is_empty() {
+        let paths = &state.conflicted_paths;
+        return Err(AppError::new(
+            ErrorCode::UnresolvedConflicts,
+            format!(
+                "There's still {} file {} in conflict: {}",
+                paths.len(),
+                plural(paths.len()),
+                paths
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .with_details(json!({ "paths": paths })));
+    }
+    // git commits only the index: unindexed changes would be left out.
+    let unstaged = {
+        let repo = repo.clone();
+        tokio::task::spawn_blocking(move || unstaged_changes(&repo.thread_repo())).await??
+    };
+    if !unstaged.is_empty() {
+        let mut paths = unstaged;
+        paths.truncate(20);
+        return Err(AppError::new(
+            ErrorCode::DirtyWorktree,
+            "Index or cancel these changes before continuing.",
+        )
+        .with_details(json!({ "paths": paths })));
+    }
+    check_identity(repo, verb).await?;
+    run_sequencer(repo, verb, "--continue", "sequencer_continue").await
+}
+
+/// `--skip`: returns how many files were saved to the trash first.
+async fn skip_sequencer(repo: &Arc<RepoHandle>, verb: Verb, stale: bool) -> AppResult<u32> {
+    if stale {
+        return Err(bad_stop_reason(
+            "The condition is incomplete: give up to clean it.",
+        ));
+    }
+    check_identity(repo, verb).await?;
+    // `reset --merge` throws away the conflicted files and the staged changes: saved first, or refused
+    // (`DIRTY_WORKTREE`) for a path git would not reset.
+    let backup = backup_before_skip(repo, SkipMode::Merge).await?;
+    match run_sequencer(repo, verb, "--skip", "sequencer_skip").await {
+        Ok(()) => Ok(backup.listed()),
+        Err(e) => {
+            let n = backup.settle_failure(repo).await;
+            Err(with_backed_up(e, n))
         }
     }
-    Ok(WriteResult {
-        backed_up: (backed_up > 0).then_some(backed_up),
-        ..write_result(repo)
-    })
 }
 
 /// Continue and Skip create commits (the following for Skip): no identity, no git.
@@ -802,8 +883,8 @@ async fn check_identity(repo: &Arc<RepoHandle>, verb: Verb) -> AppResult<()> {
 }
 
 /// `--continue` / `--skip`: a new stop (conflict, empty commit, blocking) becomes `CONFLICT { state }` ,
-/// Except for an identity failure: the operation remains in progress (nothing is lost), `IDENTITY_MISSING` opens the `identity-dialog`
-/// Then Continue is revived.
+/// Except for an identity failure: the operation remains in progress (nothing is lost), `IDENTITY_MISSING` opens
+/// the `identity-dialog` Then Continue is revived.
 async fn run_sequencer(
     repo: &Arc<RepoHandle>,
     verb: Verb,

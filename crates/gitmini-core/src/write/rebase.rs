@@ -9,7 +9,7 @@
 //! does not `begin`: the pull records its own kind.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gix::ObjectId;
 use serde::Deserialize;
@@ -137,7 +137,13 @@ async fn start_locked(
     if let Some(b) = &branch {
         a.push(b);
     }
-    launch(repo, g, &a, None, &before, Some(&args.op_id)).await
+    let spec = LaunchSpec {
+        args: &a,
+        sequence_editor: None,
+        before: &before,
+        op_id: Some(&args.op_id),
+    };
+    launch(repo, g, spec).await
 }
 
 /// `rebase_interactive_start`: Race guard, todo translation, `git rebase -i … (<upstream-oid> | --root)`.
@@ -193,7 +199,13 @@ async fn interactive_locked(
         }
         None => a.push("--root"),
     }
-    launch(repo, g, &a, Some(editor), &plan.before, Some(&args.op_id)).await
+    let spec = LaunchSpec {
+        args: &a,
+        sequence_editor: Some(editor),
+        before: &plan.before,
+        op_id: Some(&args.op_id),
+    };
+    launch(repo, g, spec).await
 }
 
 /// For the `remote_pull` in mode rebase ) : lance `git rebase --empty=drop … <oid>` in a
@@ -236,7 +248,13 @@ pub async fn rebase_onto_oid_locked(
         "--end-of-options",
         &onto,
     ];
-    let res = launch(&repo, g, &a, None, &before, op_id).await;
+    let spec = LaunchSpec {
+        args: &a,
+        sequence_editor: None,
+        before: &before,
+        op_id,
+    };
+    let res = launch(&repo, g, spec).await;
     // Rebase finished, cancelled or refused: more status, so more context (in pause, it is used for recovery).
     if crate::read::opstate::read_opstate(&repo).is_none() {
         release_ctx(&repo);
@@ -324,7 +342,8 @@ async fn step_locked(
         poll: Some(progress_probe(repo.git_dir.clone())),
         ..Default::default()
     };
-    // Cancelled: no abort, the rebase remains stopped with its resolutions (`finish_state_rule` letters CANCELLED pass).
+    // Cancelled: no abort, the rebase remains stopped with its resolutions (`finish_state_rule` lets CANCELLED
+    // through).
     match runner::run(repo, &["rebase", flag], opts).await {
         Ok(_) => Ok(backup.map_or(0, |b| b.listed())),
         Err(e) => {
@@ -407,7 +426,8 @@ fn autostash_flag(autostash: bool) -> &'static str {
     }
 }
 
-/// The name of the target displayed in the banner: the name entered, or the oid abbreviated (7 characters) if a complete oid has been received.
+/// The name of the target displayed in the banner: the name entered, or the oid abbreviated (7 characters) if a
+/// complete oid has been received.
 fn display_label(input: &str) -> String {
     if input.len() == 40 && input.bytes().all(|b| b.is_ascii_hexdigit()) {
         input[..7].to_string()
@@ -428,12 +448,7 @@ fn reject_dash(field: &str, value: &str) -> AppResult<()> {
 
 /// `op:state { phase: "running" }`: issued by the backend only, for banner and cancellation.
 fn publish_running(repo: &RepoHandle, before: &Before, onto: Option<ObjectId>, autostash: bool) {
-    let onto_label = repo
-        .rebase_ctx
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|c| c.onto_label.clone());
+    let onto_label = lock_ctx(repo).as_ref().and_then(|c| c.onto_label.clone());
     repo.publish_op_state(Some(RepoOpState {
         kind: OpKind::Rebase,
         phase: OpPhase::Running,
@@ -451,8 +466,8 @@ fn publish_running(repo: &RepoHandle, before: &Before, onto: Option<ObjectId>, a
     }));
 }
 
-/// Finish the write (one `finish`): reread the state, emits `op:state` and then `repo:changed`. As long as the rebase is
-/// paused, the context and the temporary folder are kept; otherwise they are released.
+/// Finish the write (one `finish`): reread the state, emits `op:state` and then `repo:changed`. As long as the
+/// rebase is paused, the context and the temporary folder are kept; otherwise they are released.
 fn conclude(repo: &Arc<RepoHandle>, g: WriteGuard, res: AppResult<()>) -> AppResult<WriteResult> {
     let state = g.finish();
     let paused = matches!(&state, Some(s) if matches!(s.kind, OpKind::Rebase | OpKind::Am));
@@ -470,8 +485,16 @@ fn write_result(repo: &RepoHandle) -> WriteResult {
     }
 }
 
+/// The rebase context of `repo`. A poisoned lock is recovered: the context is only ever replaced, completed or taken
+/// whole, so a panic in another thread cannot leave it half written.
+fn lock_ctx(repo: &RepoHandle) -> MutexGuard<'_, Option<RebaseCtx>> {
+    repo.rebase_ctx
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 fn set_ctx(repo: &RepoHandle, onto_label: Option<String>, temp_dir: Option<PathBuf>) {
-    *repo.rebase_ctx.lock().unwrap() = Some(RebaseCtx {
+    *lock_ctx(repo) = Some(RebaseCtx {
         onto_label,
         temp_dir,
     });
@@ -480,7 +503,7 @@ fn set_ctx(repo: &RepoHandle, onto_label: Option<String>, temp_dir: Option<PathB
 /// After rebooting gitmini, the temporary folder of an interactive rebase on pause is no longer stored: it
 /// found in `exec` `rebase-merge/done` and `git-rebase-todo`, so that it can be removed at the end.
 fn adopt_temp_dir(repo: &RepoHandle) {
-    let mut ctx = repo.rebase_ctx.lock().unwrap();
+    let mut ctx = lock_ctx(repo);
     if ctx.as_ref().is_some_and(|c| c.temp_dir.is_some()) {
         return;
     }
@@ -491,32 +514,36 @@ fn adopt_temp_dir(repo: &RepoHandle) {
 
 /// Empty the context and remove the temporary folder (success, abandonment, cancellation). Never delete a `*.lock`.
 pub(crate) fn release_ctx(repo: &RepoHandle) {
-    let ctx = repo.rebase_ctx.lock().unwrap().take();
+    let ctx = lock_ctx(repo).take();
     if let Some(dir) = ctx.and_then(|c| c.temp_dir) {
         remove_temp_dir(&dir);
     }
 }
 
-/// Launch `git rebase …` (start) and apply the state and cancellation rules of / §7.3.
-async fn launch(
-    repo: &Arc<RepoHandle>,
-    g: &WriteGuard,
-    args: &[&str],
+/// What [`launch`] runs: the `git rebase …` arguments, the optional sequence editor, the state before the launch
+/// (cancellation) and the operation id feeding `op:progress`.
+struct LaunchSpec<'a> {
+    args: &'a [&'a str],
     sequence_editor: Option<String>,
-    before: &Before,
-    op_id: Option<&str>,
-) -> AppResult<()> {
+    before: &'a Before,
+    op_id: Option<&'a str>,
+}
+
+/// Launch `git rebase …` (start) and apply the state and cancellation rules of / §7.3.
+async fn launch(repo: &Arc<RepoHandle>, g: &WriteGuard, spec: LaunchSpec<'_>) -> AppResult<()> {
     let opts = RunOpts {
         rebase: true,
-        sequence_editor,
-        op_id: op_id.map(str::to_string),
+        sequence_editor: spec.sequence_editor,
+        op_id: spec.op_id.map(str::to_string),
         cancel: g.cancel_token(),
         poll: Some(progress_probe(repo.git_dir.clone())),
         ..Default::default()
     };
-    match runner::run(repo, args, opts).await {
+    match runner::run(repo, spec.args, opts).await {
         Ok(_) => Ok(()),
-        Err(e) if e.code == ErrorCode::Cancelled => after_cancelled_start(repo, before, e).await,
+        Err(e) if e.code == ErrorCode::Cancelled => {
+            after_cancelled_start(repo, spec.before, e).await
+        }
         Err(e) if e.code == ErrorCode::IdentityMissing => {
             Err(abort_after_identity_failure(repo, e).await)
         }
@@ -524,9 +551,10 @@ async fn launch(
     }
 }
 
-/// Filet of the identity pre-check (which does not see everything: name reduced to punctuation, address auto-detection disabled...) :
-/// git refused to create a commit. If he left a rebase in place, he was abandoned to return only
-/// `IDENTITY_MISSING` (the `identity-dialog` restarts the command). If the abort fails, the actual prime state (`CONFLICT`).
+/// Filet of the identity pre-check (which does not see everything: name reduced to punctuation, address
+/// auto-detection disabled...) : git refused to create a commit. If he left a rebase in place, he was abandoned to
+/// return only `IDENTITY_MISSING` (the `identity-dialog` restarts the command). If the abort fails, the actual prime
+/// state (`CONFLICT`).
 async fn abort_after_identity_failure(repo: &Arc<RepoHandle>, e: AppError) -> AppError {
     let git_dir = &repo.git_dir;
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
@@ -742,32 +770,7 @@ fn resolve_commit(r: &gix::Repository, input: &str, field: &str) -> AppResult<Ob
         let id = ObjectId::from_hex(input.as_bytes()).map_err(|_| not_found("oid"))?;
         return peel(id, "oid");
     }
-    let mut names: Vec<String> = Vec::new();
-    if input == "HEAD" || input.starts_with("refs/") {
-        names.push(input.to_string());
-    }
-    names.extend([
-        format!("refs/{input}"),
-        format!("refs/tags/{input}"),
-        format!("refs/heads/{input}"),
-        format!("refs/remotes/{input}"),
-        format!("refs/remotes/{input}/HEAD"),
-    ]);
-    names.dedup();
-    let mut found: Vec<ObjectId> = Vec::new();
-    let mut found_names: HashSet<String> = HashSet::new();
-    for name in &names {
-        // A name that is not a valid ref (`main~4`, `HEAD^`...) is a revision expression: lower.
-        let Ok(Some(mut reference)) = r.try_find_reference(name.as_str()) else {
-            continue;
-        };
-        let full = reference.name().as_bstr().to_string();
-        if found_names.insert(full)
-            && let Ok(id) = reference.peel_to_id()
-        {
-            found.push(id.detach());
-        }
-    }
+    let found = ref_candidates(r, input);
     match found.len() {
         0 => {}
         1 => return peel(found[0], "ref"),
@@ -794,6 +797,37 @@ fn resolve_commit(r: &gix::Repository, input: &str, field: &str) -> AppResult<Ob
             "ref"
         })),
     }
+}
+
+/// Distinct refs that `input` can name as a short or full ref name, peeled to the oid they point to.
+fn ref_candidates(r: &gix::Repository, input: &str) -> Vec<ObjectId> {
+    let mut names: Vec<String> = Vec::new();
+    if input == "HEAD" || input.starts_with("refs/") {
+        names.push(input.to_string());
+    }
+    names.extend([
+        format!("refs/{input}"),
+        format!("refs/tags/{input}"),
+        format!("refs/heads/{input}"),
+        format!("refs/remotes/{input}"),
+        format!("refs/remotes/{input}/HEAD"),
+    ]);
+    names.dedup();
+    let mut found: Vec<ObjectId> = Vec::new();
+    let mut found_names: HashSet<String> = HashSet::new();
+    for name in &names {
+        // A name that is not a valid ref (`main~4`, `HEAD^`...) is a revision expression: lower.
+        let Ok(Some(mut reference)) = r.try_find_reference(name.as_str()) else {
+            continue;
+        };
+        let full = reference.name().as_bstr().to_string();
+        if found_names.insert(full)
+            && let Ok(id) = reference.peel_to_id()
+        {
+            found.push(id.detach());
+        }
+    }
+    found
 }
 
 /// `upstream..HEAD` range of an interactive rebase, old → recent.
@@ -869,6 +903,45 @@ struct InteractivePlan {
     items: Vec<TodoItem>,
 }
 
+/// The todo must name exactly the commits of the range (`STALE` otherwise: the history moved since the preview).
+fn ensure_todo_covers_range(todo: &[TodoItem], range: &Range) -> AppResult<()> {
+    let mut expected: Vec<String> = range.commits.iter().map(|o| o.to_string()).collect();
+    let mut got: Vec<String> = todo.iter().map(|i| i.oid.to_ascii_lowercase()).collect();
+    expected.sort();
+    got.sort();
+    if expected != got {
+        return Err(AppError::stale("todo"));
+    }
+    Ok(())
+}
+
+/// The todo items with lowercase oids; a reword whose message is identical to the original becomes a pick.
+fn normalized_items(r: &gix::Repository, todo: &[TodoItem]) -> Vec<TodoItem> {
+    let mut items: Vec<TodoItem> = todo
+        .iter()
+        .map(|i| TodoItem {
+            oid: i.oid.to_ascii_lowercase(),
+            ..i.clone()
+        })
+        .collect();
+    for item in items.iter_mut().filter(|i| i.action == TodoAction::Reword) {
+        let (Some(msg), Ok(id)) = (
+            item.message.as_deref(),
+            ObjectId::from_hex(item.oid.as_bytes()),
+        ) else {
+            continue;
+        };
+        if let Ok(commit) = r.find_commit(id)
+            && let Ok(orig) = commit.message_raw()
+            && orig.to_string().trim_end() == msg.trim_end()
+        {
+            item.action = TodoAction::Pick;
+            item.message = None;
+        }
+    }
+    items
+}
+
 fn plan_interactive(
     repo: &Arc<RepoHandle>,
     args: &RebaseInteractiveStartArgs,
@@ -894,41 +967,8 @@ fn plan_interactive(
             .with_detail("actual", current.oid.to_string()));
     }
     let range = todo_range(&r, args.upstream.as_deref())?;
-    let mut expected: Vec<String> = range.commits.iter().map(|o| o.to_string()).collect();
-    let mut got: Vec<String> = args
-        .todo
-        .iter()
-        .map(|i| i.oid.to_ascii_lowercase())
-        .collect();
-    expected.sort();
-    got.sort();
-    if expected != got {
-        return Err(AppError::stale("todo"));
-    }
-    // A reword whose message is identical to the original becomes a pick.
-    let mut items: Vec<TodoItem> = args
-        .todo
-        .iter()
-        .map(|i| TodoItem {
-            oid: i.oid.to_ascii_lowercase(),
-            ..i.clone()
-        })
-        .collect();
-    for item in items.iter_mut().filter(|i| i.action == TodoAction::Reword) {
-        let (Some(msg), Ok(id)) = (
-            item.message.as_deref(),
-            ObjectId::from_hex(item.oid.as_bytes()),
-        ) else {
-            continue;
-        };
-        if let Ok(commit) = r.find_commit(id)
-            && let Ok(orig) = commit.message_raw()
-            && orig.to_string().trim_end() == msg.trim_end()
-        {
-            item.action = TodoAction::Pick;
-            item.message = None;
-        }
-    }
+    ensure_todo_covers_range(&args.todo, &range)?;
+    let items = normalized_items(&r, &args.todo);
     if !args.autostash {
         ensure_clean(repo)?;
     }
@@ -1072,14 +1112,28 @@ fn count_steps(text: &str) -> u32 {
         .count() as u32
 }
 
+/// Content of a progress file. Git creates them as the rebase advances, so a missing file is an empty one; any other
+/// failure is traced and counts as empty too (the probe only feeds a progress bar).
+fn read_or_empty(path: &Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::debug!("rebase progress: {} unreadable: {e}", path.display());
+            }
+            String::new()
+        }
+    }
+}
+
 /// `(step, total)` read in `<git_dir>/rebase-merge/`.
 fn read_progress(git_dir: &Path) -> Option<(u32, u32)> {
     let dir = git_dir.join("rebase-merge");
     if !dir.is_dir() {
         return None;
     }
-    let done = std::fs::read_to_string(dir.join("done")).unwrap_or_default();
-    let todo = std::fs::read_to_string(dir.join("git-rebase-todo")).unwrap_or_default();
+    let done = read_or_empty(&dir.join("done"));
+    let todo = read_or_empty(&dir.join("git-rebase-todo"));
     let step = count_steps(&done);
     let total = step + count_steps(&todo);
     (total > 0).then_some((step, total))
@@ -1090,7 +1144,8 @@ fn progress_probe(git_dir: PathBuf) -> ProgressFn {
     let last: Mutex<Option<(u32, u32)>> = Mutex::new(None);
     Arc::new(move || {
         let (step, total) = read_progress(&git_dir)?;
-        let mut last = last.lock().unwrap();
+        // The last reported pair is a plain value: a poisoned lock holds nothing half written.
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
         if *last == Some((step, total)) {
             return None;
         }
@@ -1188,7 +1243,11 @@ mod tests {
 
     #[test]
     fn count_steps_ignores_exec_comments_and_blank_lines() {
-        let text = "pick aaa msg\n\n# commentaire\nexec git commit --amend -F 'x'\nx git status\nreword bbb\nsquash ccc\ndrop ddd\n";
+        let text = concat!(
+            "pick aaa msg\n\n# commentaire\n",
+            "exec git commit --amend -F 'x'\nx git status\n",
+            "reword bbb\nsquash ccc\ndrop ddd\n",
+        );
         assert_eq!(count_steps(text), 4);
         assert_eq!(count_steps(""), 0);
     }

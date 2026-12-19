@@ -171,10 +171,32 @@ pub async fn merge_abort(state: &AppState, args: RepoArgs) -> AppResult<WriteRes
 
 // ── merge_branch
 
+/// The `git merge` option that states the mode.
+fn mode_flag(mode: MergeMode) -> &'static str {
+    match mode {
+        MergeMode::Ff => "--ff",
+        MergeMode::NoFf => "--no-ff",
+        MergeMode::FfOnly => "--ff-only",
+    }
+}
+
 struct MergePlan {
     head: gix::ObjectId,
     target: gix::ObjectId,
     up_to_date: bool,
+}
+
+impl MergePlan {
+    /// What the merge amounted to, from the commit HEAD points to once git is done.
+    fn outcome_at(&self, after: gix::ObjectId) -> MergeOutcome {
+        if after == self.head {
+            MergeOutcome::UpToDate
+        } else if after == self.target {
+            MergeOutcome::FastForward
+        } else {
+            MergeOutcome::Merged
+        }
+    }
 }
 
 async fn merge_branch_locked(
@@ -201,12 +223,7 @@ async fn merge_branch_locked(
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let mut cmd: Vec<&str> = vec!["merge"];
-    match args.mode {
-        MergeMode::Ff => cmd.push("--ff"),
-        MergeMode::NoFf => cmd.push("--no-ff"),
-        MergeMode::FfOnly => cmd.push("--ff-only"),
-    }
+    let mut cmd: Vec<&str> = vec!["merge", mode_flag(args.mode)];
     if let (Some(m), false) = (message, args.mode == MergeMode::FfOnly) {
         cmd.push("-m");
         cmd.push(m);
@@ -235,15 +252,8 @@ async fn merge_branch_locked(
         return Err(finish_state_rule(repo, e));
     }
     let after = head_commit(repo).await?.unwrap_or(plan.head);
-    let result = if after == plan.head {
-        MergeOutcome::UpToDate
-    } else if after == plan.target {
-        MergeOutcome::FastForward
-    } else {
-        MergeOutcome::Merged
-    };
     Ok(MergeBranchResult {
-        result,
+        result: plan.outcome_at(after),
         oid: after.to_string(),
     })
 }
@@ -542,7 +552,9 @@ mod tests {
         "1\0addboth.txt\0CONFLICT (contents)\0CONFLICT (add/add): Merge conflict in addboth.txt\n\0",
         "1\0c.txt\0Auto-merging\0Auto-merging c.txt\n\0",
         "1\0c.txt\0CONFLICT (contents)\0CONFLICT (content): Merge conflict in c.txt\n\0",
-        "1\0gone.txt\0CONFLICT (modify/delete)\0CONFLICT (modify/delete): gone.txt deleted in feature and modified in main.  Version main of gone.txt left in tree.\n\0",
+        "1\0gone.txt\0CONFLICT (modify/delete)\0",
+        "CONFLICT (modify/delete): gone.txt deleted in feature and modified in main.  ",
+        "Version main of gone.txt left in tree.\n\0",
     );
 
     #[test]
@@ -561,7 +573,8 @@ mod tests {
     fn a_message_naming_several_paths_classifies_each_of_them() {
         let out = concat!(
             "abc\0new.txt\0old.txt\0other.txt\0\0",
-            "3\0old.txt\0new.txt\0other.txt\0CONFLICT (rename/rename)\0CONFLICT (rename/rename): old.txt renamed to new.txt in HEAD and to other.txt in feature.\n\0",
+            "3\0old.txt\0new.txt\0other.txt\0CONFLICT (rename/rename)\0",
+            "CONFLICT (rename/rename): old.txt renamed to new.txt in HEAD and to other.txt in feature.\n\0",
         );
         assert_eq!(
             parse_conflicts(out.as_bytes()),
