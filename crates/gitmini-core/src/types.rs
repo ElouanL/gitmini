@@ -131,9 +131,9 @@ pub struct LogPage {
     /// when the history is complete. Each is a root of the graph; the front displays "Incomplete History:
     /// objet <sha7> illisible ».
     pub missing: Vec<Oid>,
-    /// Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
-    /// rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
-    /// `null` (or absent) when no filter was asked for, which is the usual page.
+    /// Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of
+    /// the rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the
+    /// page. `null` (or absent) when no filter was asked for, which is the usual page.
     #[serde(default)]
     pub matched: Option<Vec<u32>>,
 }
@@ -314,7 +314,8 @@ pub struct StatusSnapshot {
     pub upstream: Option<String>,
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
-    /// Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and then every 5 seconds.
+    /// Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and
+    /// then every 5 seconds.
     pub watcher_degraded: bool,
 }
 

@@ -182,7 +182,7 @@ describe('under the merge entry of the drop menu', () => {
     const fake = await openTestRepo({ merge_preview: () => pv({ kind: 'conflicts', conflicts: [file('a.txt')], conflictTotal: 1 }) });
     registerAction({ id: 'drag.merge', label: 'Merge', run: () => undefined });
     render(DropMenu);
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await tick();
     await waitFor(() => expect(screen.getByTestId('graph-drop-menu-preview')).toHaveAttribute('data-kind', 'conflicts'));
     expect(screen.getByTestId('graph-drop-menu-preview-summary')).toHaveTextContent('1 file would conflict');
@@ -204,7 +204,7 @@ describe('under the merge entry of the drop menu', () => {
     await openTestRepo();
     registerAction({ id: 'drag.merge', label: 'Merge', run: () => undefined });
     render(DropMenu);
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await waitFor(() => expect(screen.getByTestId('graph-drop-menu-preview')).toHaveAttribute('data-state', 'failed'));
     expect(screen.getByTestId('graph-drop-menu-item-merge')).toBeEnabled();
   });
@@ -214,21 +214,21 @@ describe('under the merge entry of the drop menu', () => {
     registerAction({ id: 'drag.merge', label: 'Merge', run: () => undefined });
     render(DropMenu);
     // A remote branch dropped on a branch that is not the current one: no merge entry.
-    dnd.open({ fullRef: 'refs/remotes/origin/x', kind: 'remote', name: 'origin/x' }, { ...dst, name: 'other', fullRef: 'refs/heads/other' }, 10, 10, head);
+    dnd.open({ fullRef: 'refs/remotes/origin/x', kind: 'remote', name: 'origin/x' }, { ...dst, name: 'other', fullRef: 'refs/heads/other' }, { x: 10, y: 10 }, head);
     await tick();
     expect(screen.queryByTestId('graph-drop-menu-preview')).toBeNull();
     expect(fake.callsOf('merge_preview')).toHaveLength(0);
     dnd.close();
     await tick();
 
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     expect(await screen.findByTestId('graph-drop-menu-preview-summary')).toHaveTextContent('No conflicts expected.');
     await fireEvent.click(screen.getByTestId('graph-drop-menu-item-cancel'));
     await tick();
     expect(screen.queryByTestId('graph-drop-menu-preview')).toBeNull();
 
     // Opened again, the old answer is not shown while the new one loads.
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await tick();
     expect(fake.callsOf('merge_preview')).toHaveLength(2);
   });

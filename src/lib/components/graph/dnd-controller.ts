@@ -172,7 +172,8 @@ class BranchDnd {
   #openDropMenu(dropped: Extract<DragState, { phase: 'dropped' }>): void {
     if (!ui.centerIsGraph) ui.closeCenter();
     const head = refs.head ?? repo.head ?? { branch: null, detached: false };
-    dnd.open(dropped.src, dropped.dst, dropped.x, dropped.y, { branch: head.branch, detached: head.detached });
+    const at = { x: dropped.x, y: dropped.y };
+    dnd.open(dropped.src, dropped.dst, at, { branch: head.branch, detached: head.detached });
   }
 
   #onMove = (e: PointerEvent): void => {

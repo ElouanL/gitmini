@@ -384,9 +384,9 @@ export type LogPage = {
 	 */
 	missing: string[],
 	/**
-	 *  Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
-	 *  rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
-	 *  `null` (or absent) when no filter was asked for, which is the usual page.
+	 *  Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of
+	 *  the rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the
+	 *  page. `null` (or absent) when no filter was asked for, which is the usual page.
 	 */
 	matched?: number[] | null,
 };
@@ -594,7 +594,10 @@ export type StatusSnapshot = {
 	upstream: string | null,
 	ahead: number | null,
 	behind: number | null,
-	/**  Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and then every 5 seconds. */
+	/**
+	 *  Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and
+	 *  then every 5 seconds.
+	 */
 	watcherDegraded: boolean,
 };
 
