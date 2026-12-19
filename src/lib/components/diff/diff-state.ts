@@ -1,6 +1,6 @@
 // Comparison of two `FileDiff`: a silent recharge (watcher, after a hunk internship) that makes the same diff
 // or re-drawing the list or skipping the scrolling. Pure function, tested.
-import type { FileDiff } from '$lib/ipc/types';
+import type { DiffSource, FileDiff, FileStatus } from '$lib/ipc/types';
 
 export function sameDiff(a: FileDiff | null, b: FileDiff | null): boolean {
   if (a === b) return true;
@@ -25,6 +25,20 @@ export function sameDiff(a: FileDiff | null, b: FileDiff | null): boolean {
     (a.submodule?.newOid ?? null) === (b.submodule?.newOid ?? null) &&
     (a.submodule?.dirty ?? false) === (b.submodule?.dirty ?? false)
   );
+}
+
+/**
+ * A diff of the working tree (what is staged, what is not, a conflict) shows a change the status holds. Once a commit has
+ * taken it (or the conflict is settled), nothing is left to show: the diff is gone. A file still modified on the other side
+ * (staged part committed, unstaged part kept) keeps its other diff. A commit, a range or a stash do not depend on the status.
+ */
+export function diffChangeGone(source: DiffSource, entry: FileStatus | undefined): boolean {
+  switch (source.kind) {
+    case 'staged': return !entry || entry.staged === null;
+    case 'unstaged': return !entry || entry.unstaged === null;
+    case 'conflict': return !entry || entry.conflict === null;
+    default: return false;
+  }
 }
 
 /** Comparison key of a path: NFC (macOS reports decomposed names where git, `core.precomposeUnicode`, shows composed

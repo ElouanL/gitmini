@@ -12,6 +12,7 @@ import type { ActionContext, ActionDef } from '$lib/actions/registry';
 import { getMergeMessage } from '$lib/banner/merge-message';
 import { confirmAction } from '$lib/dialogs/confirm';
 import { t, tp } from '$i18n/index';
+import { closeGoneDiff } from '$lib/components/diff/open-diff';
 import { offerUndo } from '$lib/components/flows/undo/offer-undo';
 import { commands } from '$lib/ipc/commands';
 import type { FileStatus, RepoOpState } from '$lib/ipc/types';
@@ -39,6 +40,12 @@ async function rebaseFinished(st: RepoOpState, stashesBefore: number, owner: Ses
   await offerUndo(label, 'rebase', owner);
 }
 
+/** A merge, cherry-pick or revert that ends has committed: the status is read again, then a diff of what it took is closed. */
+async function closeDiffAfterCommit(owner: Session): Promise<void> {
+  await captureStores(owner).status.refresh();
+  closeGoneDiff(owner);
+}
+
 export async function opContinue(ctx: ActionContext): Promise<void> {
   const owner = ctx.session;
   const { runWrite, refs } = captureStores(owner);
@@ -63,13 +70,19 @@ export async function opContinue(ctx: ActionContext): Promise<void> {
     case 'merge': {
       const message = getMergeMessage(st, ctx.repo.head?.branch ?? null, owner);
       const r = await runWrite(t('banner.continue.merge'), () => commands.mergeContinue({ repoId, message }), { command: 'merge_continue' });
-      if (r.ok) await offerUndo(t('banner.done.merge'), 'merge', owner);
+      if (r.ok) {
+        await closeDiffAfterCommit(owner);
+        await offerUndo(t('banner.done.merge'), 'merge', owner);
+      }
       return;
     }
     case 'cherry-pick':
     case 'revert': {
       const r = await runWrite(t('banner.continue'), () => commands.sequencerContinue({ repoId }), { command: 'sequencer_continue' });
-      if (r.ok) await offerUndo(t(`banner.done.${st.kind}`), st.kind, owner);
+      if (r.ok) {
+        await closeDiffAfterCommit(owner);
+        await offerUndo(t(`banner.done.${st.kind}`), st.kind, owner);
+      }
       return;
     }
     case 'am':

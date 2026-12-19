@@ -516,6 +516,42 @@ describe("Banner actions (op.continue / op.skip / op.abort)", () => {
     expect(fake.callsOf('merge_continue')[0]!.args).toEqual({ repoId: 1, message: "Merge branch 'feature' into main" });
   });
 
+  it("merge : Finish closes the diff of the changes the merge commit took", async () => {
+    let files: FileStatus[] = [{ path: 'a.txt', oldPath: null, staged: 'modified', unstaged: null, conflict: null, oldMode: null, newMode: null, submodule: null, nonUtf8: null }];
+    const fake = await openTestRepo({ merge_continue: () => { files = []; return { oid: oid('d') }; }, status_get: () => makeStatus({ files }) });
+    status.apply(makeStatus({ files }));
+    op.setState(makeConflictState({ kind: 'merge', conflictedPaths: [], incoming: 'feature', step: null, total: null, headName: 'refs/heads/main' }));
+    ui.openCenter('diff', { path: 'a.txt', source: { kind: 'staged' } });
+    await runAction('op.continue');
+    await whenIdle();
+    expect(fake.callsOf('merge_continue')).toHaveLength(1);
+    expect(ui.centerIsGraph).toBe(true);
+  });
+
+  it("cherry-pick : Continue closes the diff of the changes the new commit took", async () => {
+    let files: FileStatus[] = [{ path: 'a.txt', oldPath: null, staged: 'modified', unstaged: null, conflict: null, oldMode: null, newMode: null, submodule: null, nonUtf8: null }];
+    const fake = await openTestRepo({ sequencer_continue: () => { files = []; return { head: { branch: 'main', oid: oid('e'), detached: false, unborn: false } }; }, status_get: () => makeStatus({ files }) });
+    status.apply(makeStatus({ files }));
+    op.setState(makeConflictState({ kind: 'cherry-pick', conflictedPaths: [], step: 1, total: 1, headName: null, onto: null, ontoLabel: null }));
+    ui.openCenter('diff', { path: 'a.txt', source: { kind: 'staged' } });
+    await runAction('op.continue');
+    await whenIdle();
+    expect(fake.callsOf('sequencer_continue')).toHaveLength(1);
+    expect(ui.centerIsGraph).toBe(true);
+  });
+
+  it("merge : a Finish that fails leaves the diff open", async () => {
+    const files: FileStatus[] = [{ path: 'a.txt', oldPath: null, staged: 'modified', unstaged: null, conflict: null, oldMode: null, newMode: null, submodule: null, nonUtf8: null }];
+    const fake = await openTestRepo({ status_get: () => makeStatus({ files }) });
+    fake.reject('merge_continue', { code: 'GIT_FAILED', message: 'git failed', details: { exitCode: 1, stderr: 'boom', args: [] } });
+    status.apply(makeStatus({ files }));
+    op.setState(makeConflictState({ kind: 'merge', conflictedPaths: [], incoming: 'feature', step: null, total: null, headName: 'refs/heads/main' }));
+    ui.openCenter('diff', { path: 'a.txt', source: { kind: 'staged' } });
+    await runAction('op.continue');
+    await whenIdle();
+    expect(ui.centerView.id).toBe('diff');
+  });
+
   it("cherry-pick : Skip → sequencer_skip, without confirmation", async () => {
     const fake = await openTestRepo({ sequencer_skip: () => ({ head: { branch: 'main', oid: oid('e'), detached: false, unborn: false } }) });
     op.setState(makeConflictState({ kind: 'cherry-pick', step: 2, total: 3, headName: null, onto: null, ontoLabel: null }));
