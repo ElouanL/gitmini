@@ -356,10 +356,10 @@ fn preview_plan(handle: &RepoHandle, ref_name: &str) -> AppResult<PreviewPlan> {
     };
     // As for `git merge`, the merge base alone tells the three outcomes that need no merge computation apart.
     let relation = match repo.merge_base(head, target) {
-        Err(_) => Relation::Unrelated,
-        Ok(base) if base == target => Relation::UpToDate,
-        Ok(base) if base == head => Relation::FastForward,
-        Ok(_) => Relation::Diverged,
+        Err(_) | Ok(None) => Relation::Unrelated,
+        Ok(Some(base)) if base == target => Relation::UpToDate,
+        Ok(Some(base)) if base == head => Relation::FastForward,
+        Ok(Some(_)) => Relation::Diverged,
     };
     Ok(PreviewPlan {
         head,

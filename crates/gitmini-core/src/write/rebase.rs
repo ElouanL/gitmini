@@ -741,8 +741,8 @@ fn is_ancestor(r: &gix::Repository, ancestor: ObjectId, descendant: ObjectId) ->
         return Ok(true);
     }
     match r.merge_base(ancestor, descendant) {
-        Ok(base) => Ok(base.detach() == ancestor),
-        Err(gix::repository::merge_base::Error::NotFound { .. }) => Ok(false),
+        Ok(Some(base)) => Ok(base.detach() == ancestor),
+        Ok(None) => Ok(false),
         Err(e) => Err(gix_err(e)),
     }
 }

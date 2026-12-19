@@ -730,7 +730,7 @@ impl<O: gix::objs::Find> gix::objs::Find for Grafted<'_, O> {
         &self,
         id: &gix::oid,
         buffer: &'b mut Vec<u8>,
-    ) -> Result<Option<gix::objs::Data<'b>>, gix::objs::find::Error> {
+    ) -> gix::Result<Option<gix::objs::Data<'b>>> {
         if !self.shallow.contains(id) {
             return self.inner.try_find(id, buffer);
         }
@@ -752,10 +752,7 @@ impl<O: gix::objs::Find> gix::objs::Find for Grafted<'_, O> {
 
 impl<O: gix::objs::FindHeader> gix::objs::FindHeader for Grafted<'_, O> {
     /// The size of a border commit still counts its `parent` lines: blame reads headers to size blobs only.
-    fn try_header(
-        &self,
-        id: &gix::oid,
-    ) -> Result<Option<gix::objs::Header>, gix::objs::find::Error> {
+    fn try_header(&self, id: &gix::oid) -> gix::Result<Option<gix::objs::Header>> {
         self.inner.try_header(id)
     }
 }

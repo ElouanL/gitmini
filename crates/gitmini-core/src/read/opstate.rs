@@ -534,7 +534,7 @@ fn index_differs_from_head_tree(git: &gix::Repository, index: Option<&gix::index
         gix::status::tree_index::TrackRenames::Disabled,
         |_, _, _| {
             differs = true;
-            Ok::<_, std::convert::Infallible>(std::ops::ControlFlow::Break(()))
+            Ok(std::ops::ControlFlow::Break(()))
         },
     );
     res.is_err() || differs

@@ -192,30 +192,35 @@ fn check_repository_format(git_dir: &Path, shown: &Path) -> AppResult<()> {
 }
 
 /// Translated an error of `gix::discover` / opening (`repo_open`).
-fn map_discover_error(err: gix::discover::Error, path: &Path) -> AppError {
-    use gix::discover::{Error, upwards};
-    match err {
-        Error::Discover(
-            upwards::Error::NoGitRepository { .. }
-            | upwards::Error::NoGitRepositoryWithinCeiling { .. }
-            | upwards::Error::NoGitRepositoryWithinFs { .. }
-            | upwards::Error::InaccessibleDirectory { .. },
-        ) => not_a_repo(path, None),
-        Error::Discover(upwards::Error::NoTrustedGitRepository { .. }) => {
-            not_a_repo(path, Some("dubious-ownership"))
+///
+/// gix returns one erased `gix::Error`. The verdicts of the upward search stay typed (`upwards::Error`); the other
+/// refusals are told apart by their class: a repository the current user does not own is "permission denied" and a
+/// format gix cannot handle is "unsupported".
+fn map_discover_error(err: gix::Error, path: &Path) -> AppError {
+    use gix::discover::upwards::Error as Upwards;
+    match err.downcast_any_ref::<Upwards>() {
+        Some(Upwards::NoTrustedGitRepository { .. }) => {
+            return not_a_repo(path, Some("dubious-ownership"));
         }
-        Error::Open(gix::open::Error::UnsafeGitDir { .. }) => {
-            not_a_repo(path, Some("dubious-ownership"))
-        }
-        Error::Open(gix::open::Error::Config(
-            gix::config::Error::UnsupportedObjectFormat { .. }
-            | gix::config::Error::ObjectFormatRequiresV1,
-        )) => unsupported_format(path, "sha256", None),
-        Error::Open(gix::open::Error::Config(
-            gix::config::Error::UnsupportedRepositoryFormatVersion { .. },
-        )) => unsupported_format(path, "extension", Some("repositoryformatversion")),
-        other => AppError::internal(format!("Could not open repository: {other}")),
+        Some(_) => return not_a_repo(path, None),
+        None => {}
     }
+    // The search could not read the folder (or it is not a folder): there is no repository to open there. A
+    // permission error of the same kind later on, when reading the configuration, must stay an internal error,
+    // hence the check of the frame that discovery raises.
+    let inaccessible = err
+        .iter_errors()
+        .any(|e| e.to_string().starts_with("Failed to access a directory"));
+    if inaccessible {
+        return not_a_repo(path, None);
+    }
+    if err.is_permission_denied() && err.downcast_any_ref::<std::io::Error>().is_none() {
+        return not_a_repo(path, Some("dubious-ownership"));
+    }
+    if err.is_unsupported() {
+        return unsupported_format(path, "sha256", None);
+    }
+    AppError::internal(format!("Could not open repository: {err}"))
 }
 
 /// Built a `RepoHandle` (blocker): `gix::discover`, repositories bare refusal / owner not safe /
@@ -403,7 +408,7 @@ pub fn repo_info(h: &RepoHandle) -> RepoInfo {
         op_state: h.cached_op_state(),
         identity: read_identity(&repo),
         has_commit_graph: detect_commit_graph(&h.common_dir),
-        is_shallow: repo.is_shallow(),
+        is_shallow: matches!(repo.is_shallow(), Ok(true)),
         lfs: detect_lfs(&h.workdir, &h.git_dir, &h.common_dir),
     }
 }
@@ -926,9 +931,10 @@ mod tests {
     #[test]
     fn dubious_ownership_message_carries_the_safe_directory_command() {
         let err = map_discover_error(
-            gix::discover::Error::Open(gix::open::Error::UnsafeGitDir {
-                path: PathBuf::from("/srv/other user/repo"),
-            }),
+            gix::error::message(
+                "The git directory is considered unsafe as it's not owned by the current user.",
+            )
+            .permission_denied_error(),
             Path::new("/srv/other user/repo"),
         );
         assert_eq!(err.code, ErrorCode::NotARepo);

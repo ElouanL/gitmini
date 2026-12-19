@@ -703,7 +703,9 @@ fn worktree_side(
     path: &BStr,
     index_mode: Option<u32>,
 ) -> Side {
-    let rela = gix::path::from_bstr(path);
+    let Ok(rela) = gix::path::from_bstr(path) else {
+        return Side::missing();
+    };
     if !is_inside_worktree(workdir, &rela) {
         return Side::missing();
     }
@@ -1042,7 +1044,7 @@ fn staged_rename_source(
                 && location.as_ref() as &BStr == dest
             {
                 found = Some(source_location.to_str_lossy().into_owned());
-                return Ok::<_, std::convert::Infallible>(std::ops::ControlFlow::Break(()));
+                return Ok(std::ops::ControlFlow::Break(()));
             }
             Ok(std::ops::ControlFlow::Continue(()))
         },
@@ -1140,10 +1142,9 @@ fn resource_cache(
     let mut platform = repo
         .diff_resource_cache(Mode::ToGit, roots)
         .map_err(gix_err)?;
-    let null = repo.object_hash().null();
     platform
         .set_resource(
-            r.old.id.unwrap_or(null),
+            r.old.id,
             r.old.kind(),
             r.path.as_ref(),
             gix::diff::blob::ResourceKind::OldOrSource,
@@ -1152,7 +1153,7 @@ fn resource_cache(
         .map_err(gix_err)?;
     platform
         .set_resource(
-            r.new.id.unwrap_or(null),
+            r.new.id,
             r.new.kind(),
             r.path.as_ref(),
             gix::diff::blob::ResourceKind::NewOrDestination,
@@ -1257,7 +1258,10 @@ fn probe_large(repo: &gix::Repository, h: &RepoHandle, r: &Resolved, max_size: u
             return (false, 0);
         }
         if s.worktree {
-            let full = h.workdir.join(gix::path::from_bstr(r.path.as_bstr()));
+            let Ok(rela) = gix::path::from_bstr(r.path.as_bstr()) else {
+                return (false, 0);
+            };
+            let full = h.workdir.join(rela);
             if s.size.unwrap_or(0) > COUNT_CAP {
                 let mut head = vec![0u8; BINARY_PROBE];
                 let n = std::fs::File::open(&full)
@@ -1294,8 +1298,10 @@ fn submodule_diff(h: &RepoHandle, r: &Resolved, source: &DiffSource) -> Submodul
     let mut dirty = false;
     if matches!(source, DiffSource::Unstaged) {
         // worktree side : HEAD of submodule extracted, and sound state worktree
-        let sub_dir = h.workdir.join(gix::path::from_bstr(r.path.as_bstr()));
-        if let Ok(sub) = gix::open(&sub_dir) {
+        let sub = gix::path::from_bstr(r.path.as_bstr())
+            .ok()
+            .and_then(|rela| gix::open(h.workdir.join(rela)).ok());
+        if let Some(sub) = sub {
             new_oid = sub.head_id().ok().map(|i| i.to_string());
             dirty = sub.is_dirty().unwrap_or(false);
         } else {

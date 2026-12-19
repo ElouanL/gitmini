@@ -570,11 +570,11 @@ fn relation(
         return Ok(Relation::UpToDate);
     }
     match r.merge_base(head, target) {
-        Ok(base) if base.detach() == target => Ok(Relation::UpToDate),
-        Ok(base) if base.detach() == head => Ok(Relation::FastForward),
-        Ok(_) => Ok(Relation::Diverged),
+        Ok(Some(base)) if base.detach() == target => Ok(Relation::UpToDate),
+        Ok(Some(base)) if base.detach() == head => Ok(Relation::FastForward),
+        Ok(Some(_)) => Ok(Relation::Diverged),
         // historical without common ancestor: neither fast advance nor "up-to-date"
-        Err(_) => Ok(Relation::Diverged),
+        Ok(None) | Err(_) => Ok(Relation::Diverged),
     }
 }
 

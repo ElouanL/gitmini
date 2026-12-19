@@ -475,9 +475,10 @@ fn check_head_membership(
     let in_head: Vec<bool> = ids
         .iter()
         .map(|&id| {
-            git.merge_base_with_graph(id, head_id, &mut graph)
-                .map(|b| b.detach() == id)
-                .unwrap_or(false)
+            matches!(
+                git.merge_base_with_graph(id, head_id, &mut graph),
+                Ok(Some(base)) if base.detach() == id
+            )
         })
         .collect();
     let select = |wanted: bool| -> Vec<String> {
@@ -569,7 +570,7 @@ fn revert_hide(git: &gix::Repository, ids: &[gix::ObjectId]) -> Vec<gix::ObjectI
     if ids.len() < 2 {
         return Vec::new();
     }
-    let Ok(base) = git.merge_base_octopus(ids.iter().copied()) else {
+    let Ok(Some(base)) = git.merge_base_octopus(ids.iter().copied()) else {
         return Vec::new();
     };
     match git.find_commit(base.detach()) {

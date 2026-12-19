@@ -221,16 +221,16 @@ pub async fn refs_snapshot(repo: &Arc<RepoHandle>) -> AppResult<RefsSnapshot> {
 }
 
 /// What `HEAD` is: a branch, a commit, or a branch that has no commit yet.
-fn head_kind_of(head: &gix::Head<'_>) -> RefsHead {
-    use gix::head::Kind;
-    match &head.kind {
-        Kind::Unborn(name) => RefsHead::Unborn {
+fn head_kind_of(head: gix::Head<'_>) -> RefsHead {
+    use gix::HeadOwned;
+    match head.detach_repo() {
+        HeadOwned::Unborn(name) => RefsHead::Unborn {
             name: name.shorten().to_string(),
         },
-        Kind::Detached { target, peeled } => RefsHead::Detached {
-            oid: peeled.unwrap_or(*target).to_string(),
+        HeadOwned::Detached { target, peeled } => RefsHead::Detached {
+            oid: peeled.unwrap_or(target).to_string(),
         },
-        Kind::Symbolic(reference) => RefsHead::Branch {
+        HeadOwned::Symbolic(reference) => RefsHead::Branch {
             name: reference.name.shorten().to_string(),
         },
     }
@@ -239,7 +239,7 @@ fn head_kind_of(head: &gix::Head<'_>) -> RefsHead {
 pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
     let _span = tracing::info_span!("refs").entered();
     let repo = fresh_repo(h)?;
-    let head_kind = head_kind_of(&repo.head().map_err(gix_err)?);
+    let head_kind = head_kind_of(repo.head().map_err(gix_err)?);
     let current = match &head_kind {
         RefsHead::Branch { name } => Some(name.as_str()),
         _ => None,
@@ -626,6 +626,7 @@ pub fn branch_compare_blocking(
     let merge_base = repo
         .merge_base(branch_oid, target_oid)
         .ok()
+        .flatten()
         .map(|id| oid_hex(id.detach()));
 
     // target..branch: commits replayed by a rebase, from old to recent

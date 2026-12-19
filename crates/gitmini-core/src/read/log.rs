@@ -1405,7 +1405,10 @@ fn prune_ahead_behind(g: &GraphIndex) {
 fn build_locked(repo: &Arc<RepoHandle>, tips: TipSet, hooks: &BuildHooks) -> AppResult<()> {
     let walk = tracing::info_span!("graph.walk").entered();
     let gix_repo = repo.thread_repo();
-    let shallow_stamp = FileStamp::of_path(&gix_repo.shallow_file());
+    let shallow_stamp = gix_repo
+        .shallow_file()
+        .ok()
+        .and_then(|p| FileStamp::of_path(&p));
     let mut src = Source::open(gix_repo);
     let mut arena = Arena::default();
     let resolved = resolve(&mut arena, &mut src, &tips);
@@ -1844,7 +1847,10 @@ impl Refresh<'_> {
         old_len: usize,
     ) -> AppResult<RefreshStats> {
         let grepo = self.repo.thread_repo();
-        let shallow_stamp = FileStamp::of_path(&grepo.shallow_file());
+        let shallow_stamp = grepo
+            .shallow_file()
+            .ok()
+            .and_then(|p| FileStamp::of_path(&p));
         let mut src = Source::open(grepo);
         let mut arena = Arena::default();
         let resolved = resolve(&mut arena, &mut src, tips);
@@ -1911,7 +1917,10 @@ pub fn refresh_index_with_hooks(
     let walk = tracing::info_span!("graph.walk").entered();
     let grepo = repo.thread_repo();
     let tips = tips_of(repo, &grepo)?;
-    let shallow_stamp = FileStamp::of_path(&grepo.shallow_file());
+    let shallow_stamp = grepo
+        .shallow_file()
+        .ok()
+        .and_then(|p| FileStamp::of_path(&p));
 
     let mut src = Source::open(grepo);
     if update.needs_full_rebuild(&mut src, shallow_stamp) {

@@ -311,8 +311,9 @@ impl IndexView {
 fn open_index_file(repo: &gix::Repository) -> AppResult<Option<gix::index::File>> {
     match repo.open_index() {
         Ok(f) => Ok(Some(f)),
-        Err(gix::worktree::open_index::Error::IndexFile(gix::index::file::init::Error::Io(e)))
-            if e.kind() == std::io::ErrorKind::NotFound =>
+        Err(e)
+            if e.downcast_any_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
         {
             Ok(None)
         }

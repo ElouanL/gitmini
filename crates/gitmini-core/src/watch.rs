@@ -377,7 +377,11 @@ impl Tracked {
     }
 
     fn contains(&self, rel: &Path) -> bool {
-        let rel = gix::path::to_unix_separators_on_windows(gix::path::into_bstr(rel));
+        // A path that has no byte form cannot have been recorded from the index either.
+        let Ok(rel) = gix::path::into_bstr(rel) else {
+            return false;
+        };
+        let rel = gix::path::to_unix_separators_on_windows(rel);
         let rel: &BStr = rel.as_ref();
         self.files.contains(rel) || self.dirs.contains(rel)
     }

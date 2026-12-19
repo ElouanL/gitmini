@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 async-trait = "0.1.92"
 base64 = "0.23.1"
-gix = { version = "0.87.1", features = ["max-performance-safe", "status", "blob-diff", "revision"] }
+gix = { version = "0.91.0", features = ["max-performance", "status", "blob-diff", "revision"] }
 keyring = "4.2.0"
 libc = "0.2.191"
 lru = "0.19.2"
