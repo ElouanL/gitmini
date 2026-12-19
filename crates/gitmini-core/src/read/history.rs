@@ -1,22 +1,23 @@
 //! `file_log` and `file_blame`: the history of one file, and the commit behind each of its lines. gix only.
 //!
-//! * `file_log` walks the commits that changed a path, newest first, like `git log -- <path>` with git's default history
-//!   simplification: a commit whose version of the file equals one parent's is not listed and only that parent is followed,
-//!   so a merge shows up only when it changed the file against every parent. With `follow`, a commit that adds the file
-//!   continues, in the parent that holds it, under the name rename detection finds (`diff.renames` rules, no copies). That
-//!   is `git log --follow`, except that git leaves merge commits out of a followed history and this lists them.
-//!   The walk is paged: the cursor is the walk's frontier (commit and the name it is tracked under) with the few walked
-//!   commits it can still meet, so the next page needs no state on the backend, and each call examines at most
-//!   [`SCAN_BUDGET`] commits before it answers.
+//! * `file_log` walks the commits that changed a path, newest first, like `git log -- <path>` with git's default
+//!   history simplification: a commit whose version of the file equals one parent's is not listed and only that
+//!   parent is followed, so a merge shows up only when it changed the file against every parent. With `follow`, a
+//!   commit that adds the file continues, in the parent that holds it, under the name rename detection finds
+//!   (`diff.renames` rules, no copies). That is `git log --follow`, except that git leaves merge commits out of a
+//!   followed history and this lists them.
+//!   The walk is paged: the cursor is the walk's frontier (commit and the name it is tracked under) with the few
+//!   walked commits it can still meet, so the next page needs no state on the backend, and each call examines at
+//!   most [`SCAN_BUDGET`] commits before it answers.
 //! * `file_blame` annotates every line of the file at one commit with the commit that last changed it
 //!   (`gix::Repository::blame_file`, rename tracking on), and returns the text with it.
 //!
-//! In a shallow repository the commits listed in `<common_dir>/shallow` are roots, as git and the graph (`log.rs`) read
-//! them: their parents' objects are not there, so the walk stops at them and the blame gives them the lines older than
-//! the border.
+//! In a shallow repository the commits listed in `<common_dir>/shallow` are roots, as git and the graph (`log.rs`)
+//! read them: their parents' objects are not there, so the walk stops at them and the blame gives them the lines
+//! older than the border.
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use base64::Engine as _;
 use gix::ObjectId;
@@ -41,8 +42,9 @@ use crate::types::{ChangeKind, FileChange, Oid, RepoId, Signature, TooLarge};
 pub const DEFAULT_LIMIT: u32 = 100;
 /// Largest page a request may ask for.
 pub const MAX_LIMIT: u32 = 500;
-/// Commits one `file_log` call examines at most. A file added recently in a huge repository has few entries, but proving
-/// there are no more means reading the whole history: the answer comes after this many commits with a cursor to go on.
+/// Commits one `file_log` call examines at most. A file added recently in a huge repository has few entries, but
+/// proving there are no more means reading the whole history: the answer comes after this many commits with a cursor
+/// to go on.
 pub const SCAN_BUDGET: usize = 20_000;
 /// Commits a cursor may carry in its frontier and in its `done` list, and its encoded size: a cursor is client input.
 /// `encode_cursor` keeps to the same limits, so a cursor it gives is one `decode_cursor` takes.
@@ -328,15 +330,22 @@ fn change_kind(before: Option<Entry>, after: Option<Entry>) -> ChangeKind {
     }
 }
 
+/// The file's entry on each side of a change.
+#[derive(Debug, Clone, Copy)]
+struct Sides {
+    before: Option<Entry>,
+    after: Option<Entry>,
+}
+
 /// `FileChange` of one entry: line counts for text blobs, none for folders and submodules.
 fn file_change(
     repo: &gix::Repository,
     path: &BStr,
     old_path: Option<&BStr>,
     change: ChangeKind,
-    before: Option<Entry>,
-    after: Option<Entry>,
+    sides: Sides,
 ) -> FileChange {
+    let Sides { before, after } = sides;
     let is_submodule = |e: Option<Entry>| e.is_some_and(|e| e.mode.value() as u32 == MODE_COMMIT);
     let submodule = is_submodule(before) || is_submodule(after);
     let is_tree = |e: Option<Entry>| e.is_some_and(|e| e.mode.is_tree());
@@ -372,20 +381,203 @@ fn limit_of(requested: Option<u32>) -> AppResult<usize> {
     }
 }
 
+/// The commit a first page starts from: `rev`, else HEAD (`None` when HEAD has no commit yet).
+fn start_commit(repo: &gix::Repository, rev: Option<&str>) -> AppResult<Option<ObjectId>> {
+    let spec = rev.map(str::trim).filter(|r| !r.is_empty());
+    if let Some(spec) = spec {
+        return resolve_commit(repo, spec, "rev").map(Some);
+    }
+    if repo.head().map_err(gix_err)?.is_unborn() {
+        return Ok(None);
+    }
+    resolve_commit(repo, "HEAD", "rev").map(Some)
+}
+
+/// One `file_log` walk: the queue of commits still to take, the commits met so far, and the walked ones that can still
+/// be met (see [`file_log_with_budget`]).
+struct Walk<'a> {
+    repo: &'a gix::Repository,
+    /// The commits at the border of a shallow repository, read as roots.
+    shallow: &'a HashSet<ObjectId>,
+    follow: bool,
+    heap: BinaryHeap<Queued>,
+    seen: HashSet<ObjectId>,
+    /// Walked commits that can still be met, with their date.
+    done: Vec<(ObjectId, i64)>,
+    seq: u64,
+}
+
+impl<'a> Walk<'a> {
+    fn new(repo: &'a gix::Repository, shallow: &'a HashSet<ObjectId>, follow: bool) -> Self {
+        Walk {
+            repo,
+            shallow,
+            follow,
+            heap: BinaryHeap::new(),
+            seen: HashSet::new(),
+            done: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    /// The walk a page's cursor left: its frontier queued in order, and the commits it kept for the queue's head date.
+    fn resume(&mut self, cursor: Cursor) -> AppResult<()> {
+        for (id, item_path) in cursor.frontier {
+            // A commit that is gone (history rewritten since) invalidates the whole cursor.
+            let node = load_node(self.repo, self.shallow, id, item_path)
+                .map_err(|_| AppError::stale("history"))?;
+            self.queue(node);
+        }
+        // They were kept for the date the queue's head has: that is theirs.
+        if let Some(date) = self.heap.peek().map(|q| q.node.time) {
+            for id in cursor.done {
+                self.seen.insert(id);
+                self.done.push((id, date));
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues `node` unless its commit has been met already.
+    fn queue(&mut self, node: Node) {
+        if self.seen.insert(node.id) {
+            self.heap.push(Queued {
+                seq: self.seq,
+                node,
+            });
+            self.seq += 1;
+        }
+    }
+
+    /// Takes the next commit of the queue, noting it in `done` when it can still be met.
+    fn take(&mut self) -> Option<Node> {
+        let Queued { node, .. } = self.heap.pop()?;
+        if self.heap.peek().is_some_and(|q| q.node.time >= node.time) {
+            self.done.push((node.id, node.time));
+        }
+        Some(node)
+    }
+
+    /// The parents of `node`, each with its version of the file under the name `node` tracks it by.
+    fn load_parents(&self, node: &Node) -> AppResult<Vec<Node>> {
+        let mut parents = Vec::with_capacity(node.parents.len());
+        for pid in &node.parents {
+            let mut p = load_node(self.repo, self.shallow, *pid, node.path.clone())?;
+            p.entry = Some(entry_at(self.repo, p.tree, node.path.as_ref())?);
+            parents.push(p);
+        }
+        Ok(parents)
+    }
+
+    /// Walks one commit: queues its parents and gives its entry when it is one that changed the file.
+    fn step(&mut self, node: Node) -> AppResult<Option<FileLogEntry>> {
+        let cur = match node.entry {
+            Some(known) => known,
+            None => entry_at(self.repo, node.tree, node.path.as_ref())?,
+        };
+        let mut parents = self.load_parents(&node)?;
+        if let Some(keep) = parents.iter().position(|p| p.entry == Some(cur)) {
+            // Same file as a parent: not listed, and the other parents are left out of the walk.
+            self.queue(parents.swap_remove(keep));
+            return Ok(None);
+        }
+        // Interesting: a root that has the file, or a commit that differs from all its parents.
+        let interesting = !parents.is_empty() || cur.is_some();
+        let entry = if interesting {
+            Some(self.entry_of(&node, cur, &mut parents)?)
+        } else {
+            None
+        };
+        for p in parents {
+            self.queue(p);
+        }
+        Ok(entry)
+    }
+
+    /// The entry of `node`, which has `cur` for the file and differs from all its `parents`.
+    fn entry_of(
+        &self,
+        node: &Node,
+        cur: Option<Entry>,
+        parents: &mut [Node],
+    ) -> AppResult<FileLogEntry> {
+        // Against the first parent that has the file, else the first parent.
+        let mut base = parents
+            .iter()
+            .position(|p| p.entry.flatten().is_some())
+            .unwrap_or(0);
+        let mut before = parents.get(base).and_then(|p| p.entry.flatten());
+        let mut kind = change_kind(before, cur);
+        let mut old_path: Option<BString> = None;
+        if self.follow
+            && kind == ChangeKind::Added
+            && let Some((parent, source)) = self.renamed_in(node, parents)?
+        {
+            base = parent;
+            before = parents[parent].entry.flatten();
+            kind = ChangeKind::Renamed;
+            old_path = Some(source);
+        }
+        let commit = find_commit(self.repo, node.id)?;
+        Ok(FileLogEntry {
+            oid: node.id.to_string(),
+            parents: node.parents.iter().map(ToString::to_string).collect(),
+            summary: summarize(commit.message_raw_sloppy()),
+            author: signature_of(commit.author().map_err(gix_err)?),
+            file: file_change(
+                self.repo,
+                node.path.as_ref(),
+                old_path.as_ref().map(|p| p.as_bstr()),
+                kind,
+                Sides { before, after: cur },
+            ),
+            parent: (!parents.is_empty()).then_some(base as u32 + 1),
+        })
+    }
+
+    /// The first parent that `node` renamed its file from, with the old name. That parent's version is looked up
+    /// under the old name from now on.
+    fn renamed_in(&self, node: &Node, parents: &mut [Node]) -> AppResult<Option<(usize, BString)>> {
+        for (i, p) in parents.iter_mut().enumerate() {
+            if let Some(source) = renamed_from(self.repo, p.tree, node.tree, node.path.as_ref())? {
+                p.path = source.clone();
+                p.entry = Some(entry_at(self.repo, p.tree, source.as_ref())?);
+                return Ok(Some((i, source)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The cursor to go on with, when the queue is not empty.
+    fn next_cursor(mut self) -> AppResult<Option<String>> {
+        let Some(date) = self.heap.peek().map(|q| q.node.time) else {
+            return Ok(None);
+        };
+        self.done.retain(|(_, walked)| *walked == date);
+        let done: Vec<ObjectId> = self.done.into_iter().map(|(id, _)| id).collect();
+        // The frontier in the order the walk takes it: the next page queues it in that order, and ties break as
+        // they would have without the page boundary.
+        let mut frontier = self.heap.into_sorted_vec();
+        frontier.reverse();
+        encode_cursor(self.follow, &frontier, &done).map(Some)
+    }
+}
+
 /// `file_log` in synchronous form (IPC command, benches and tests).
 pub fn file_log_blocking(h: &RepoHandle, args: &FileLogArgs) -> AppResult<FileLogPage> {
     file_log_with_budget(h, args, SCAN_BUDGET)
 }
 
-/// [`file_log_blocking`] with its own scan budget (a page is short when the budget runs out first; tests use a small one).
+/// [`file_log_blocking`] with its own scan budget (a page is short when the budget runs out first; tests use a small
+/// one).
 ///
-/// The walk takes the commits newest committer date first (the earliest queued among equals) and walks each once, with a
-/// set of the commits met so far. That set does not travel in the cursor (it would grow with the history), so a page has
-/// to be told which of the commits walked before it can still be met. A commit is taken after all its descendants but
-/// those that share its date, so it can be met again only if, when it was taken, the queue held another commit of its date
-/// (one of its descendants, maybe, not walked yet). The cursor's `done` list holds those commits, for as long as the head
-/// of the queue has that date. Commit dates that go backwards along the history (a commit dated before its parent) break
-/// that order: a commit can then come twice across pages, and the front dedupes its list.
+/// The walk takes the commits newest committer date first (the earliest queued among equals) and walks each once, with
+/// a set of the commits met so far. That set does not travel in the cursor (it would grow with the history), so a page
+/// has to be told which of the commits walked before it can still be met. A commit is taken after all its descendants
+/// but those that share its date, so it can be met again only if, when it was taken, the queue held another commit of
+/// its date (one of its descendants, maybe, not walked yet). The cursor's `done` list holds those commits, for as long
+/// as the head of the queue has that date. Commit dates that go backwards along the history (a commit dated before its
+/// parent) break that order: a commit can then come twice across pages, and the front dedupes its list.
 pub fn file_log_with_budget(
     h: &RepoHandle,
     args: &FileLogArgs,
@@ -398,161 +590,38 @@ pub fn file_log_with_budget(
     let repo = h.thread_repo();
     let shallow = shallow_border(&repo);
 
-    let mut seq = 0u64;
-    let mut heap: BinaryHeap<Queued> = BinaryHeap::new();
-    let mut seen: HashSet<ObjectId> = HashSet::new();
-    // Walked commits that can still be met, with their date.
-    let mut done: Vec<(ObjectId, i64)> = Vec::new();
-    let start;
-    if let Some(cursor) = args.cursor.as_deref() {
-        let cursor = decode_cursor(cursor, follow)?;
-        start = None;
-        for (id, item_path) in cursor.frontier {
-            // A commit that is gone (history rewritten since) invalidates the whole cursor.
-            let node = load_node(&repo, &shallow, id, item_path)
-                .map_err(|_| AppError::stale("history"))?;
-            if seen.insert(id) {
-                heap.push(Queued { seq, node });
-                seq += 1;
-            }
+    let mut walk = Walk::new(&repo, &shallow, follow);
+    let start = match args.cursor.as_deref() {
+        Some(cursor) => {
+            walk.resume(decode_cursor(cursor, follow)?)?;
+            None
         }
-        // They were kept for the date the queue's head has: that is theirs.
-        if let Some(date) = heap.peek().map(|q| q.node.time) {
-            for id in cursor.done {
-                seen.insert(id);
-                done.push((id, date));
-            }
+        None => {
+            let Some(id) = start_commit(&repo, args.rev.as_deref())? else {
+                return Ok(FileLogPage {
+                    start: None,
+                    entries: Vec::new(),
+                    next_cursor: None,
+                });
+            };
+            walk.queue(load_node(&repo, &shallow, id, path)?);
+            Some(id.to_string())
         }
-    } else {
-        let spec = args.rev.as_deref().map(str::trim).filter(|r| !r.is_empty());
-        let id = match spec {
-            Some(spec) => resolve_commit(&repo, spec, "rev")?,
-            None => {
-                if repo.head().map_err(gix_err)?.is_unborn() {
-                    return Ok(FileLogPage {
-                        start: None,
-                        entries: Vec::new(),
-                        next_cursor: None,
-                    });
-                }
-                resolve_commit(&repo, "HEAD", "rev")?
-            }
-        };
-        start = Some(id.to_string());
-        seen.insert(id);
-        heap.push(Queued {
-            seq,
-            node: load_node(&repo, &shallow, id, path.clone())?,
-        });
-        seq += 1;
-    }
+    };
 
     let mut entries: Vec<FileLogEntry> = Vec::new();
     let mut scanned = 0usize;
     while entries.len() < limit && scanned < budget {
-        let Some(Queued { node, .. }) = heap.pop() else {
+        let Some(node) = walk.take() else {
             break;
         };
         scanned += 1;
-        if heap.peek().is_some_and(|q| q.node.time >= node.time) {
-            done.push((node.id, node.time));
-        }
-        let cur = match node.entry {
-            Some(known) => known,
-            None => entry_at(&repo, node.tree, node.path.as_ref())?,
-        };
-        let mut parents = Vec::with_capacity(node.parents.len());
-        for pid in &node.parents {
-            let mut p = load_node(&repo, &shallow, *pid, node.path.clone())?;
-            p.entry = Some(entry_at(&repo, p.tree, node.path.as_ref())?);
-            parents.push(p);
-        }
-        let same_as = |p: &Node| p.entry == Some(cur);
-        let simplified = parents.iter().position(same_as);
-        // Interesting: a root that has the file, or a commit that differs from all its parents.
-        let interesting = if parents.is_empty() {
-            cur.is_some()
-        } else {
-            simplified.is_none()
-        };
-
-        if let Some(keep) = simplified {
-            // Same file as a parent: not listed, and the other parents are left out of the walk.
-            let p = parents.swap_remove(keep);
-            if seen.insert(p.id) {
-                heap.push(Queued { seq, node: p });
-                seq += 1;
-            }
-            continue;
-        }
-
-        if interesting {
-            // Against the first parent that has the file, else the first parent.
-            let mut base = parents
-                .iter()
-                .position(|p| p.entry.flatten().is_some())
-                .unwrap_or(0);
-            let mut before = parents.get(base).and_then(|p| p.entry.flatten());
-            let mut kind = change_kind(before, cur);
-            let mut old_path: Option<BString> = None;
-            if follow && kind == ChangeKind::Added {
-                for (i, p) in parents.iter_mut().enumerate() {
-                    if let Some(source) =
-                        renamed_from(&repo, p.tree, node.tree, node.path.as_ref())?
-                    {
-                        // The parent's version is looked up under the old name from now on.
-                        p.path = source.clone();
-                        p.entry = Some(entry_at(&repo, p.tree, source.as_ref())?);
-                        base = i;
-                        before = p.entry.flatten();
-                        kind = ChangeKind::Renamed;
-                        old_path = Some(source);
-                        break;
-                    }
-                }
-            }
-            let commit = find_commit(&repo, node.id)?;
-            let shown_path = node.path.as_ref();
-            entries.push(FileLogEntry {
-                oid: node.id.to_string(),
-                parents: node.parents.iter().map(ToString::to_string).collect(),
-                summary: summarize(commit.message_raw_sloppy()),
-                author: signature_of(commit.author().map_err(gix_err)?),
-                file: file_change(
-                    &repo,
-                    shown_path,
-                    old_path.as_ref().map(|p| p.as_bstr()),
-                    kind,
-                    before,
-                    cur,
-                ),
-                parent: (!parents.is_empty()).then_some(base as u32 + 1),
-            });
-        }
-        for p in parents {
-            if seen.insert(p.id) {
-                heap.push(Queued { seq, node: p });
-                seq += 1;
-            }
-        }
+        entries.extend(walk.step(node)?);
     }
-
-    let next_cursor = match heap.peek().map(|q| q.node.time) {
-        None => None,
-        Some(date) => {
-            done.retain(|(_, walked)| *walked == date);
-            let done: Vec<ObjectId> = done.into_iter().map(|(id, _)| id).collect();
-            // The frontier in the order the walk takes it: the next page queues it in that order, and ties break as
-            // they would have without the page boundary.
-            let mut frontier = heap.into_sorted_vec();
-            frontier.reverse();
-            Some(encode_cursor(follow, &frontier, &done)?)
-        }
-    };
     Ok(FileLogPage {
         start,
         entries,
-        next_cursor,
+        next_cursor: walk.next_cursor()?,
     })
 }
 
@@ -631,8 +700,8 @@ fn text_lines(data: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The object database of a shallow repository as git reads it: the commits at its border have no parent, whatever their
-/// data says (their parents' objects are not there, and blame would stop on the first one it asks for).
+/// The object database of a shallow repository as git reads it: the commits at its border have no parent, whatever
+/// their data says (their parents' objects are not there, and blame would stop on the first one it asks for).
 struct Grafted<'a, O> {
     inner: &'a O,
     shallow: &'a HashSet<ObjectId>,
@@ -722,17 +791,18 @@ fn blame_shallow(
     .map_err(|e| fail(&e))
 }
 
-/// `file_blame` in synchronous form (IPC command and tests).
-pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<FileBlame> {
-    let _span = tracing::info_span!("file_blame").entered();
-    let path = clean_path(&args.path)?;
-    let repo = h.thread_repo();
+/// The commit `args` names (absent: HEAD), and the entry of the file in it. Only a file can be blamed.
+fn blamed_entry(
+    repo: &gix::Repository,
+    args: &FileBlameArgs,
+    path: &BStr,
+) -> AppResult<(ObjectId, Entry)> {
     let spec = args.rev.as_deref().map(str::trim).filter(|r| !r.is_empty());
     if spec.is_none() && repo.head().map_err(gix_err)?.is_unborn() {
         return Err(AppError::not_found("rev", "There is no commit yet."));
     }
-    let rev = resolve_commit(&repo, spec.unwrap_or("HEAD"), "rev")?;
-    let commit = find_commit(&repo, rev)?;
+    let rev = resolve_commit(repo, spec.unwrap_or("HEAD"), "rev")?;
+    let commit = find_commit(repo, rev)?;
     let tree = commit.tree_id().map_err(gix_err)?.detach();
     let missing = || {
         AppError::not_found(
@@ -740,7 +810,7 @@ pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<Fi
             format!("{} does not exist in that commit.", args.path),
         )
     };
-    let entry = entry_at(&repo, tree, path.as_ref())?.ok_or_else(missing)?;
+    let entry = entry_at(repo, tree, path)?.ok_or_else(missing)?;
     if entry.mode.is_tree() || entry.mode.value() as u32 == MODE_COMMIT {
         return Err(AppError::invalid_argument_reason(
             "path",
@@ -752,69 +822,87 @@ pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<Fi
             "Only files can be blamed.",
         ));
     }
-    let mut result = FileBlame {
-        rev: rev.to_string(),
-        path: args.path.clone(),
-        binary: false,
-        too_large: None,
-        lines: Vec::new(),
-        hunks: Vec::new(),
-        commits: Vec::new(),
-    };
+    Ok((rev, entry))
+}
 
+/// What the size and the content of a file leave of its blame.
+enum BlameGate {
+    /// Blame it: the file is `size` bytes.
+    Open {
+        size: u64,
+    },
+    Binary,
+    TooLarge(TooLarge),
+}
+
+/// Looks at the file before the blame: nothing is blamed beyond the hard limit, in a binary file, or (without `force`)
+/// beyond the `tooLarge` thresholds.
+fn blame_gate(repo: &gix::Repository, entry: Entry, force: bool) -> AppResult<BlameGate> {
     let size = repo.find_header(entry.id).map_err(gix_err)?.size();
     if size > HARD_LIMIT_BYTES {
-        result.too_large = Some(TooLarge {
+        return Ok(BlameGate::TooLarge(TooLarge {
             bytes: size,
             lines: 0,
             hard_limit: true,
-        });
-        return Ok(result);
+        }));
     }
     let blob = repo.find_object(entry.id).map_err(gix_err)?.detach().data;
     if looks_binary(&blob) {
-        result.binary = true;
-        return Ok(result);
+        return Ok(BlameGate::Binary);
     }
     let line_count = count_lines(&blob);
-    if (size > TOO_LARGE_BYTES || line_count > TOO_LARGE_LINES) && args.force != Some(true) {
-        result.too_large = Some(TooLarge {
+    if (size > TOO_LARGE_BYTES || line_count > TOO_LARGE_LINES) && !force {
+        return Ok(BlameGate::TooLarge(TooLarge {
             bytes: size,
             lines: line_count,
             hard_limit: false,
-        });
-        return Ok(result);
+        }));
     }
+    Ok(BlameGate::Open { size })
+}
 
-    let key = blame_key(&rev.to_string(), &args.path);
-    {
-        let mut cache = h.cache.lock().unwrap();
-        cache.sync_shallow(&h.common_dir);
-        if let Some(hit) = cache.blames.get(&key).cloned() {
-            return Ok((*hit).clone());
-        }
+/// The blame kept for `key`, once the cache has been told about a change of the shallow border.
+fn cached_blame(h: &RepoHandle, key: &str) -> Option<FileBlame> {
+    let mut cache = h.cache.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.sync_shallow(&h.common_dir);
+    cache.blames.get(key).map(|hit| (**hit).clone())
+}
+
+/// `Repository::blame_file` with rename tracking, over the grafted object database in a shallow repository.
+fn run_blame(
+    repo: &gix::Repository,
+    shallow: &HashSet<ObjectId>,
+    path: &BStr,
+    rev: ObjectId,
+) -> AppResult<gix::blame::Outcome> {
+    if !shallow.is_empty() {
+        return blame_shallow(repo, shallow, path, rev);
     }
-    let shallow = shallow_border(&repo);
-    let outcome = if shallow.is_empty() {
-        repo.blame_file(
-            path.as_ref(),
-            rev,
-            gix::repository::blame_file::Options {
-                rewrites: Some(gix::diff::Rewrites::default()),
-                ..Default::default()
-            },
-        )
-        .map_err(|e| AppError::internal(format!("Blame failed: {e}")))?
-    } else {
-        blame_shallow(&repo, &shallow, path.as_ref(), rev)?
-    };
+    repo.blame_file(
+        path,
+        rev,
+        gix::repository::blame_file::Options {
+            rewrites: Some(gix::diff::Rewrites::default()),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| AppError::internal(format!("Blame failed: {e}")))
+}
 
+/// Fills `result.commits` and `result.hunks` from the entries of the blame `outcome` of `path`.
+fn collect_hunks(
+    repo: &gix::Repository,
+    shallow: &HashSet<ObjectId>,
+    path: &BStr,
+    outcome: &gix::blame::Outcome,
+    result: &mut FileBlame,
+) -> AppResult<()> {
     let mut index: HashMap<ObjectId, u32> = HashMap::new();
     for e in &outcome.entries {
         let next = result.commits.len() as u32;
         let slot = *index.entry(e.commit_id).or_insert(next);
         if slot == next {
-            let c = find_commit(&repo, e.commit_id)?;
+            let c = find_commit(repo, e.commit_id)?;
             result.commits.push(BlameCommit {
                 oid: e.commit_id.to_string(),
                 summary: summarize(c.message_raw_sloppy()),
@@ -825,7 +913,7 @@ pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<Fi
         let orig_path = e
             .source_file_name
             .as_ref()
-            .filter(|name| name.as_bstr() != path.as_bstr())
+            .filter(|name| name.as_bstr() != path)
             .map(|name| name.to_str_lossy().into_owned());
         result.hunks.push(BlameHunk {
             start: e.start_in_blamed_file + 1,
@@ -835,11 +923,49 @@ pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<Fi
             orig_path,
         });
     }
+    Ok(())
+}
+
+/// `file_blame` in synchronous form (IPC command and tests).
+pub fn file_blame_blocking(h: &RepoHandle, args: &FileBlameArgs) -> AppResult<FileBlame> {
+    let _span = tracing::info_span!("file_blame").entered();
+    let path = clean_path(&args.path)?;
+    let repo = h.thread_repo();
+    let (rev, entry) = blamed_entry(&repo, args, path.as_ref())?;
+    let mut result = FileBlame {
+        rev: rev.to_string(),
+        path: args.path.clone(),
+        binary: false,
+        too_large: None,
+        lines: Vec::new(),
+        hunks: Vec::new(),
+        commits: Vec::new(),
+    };
+
+    let size = match blame_gate(&repo, entry, args.force == Some(true))? {
+        BlameGate::Open { size } => size,
+        BlameGate::Binary => {
+            result.binary = true;
+            return Ok(result);
+        }
+        BlameGate::TooLarge(too_large) => {
+            result.too_large = Some(too_large);
+            return Ok(result);
+        }
+    };
+
+    let key = blame_key(&rev.to_string(), &args.path);
+    if let Some(hit) = cached_blame(h, &key) {
+        return Ok(hit);
+    }
+    let shallow = shallow_border(&repo);
+    let outcome = run_blame(&repo, &shallow, path.as_ref(), rev)?;
+    collect_hunks(&repo, &shallow, path.as_ref(), &outcome, &mut result)?;
     result.lines = text_lines(&outcome.blob);
     if size <= BLAME_MAX_BYTES as u64 {
         h.cache
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .blames
             .put(key, Arc::new(result.clone()));
     }

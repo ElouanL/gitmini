@@ -6,10 +6,8 @@
 //! only the expansion of the oids, the subject of the commit non-consolidated paths, comparison index HEAD
 //! And the sequencer's account goes through gix.
 use std::path::Path;
-use std::sync::OnceLock;
 
 use gix::bstr::ByteSlice;
-use regex::Regex;
 
 use crate::state::RepoHandle;
 use crate::types::{Oid, OpKind, OpPhase, RepoOpState, StopReason};
@@ -114,13 +112,14 @@ pub fn parse_oid_file(text: &str) -> Option<Oid> {
 /// `Merge branch 'feature' into main`, `Merge remote-tracking branch 'origin/x'`, `Merge tag 'v1'`,
 /// `Merge commit 'abc'`, `Merge branches 'a' and 'b'` (premier nom).
 pub fn parse_merge_msg_incoming(msg: &str) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^Merge (?:remote-tracking )?(?:branch(?:es)?|tag|commit) '([^']+)'")
-            .expect("regex valide")
-    });
-    let first = msg.lines().next()?;
-    re.captures(first).map(|c| c[1].to_string())
+    let rest = msg.lines().next()?.strip_prefix("Merge ")?;
+    let rest = rest.strip_prefix("remote-tracking ").unwrap_or(rest);
+    // `branches` before `branch`: the first keyword that is followed by a quoted name is the one.
+    let quoted = ["branches", "branch", "tag", "commit"]
+        .iter()
+        .find_map(|keyword| rest.strip_prefix(keyword)?.strip_prefix(" '"))?;
+    let (name, _) = quoted.split_once('\'')?;
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// What `detect_kind` deduces from the files present.
@@ -322,6 +321,114 @@ pub fn read_opstate(repo: &RepoHandle) -> Option<RepoOpState> {
     Some(build_state(&git, &files, detected, rebase_ctx_label))
 }
 
+/// The label a rebase shows for its `onto`: the one gitmini memorized if it still fits, else a local branch that points
+/// at it. Only a rebase has one.
+fn rebase_onto_label(
+    git: &gix::Repository,
+    ctx_label: Option<String>,
+    onto: Option<&str>,
+    head_name: Option<&str>,
+) -> Option<String> {
+    ctx_label
+        .filter(|label| label_matches_onto(git, label, onto))
+        .or_else(|| onto.and_then(|o| local_branch_pointing_at(git, o, head_name)))
+}
+
+/// What a merge in progress comes from: the name in `MERGE_MSG`, else the oid in `MERGE_HEAD`.
+fn merge_incoming(f: &GitDirFiles) -> Option<String> {
+    f.merge_msg
+        .as_deref()
+        .and_then(parse_merge_msg_incoming)
+        .or_else(|| f.merge_head.as_deref().and_then(parse_oid_file))
+}
+
+/// The oid on the first line of a file that holds one, abbreviated or not (spaces around it do not count).
+fn hex_oid_of(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|s| is_hex_oid(s))
+        .map(str::to_string)
+}
+
+/// The commit an operation is stopped on, as the files name it (abbreviated or not): where each kind of operation
+/// writes it, then the first line its todo or its `done` list gives.
+fn stopped_hex(f: &GitDirFiles, kind: OpKind) -> Option<String> {
+    let first_todo = || {
+        f.sequencer_todo
+            .as_deref()
+            .and_then(first_todo_oid)
+            .map(str::to_string)
+    };
+    match kind {
+        OpKind::Rebase | OpKind::Am => hex_oid_of(f.stopped_sha.as_deref())
+            .or_else(|| f.rebase_head.as_deref().and_then(parse_oid_file))
+            .or_else(|| hex_oid_of(f.apply_original_commit.as_deref()))
+            .or_else(|| {
+                f.done
+                    .as_deref()
+                    .and_then(last_done_oid)
+                    .map(str::to_string)
+            }),
+        OpKind::CherryPick => f
+            .cherry_pick_head
+            .as_deref()
+            .and_then(parse_oid_file)
+            .or_else(first_todo),
+        OpKind::Revert => f
+            .revert_head
+            .as_deref()
+            .and_then(parse_oid_file)
+            .or_else(first_todo),
+        OpKind::Merge => None,
+    }
+}
+
+/// `step` / `total` of the operation: none for a stale one or a merge.
+fn progress_of(
+    git: &gix::Repository,
+    f: &GitDirFiles,
+    detected: Detected,
+) -> (Option<u32>, Option<u32>) {
+    if detected.stale {
+        return (None, None);
+    }
+    match detected.kind {
+        OpKind::Rebase | OpKind::Am => rebase_progress(f),
+        OpKind::Merge => (None, None),
+        OpKind::CherryPick | OpKind::Revert => sequencer_step_total(git, f),
+    }
+}
+
+/// Whether the `*_HEAD` file of an operation of this `kind` is there.
+fn has_applying_head_of(f: &GitDirFiles, kind: OpKind) -> bool {
+    match kind {
+        OpKind::Rebase => f.rebase_head.is_some(),
+        OpKind::CherryPick => f.cherry_pick_head.is_some(),
+        OpKind::Revert => f.revert_head.is_some(),
+        _ => false,
+    }
+}
+
+/// `phase` / `stopReason` of the operation, from the files, the index and whether the index holds conflicts.
+fn phase_of(
+    git: &gix::Repository,
+    f: &GitDirFiles,
+    detected: Detected,
+    index: Option<&gix::index::File>,
+    has_conflicts: bool,
+) -> (OpPhase, Option<StopReason>) {
+    let has_applying_head = has_applying_head_of(f, detected.kind);
+    let index_differs_from_head =
+        has_applying_head && !has_conflicts && index_differs_from_head_tree(git, index);
+    classify_phase(PhaseInput {
+        kind: detected.kind,
+        stale: detected.stale,
+        has_conflicts,
+        has_applying_head,
+        index_differs_from_head,
+        edit_stop: f.amend,
+    })
+}
+
 fn build_state(
     git: &gix::Repository,
     f: &GitDirFiles,
@@ -333,7 +440,7 @@ fn build_state(
 
     // Non-consolidated paths (index, stages 1 to 3).
     let index = open_index(git);
-    let conflicted_paths = index.as_ref().map(unmerged_paths).unwrap_or_default();
+    let conflicted_paths = index.as_ref().map_or_else(Vec::new, unmerged_paths);
     let has_conflicts = !conflicted_paths.is_empty();
 
     // headName / onto / ontoLabel / incoming
@@ -351,104 +458,28 @@ fn build_state(
         None
     };
     let onto_label = if kind == OpKind::Rebase {
-        ctx_label
-            .filter(|label| label_matches_onto(git, label, onto.as_deref()))
-            .or_else(|| {
-                onto.as_deref()
-                    .and_then(|o| local_branch_pointing_at(git, o, head_name.as_deref()))
-            })
+        rebase_onto_label(git, ctx_label, onto.as_deref(), head_name.as_deref())
     } else {
         None
     };
-    let merge_head = f.merge_head.as_deref().and_then(parse_oid_file);
-    let incoming = (kind == OpKind::Merge)
-        .then(|| {
-            f.merge_msg
-                .as_deref()
-                .and_then(parse_merge_msg_incoming)
-                .or_else(|| merge_head.clone())
-        })
-        .flatten();
+    let incoming = if kind == OpKind::Merge {
+        merge_incoming(f)
+    } else {
+        None
+    };
 
     // stoppedAt / currentSummary
-    let stopped_hex: Option<String> = match kind {
-        OpKind::Rebase | OpKind::Am => f
-            .stopped_sha
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| is_hex_oid(s))
-            .map(str::to_string)
-            .or_else(|| f.rebase_head.as_deref().and_then(parse_oid_file))
-            .or_else(|| {
-                f.apply_original_commit
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| is_hex_oid(s))
-                    .map(str::to_string)
-            })
-            .or_else(|| {
-                f.done
-                    .as_deref()
-                    .and_then(last_done_oid)
-                    .map(str::to_string)
-            }),
-        OpKind::CherryPick => f
-            .cherry_pick_head
-            .as_deref()
-            .and_then(parse_oid_file)
-            .or_else(|| {
-                f.sequencer_todo
-                    .as_deref()
-                    .and_then(first_todo_oid)
-                    .map(str::to_string)
-            }),
-        OpKind::Revert => f
-            .revert_head
-            .as_deref()
-            .and_then(parse_oid_file)
-            .or_else(|| {
-                f.sequencer_todo
-                    .as_deref()
-                    .and_then(first_todo_oid)
-                    .map(str::to_string)
-            }),
-        OpKind::Merge => None,
-    };
     let stopped_id = if detected.stale {
         None
     } else {
-        stopped_hex.as_deref().and_then(|h| expand_oid(git, h))
+        stopped_hex(f, kind).and_then(|h| expand_oid(git, &h))
     };
     let current_summary = stopped_id.and_then(|id| commit_subject(git, id));
 
     // step / total
-    let (step, total) = if detected.stale {
-        (None, None)
-    } else {
-        match kind {
-            OpKind::Rebase | OpKind::Am => rebase_progress(f),
-            OpKind::Merge => (None, None),
-            OpKind::CherryPick | OpKind::Revert => sequencer_step_total(git, f),
-        }
-    };
+    let (step, total) = progress_of(git, f, detected);
 
-    // phase / stopReason
-    let has_applying_head = match kind {
-        OpKind::Rebase => f.rebase_head.is_some(),
-        OpKind::CherryPick => f.cherry_pick_head.is_some(),
-        OpKind::Revert => f.revert_head.is_some(),
-        _ => false,
-    };
-    let index_differs_from_head =
-        has_applying_head && !has_conflicts && index_differs_from_head_tree(git, index.as_ref());
-    let (phase, stop_reason) = classify_phase(PhaseInput {
-        kind,
-        stale: detected.stale,
-        has_conflicts,
-        has_applying_head,
-        index_differs_from_head,
-        edit_stop: f.amend,
-    });
+    let (phase, stop_reason) = phase_of(git, f, detected, index.as_ref(), has_conflicts);
 
     RepoOpState {
         kind,
@@ -469,7 +500,9 @@ fn build_state(
 
 /// Index read from the disc (never the shared snapshot of gix, which only refreshes at mtime).
 pub fn open_index(git: &gix::Repository) -> Option<gix::index::File> {
-    git.open_index().ok()
+    git.open_index()
+        .inspect_err(|err| tracing::debug!(%err, "the index could not be read"))
+        .ok()
 }
 
 /// Paths having at least one entry to stages 1 to 3, sorted (bytes), without duplicates.
@@ -559,9 +592,9 @@ pub fn commit_subject(git: &gix::Repository, id: gix::ObjectId) -> Option<String
     Some(msg.summary().to_str_lossy().into_owned())
 }
 
-/// The wording memorized by gitmini vaut-il still for this rebase? If `label` means a ref (branch, remote branch,
-/// tag) which does not point to `onto`, the context dates from a previous rebase (completed or abandoned out of gitmini): on
-/// A wording that is not a ref (Oid Abbreviated, Description) is kept.
+/// Does the wording memorized by gitmini still fit this rebase? If `label` names a ref (branch, remote branch, tag)
+/// which does not point at `onto`, the context dates from a previous rebase (completed or abandoned outside gitmini):
+/// it is dropped. A wording that is not a ref (abbreviated oid, description) is kept.
 fn label_matches_onto(git: &gix::Repository, label: &str, onto: Option<&str>) -> bool {
     let Some(onto) = onto.and_then(|o| gix::ObjectId::from_hex(o.as_bytes()).ok()) else {
         return true;
@@ -618,7 +651,8 @@ mod tests {
 
     #[test]
     fn counts_steps_ignoring_comments_and_exec() {
-        let todo = "pick abc1234 un\n# commentaire\n\nexec git commit --amend\nx echo\nfixup def5678 deux\ndrop 0123456 trois\n";
+        let todo = "pick abc1234 un\n# commentaire\n\nexec git commit --amend\n\
+                    x echo\nfixup def5678 deux\ndrop 0123456 trois\n";
         assert_eq!(count_steps(todo), 3);
         assert_eq!(count_steps(""), 0);
         assert_eq!(count_steps("# Rebase\n"), 0);
@@ -696,7 +730,20 @@ mod tests {
             parse_merge_msg_incoming("Merge branches 'a' and 'b'\n"),
             Some("a".into())
         );
+        assert_eq!(
+            parse_merge_msg_incoming("Merge remote-tracking tag 'v1'\n"),
+            Some("v1".into())
+        );
         assert_eq!(parse_merge_msg_incoming("Integrate feature\n"), None);
+        assert_eq!(
+            parse_merge_msg_incoming("Merge pull request #1 from a/b\n"),
+            None
+        );
+        // the name must be quoted, closed and not empty, on the first line
+        assert_eq!(parse_merge_msg_incoming("Merge branch ''\n"), None);
+        assert_eq!(parse_merge_msg_incoming("Merge branch 'open\n"), None);
+        assert_eq!(parse_merge_msg_incoming("Merge branch feature\n"), None);
+        assert_eq!(parse_merge_msg_incoming("Merge\nbranch 'feature'\n"), None);
         assert_eq!(parse_merge_msg_incoming(""), None);
     }
 
@@ -732,6 +779,10 @@ mod tests {
         let mut f = files();
         f.merge_head = Some("x".into());
         assert_eq!(detect_kind(&f).unwrap().kind, OpKind::Merge);
+    }
+
+    #[test]
+    fn sequencer_kinds_follow_the_table() {
         // cherry-pick: CHERRY_PICK_HEAD, or todo that starts with pick / p
         let mut f = files();
         f.cherry_pick_head = Some("x".into());

@@ -145,9 +145,10 @@ where
         drop(cell); // the appellant only waits on his receiver
     }
     // `wait_for` returns the value as soon as it exists.
+    let interrupted = || AppError::internal("Calculation of the interrupted status.");
     match rx.wait_for(|v| v.is_some()).await {
-        Ok(v) => v.clone().expect("published value"),
-        Err(_) => Err(AppError::internal("Calculation of the interrupted status.")),
+        Ok(v) => v.clone().unwrap_or_else(|| Err(interrupted())),
+        Err(_) => Err(interrupted()),
     }
 }
 
@@ -203,6 +204,22 @@ pub enum Ev {
 }
 
 impl Ev {
+    /// A change of HEAD → index that is neither a rename nor a copy.
+    fn staged(
+        path: BString,
+        kind: ChangeKind,
+        head_mode: Option<u32>,
+        index_mode: Option<u32>,
+    ) -> Ev {
+        Ev::Staged {
+            path,
+            kind,
+            old_path: None,
+            head_mode,
+            index_mode,
+        }
+    }
+
     /// `(chemin, est un gitlink)` of a follow-up event (never for a non-follow-up).
     fn path_and_gitlink(&self) -> Option<(BString, bool)> {
         match self {
@@ -384,9 +401,9 @@ pub(crate) fn rename_rewrites() -> gix::diff::Rewrites {
     }
 }
 
-/// Facts about the status (HEAD → index, index → worktree, not followed one by one). `untracked_cap`: number of not followed
-/// (`None` = all); Boolean is `true` if unfollowed ones have been discarded. `with_untracked: false` does not even
-/// walk the worktree for unfollowed files.
+/// Facts about the status (HEAD → index, index → worktree, not followed one by one). `untracked_cap`: number of not
+/// followed (`None` = all); Boolean is `true` if unfollowed ones have been discarded. `with_untracked: false` does not
+/// even walk the worktree for unfollowed files.
 fn gather_events(
     repo: &gix::Repository,
     untracked_cap: Option<usize>,
@@ -563,158 +580,164 @@ pub fn tracked_dirty_paths(h: &RepoHandle, limit: usize) -> AppResult<Vec<String
 }
 
 fn convert_item(item: gix::status::Item, index: &gix::index::File, out: &mut Vec<Ev>) {
+    match item {
+        gix::status::Item::TreeIndex(change) => out.extend(staged_event(change, index)),
+        gix::status::Item::IndexWorktree(item) => convert_index_worktree(item, out),
+    }
+}
+
+/// Whether entry `i` of the index is an intent-to-add one (`git add -N`).
+fn is_intent_to_add(index: &gix::index::File, i: usize) -> bool {
+    index
+        .entries()
+        .get(i)
+        .is_some_and(|e| e.flags.contains(gix::index::entry::Flags::INTENT_TO_ADD))
+}
+
+/// HEAD → index: what staging did to a path (nothing is told of an intent-to-add entry).
+fn staged_event(change: gix::diff::index::Change, index: &gix::index::File) -> Option<Ev> {
     use gix::diff::index::ChangeRef;
+    Some(match change {
+        // `git add -N`: visible side worktree only
+        ChangeRef::Addition { index: i, .. } if is_intent_to_add(index, i) => return None,
+        ChangeRef::Addition {
+            location,
+            entry_mode,
+            ..
+        } => Ev::staged(
+            location.into_owned(),
+            ChangeKind::Added,
+            None,
+            Some(entry_mode.bits()),
+        ),
+        ChangeRef::Deletion {
+            location,
+            entry_mode,
+            ..
+        } => Ev::staged(
+            location.into_owned(),
+            ChangeKind::Deleted,
+            Some(entry_mode.bits()),
+            None,
+        ),
+        ChangeRef::Modification {
+            location,
+            previous_entry_mode,
+            entry_mode,
+            ..
+        } => Ev::staged(
+            location.into_owned(),
+            modification_kind(previous_entry_mode.bits(), entry_mode.bits()),
+            Some(previous_entry_mode.bits()),
+            Some(entry_mode.bits()),
+        ),
+        ChangeRef::Rewrite {
+            source_location,
+            source_entry_mode,
+            location,
+            entry_mode,
+            copy,
+            ..
+        } => Ev::Staged {
+            path: location.into_owned(),
+            kind: if copy {
+                ChangeKind::Copied
+            } else {
+                ChangeKind::Renamed
+            },
+            old_path: Some(source_location.into_owned()),
+            head_mode: Some(source_entry_mode.bits()),
+            index_mode: Some(entry_mode.bits()),
+        },
+    })
+}
+
+/// Index → worktree: what the disk holds that the index does not.
+fn convert_index_worktree(item: gix::status::index_worktree::Item, out: &mut Vec<Ev>) {
     use gix::status::index_worktree::Item as WtItem;
     match item {
-        gix::status::Item::TreeIndex(change) => match change {
-            ChangeRef::Addition {
-                location,
-                index: i,
-                entry_mode,
-                ..
-            } => {
-                if index
-                    .entries()
-                    .get(i)
-                    .is_some_and(|e| e.flags.contains(gix::index::entry::Flags::INTENT_TO_ADD))
-                {
-                    return; // `git add -N`: visible side worktree only
-                }
-                out.push(Ev::Staged {
-                    path: location.into_owned(),
-                    kind: ChangeKind::Added,
-                    old_path: None,
-                    head_mode: None,
-                    index_mode: Some(entry_mode.bits()),
-                });
-            }
-            ChangeRef::Deletion {
-                location,
-                entry_mode,
-                ..
-            } => out.push(Ev::Staged {
-                path: location.into_owned(),
-                kind: ChangeKind::Deleted,
-                old_path: None,
-                head_mode: Some(entry_mode.bits()),
-                index_mode: None,
-            }),
-            ChangeRef::Modification {
-                location,
-                previous_entry_mode,
-                entry_mode,
-                ..
-            } => out.push(Ev::Staged {
-                path: location.into_owned(),
-                kind: modification_kind(previous_entry_mode.bits(), entry_mode.bits()),
-                old_path: None,
-                head_mode: Some(previous_entry_mode.bits()),
-                index_mode: Some(entry_mode.bits()),
-            }),
-            ChangeRef::Rewrite {
-                source_location,
-                source_entry_mode,
-                location,
-                entry_mode,
-                copy,
-                ..
-            } => {
-                out.push(Ev::Staged {
-                    path: location.into_owned(),
-                    kind: if copy {
-                        ChangeKind::Copied
-                    } else {
-                        ChangeKind::Renamed
-                    },
-                    old_path: Some(source_location.into_owned()),
-                    head_mode: Some(source_entry_mode.bits()),
-                    index_mode: Some(entry_mode.bits()),
-                });
-            }
-        },
-        gix::status::Item::IndexWorktree(item) => match item {
-            WtItem::Modification {
-                entry,
-                rela_path,
-                status,
-                ..
-            } => {
-                let index_mode = entry.mode.bits();
-                match status {
-                    EntryStatus::Conflict { entries, .. } => out.push(Ev::Conflict {
-                        path: rela_path,
-                        kind: conflict_kind(
-                            entries[0].is_some(),
-                            entries[1].is_some(),
-                            entries[2].is_some(),
-                        ),
-                    }),
-                    EntryStatus::Change(Change::Removed) => out.push(Ev::Unstaged {
-                        path: rela_path,
-                        kind: ChangeKind::Deleted,
-                        index_mode: Some(index_mode),
-                        worktree_mode: None,
-                    }),
-                    EntryStatus::Change(Change::Type { worktree_mode }) => out.push(Ev::Unstaged {
-                        path: rela_path,
-                        kind: ChangeKind::Typechange,
-                        index_mode: Some(index_mode),
-                        worktree_mode: Some(worktree_mode.bits()),
-                    }),
-                    EntryStatus::Change(Change::Modification {
-                        executable_bit_changed,
-                        ..
-                    }) => {
-                        let wt_mode = if executable_bit_changed {
-                            Some(if index_mode == MODE_EXEC {
-                                MODE_FILE
-                            } else {
-                                MODE_EXEC
-                            })
-                        } else {
-                            Some(index_mode)
-                        };
-                        out.push(Ev::Unstaged {
-                            path: rela_path,
-                            kind: ChangeKind::Modified,
-                            index_mode: Some(index_mode),
-                            worktree_mode: wt_mode,
-                        });
-                    }
-                    EntryStatus::Change(Change::SubmoduleModification(_)) => {
-                        out.push(Ev::Unstaged {
-                            path: rela_path,
-                            kind: ChangeKind::Modified,
-                            index_mode: Some(index_mode),
-                            worktree_mode: Some(index_mode),
-                        })
-                    }
-                    EntryStatus::IntentToAdd => out.push(Ev::Unstaged {
-                        path: rela_path,
-                        kind: ChangeKind::Added,
-                        index_mode: Some(index_mode),
-                        worktree_mode: Some(index_mode),
-                    }),
-                    EntryStatus::NeedsUpdate(_) => {}
-                }
-            }
-            WtItem::DirectoryContents { entry, .. } => {
-                if matches!(entry.status, gix::dir::entry::Status::Untracked) {
-                    let mut path = entry.rela_path;
-                    // repository nested: git the list as `dir/`
-                    if matches!(
-                        entry.disk_kind,
-                        Some(gix::dir::entry::Kind::Directory | gix::dir::entry::Kind::Repository)
-                    ) && !path.ends_with(b"/")
-                    {
-                        path.push(b'/');
-                    }
-                    out.push(Ev::Untracked { path });
-                }
-            }
-            WtItem::Rewrite { .. } => {} // deactivated: worktree side renaming = deleted + untracked
-        },
+        WtItem::Modification {
+            entry,
+            rela_path,
+            status,
+            ..
+        } => convert_worktree_modification(rela_path, entry.mode.bits(), status, out),
+        WtItem::DirectoryContents { entry, .. } => convert_untracked(entry, out),
+        WtItem::Rewrite { .. } => {} // deactivated: worktree side renaming = deleted + untracked
     }
+}
+
+/// Mode of a file whose content or executable bit changed on disk: the other of the two file modes when the bit did.
+fn worktree_mode_of_modified(index_mode: u32, executable_bit_changed: bool) -> u32 {
+    match (executable_bit_changed, index_mode == MODE_EXEC) {
+        (false, _) => index_mode,
+        (true, true) => MODE_FILE,
+        (true, false) => MODE_EXEC,
+    }
+}
+
+/// A tracked path (`index_mode` in the index) that is in conflict, or differs on disk.
+fn convert_worktree_modification(
+    path: BString,
+    index_mode: u32,
+    status: EntryStatus<(), gix::submodule::Status>,
+    out: &mut Vec<Ev>,
+) {
+    let (kind, worktree_mode) = match status {
+        EntryStatus::Conflict { entries, .. } => {
+            out.push(Ev::Conflict {
+                path,
+                kind: conflict_kind(
+                    entries[0].is_some(),
+                    entries[1].is_some(),
+                    entries[2].is_some(),
+                ),
+            });
+            return;
+        }
+        EntryStatus::Change(Change::Removed) => (ChangeKind::Deleted, None),
+        EntryStatus::Change(Change::Type { worktree_mode }) => {
+            (ChangeKind::Typechange, Some(worktree_mode.bits()))
+        }
+        EntryStatus::Change(Change::Modification {
+            executable_bit_changed,
+            ..
+        }) => (
+            ChangeKind::Modified,
+            Some(worktree_mode_of_modified(
+                index_mode,
+                executable_bit_changed,
+            )),
+        ),
+        EntryStatus::Change(Change::SubmoduleModification(_)) => {
+            (ChangeKind::Modified, Some(index_mode))
+        }
+        EntryStatus::IntentToAdd => (ChangeKind::Added, Some(index_mode)),
+        EntryStatus::NeedsUpdate(_) => return,
+    };
+    out.push(Ev::Unstaged {
+        path,
+        kind,
+        index_mode: Some(index_mode),
+        worktree_mode,
+    });
+}
+
+/// An entry of the directory walk: only the untracked ones count.
+fn convert_untracked(entry: gix::dir::Entry, out: &mut Vec<Ev>) {
+    if !matches!(entry.status, gix::dir::entry::Status::Untracked) {
+        return;
+    }
+    let mut path = entry.rela_path;
+    // repository nested: git the list as `dir/`
+    if matches!(
+        entry.disk_kind,
+        Some(gix::dir::entry::Kind::Directory | gix::dir::entry::Kind::Repository)
+    ) && !path.ends_with(b"/")
+    {
+        path.push(b'/');
+    }
+    out.push(Ev::Untracked { path });
 }
 
 /// `(upstream, ahead, behind)` of the current branch. `upstream` is only provided if the tracking ref exists;
@@ -961,7 +984,8 @@ mod tests {
             call(owner).await
         };
         // A (t=0) starts calculation 1 (set at t=100). B (t=10) and C (t=20) arrive during : they share the
-        // calculation 2 (t=100 → 200). D (t=150) arrives during calculation 2: it waits for calculation 3 (t=200 → 300).
+        // calculation 2 (t=100 → 200). D (t=150) arrives during calculation 2: it waits for calculation 3
+        // (t=200 → 300).
         let (a, b, c, d) = tokio::join!(
             at(0, owner.clone()),
             at(10, owner.clone()),

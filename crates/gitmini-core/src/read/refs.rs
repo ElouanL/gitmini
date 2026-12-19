@@ -3,15 +3,14 @@
 //!
 //! Play gix only, in `spawn_blocking`, on a `gix::Repository` **rereaded from disk** (`fresh_repo`):
 //! the config (upstreams, remotes) changes in session progress.
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use gix::bstr::ByteSlice;
-use regex::Regex;
 use serde::Deserialize;
 use specta::Type;
 
-use crate::cache::StashMeta;
+use crate::cache::{RepoCache, StashMeta};
 use crate::error::{AppError, AppResult, ErrorCode, gix_err};
 use crate::read::status::RepoArgs;
 use crate::state::{AppState, RepoHandle};
@@ -185,9 +184,15 @@ fn short_ref(full: &str) -> &str {
         .unwrap_or(full)
 }
 
+/// The handle's cache. It only holds values that are read again when missing, so a poisoned lock (a panic while it was
+/// held) is no reason to refuse the next caller.
+fn cache_of(h: &RepoHandle) -> MutexGuard<'_, RepoCache> {
+    h.cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Author date of a commit (`GraphRow.time` is also the author date).
 fn author_time(h: &RepoHandle, repo: &gix::Repository, id: gix::ObjectId) -> i64 {
-    if let Some(t) = h.cache.lock().unwrap().author_times.get(&id) {
+    if let Some(t) = cache_of(h).author_times.get(&id) {
         return *t;
     }
     let t = repo
@@ -195,7 +200,7 @@ fn author_time(h: &RepoHandle, repo: &gix::Repository, id: gix::ObjectId) -> i64
         .ok()
         .and_then(|c| c.author().ok().map(|a| a.seconds()))
         .unwrap_or(0);
-    h.cache.lock().unwrap().author_times.put(id, t); // a commit is immutable: never invalidated
+    cache_of(h).author_times.put(id, t); // a commit is immutable: never invalidated
     t
 }
 
@@ -215,33 +220,46 @@ pub async fn refs_snapshot(repo: &Arc<RepoHandle>) -> AppResult<RefsSnapshot> {
     tokio::task::spawn_blocking(move || refs_snapshot_blocking(&repo)).await?
 }
 
+/// What `HEAD` is: a branch, a commit, or a branch that has no commit yet.
+fn head_kind_of(head: &gix::Head<'_>) -> RefsHead {
+    use gix::head::Kind;
+    match &head.kind {
+        Kind::Unborn(name) => RefsHead::Unborn {
+            name: name.shorten().to_string(),
+        },
+        Kind::Detached { target, peeled } => RefsHead::Detached {
+            oid: peeled.unwrap_or(*target).to_string(),
+        },
+        Kind::Symbolic(reference) => RefsHead::Branch {
+            name: reference.name.shorten().to_string(),
+        },
+    }
+}
+
 pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
     let _span = tracing::info_span!("refs").entered();
     let repo = fresh_repo(h)?;
-    let head = repo.head().map_err(gix_err)?;
-    let head_short = head.referent_name().map(|n| n.shorten().to_string());
-    let head_kind = if head.is_unborn() {
-        RefsHead::Unborn {
-            name: head_short.clone().unwrap_or_else(|| "main".into()),
-        }
-    } else if head.is_detached() {
-        RefsHead::Detached {
-            oid: head.id().map(|i| i.to_string()).unwrap_or_default(),
-        }
-    } else {
-        RefsHead::Branch {
-            name: head_short.clone().unwrap_or_default(),
-        }
-    };
+    let head_kind = head_kind_of(&repo.head().map_err(gix_err)?);
     let current = match &head_kind {
-        RefsHead::Branch { name } => Some(name.clone()),
+        RefsHead::Branch { name } => Some(name.as_str()),
         _ => None,
     };
-    drop(head);
-
     let platform = repo.references().map_err(gix_err)?;
+    Ok(RefsSnapshot {
+        local: local_branches(h, &repo, &platform, current)?,
+        remote: remote_branches(&repo, &platform)?,
+        tags: tags_of(&platform)?,
+        head: head_kind,
+    })
+}
 
-    // branches locales
+/// The local branches, the current one (`current`) first, then by name.
+fn local_branches(
+    h: &RepoHandle,
+    repo: &gix::Repository,
+    platform: &gix::reference::iter::Platform<'_>,
+    current: Option<&str>,
+) -> AppResult<Vec<BranchInfo>> {
     let mut local: Vec<BranchInfo> = Vec::new();
     for r in platform.local_branches().map_err(gix_err)?.flatten() {
         let full = r.name().as_bstr().to_string();
@@ -253,7 +271,7 @@ pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
         let mut r = r;
         let Ok(id) = r.peel_to_id() else { continue };
         let id = id.detach();
-        let upstream = resolve_upstream(&repo, full_name.as_ref()).map(|up| {
+        let upstream = resolve_upstream(repo, full_name.as_ref()).map(|up| {
             let counts = up
                 .tip
                 .and_then(|tip| crate::read::log::ahead_behind(h, id, tip));
@@ -266,12 +284,12 @@ pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
             }
         });
         local.push(BranchInfo {
-            is_head: current.as_deref() == Some(name.as_str()),
+            is_head: current == Some(name.as_str()),
             name,
             full_ref: full,
             oid: oid_hex(id),
             upstream,
-            tip_date: author_time(h, &repo, id),
+            tip_date: author_time(h, repo, id),
         });
     }
     local.sort_by(|a, b| {
@@ -280,8 +298,14 @@ pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.name.cmp(&b.name))
     });
+    Ok(local)
+}
 
-    // Remote branches (`HEAD` hidden remote)
+/// The remote branches (a remote's `HEAD` is hidden), by remote then name.
+fn remote_branches(
+    repo: &gix::Repository,
+    platform: &gix::reference::iter::Platform<'_>,
+) -> AppResult<Vec<RemoteBranchInfo>> {
     let remote_names: Vec<String> = {
         let mut v: Vec<String> = repo
             .remote_names()
@@ -315,8 +339,11 @@ pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.name.cmp(&b.name))
     });
+    Ok(remote)
+}
 
-    // tags (read only)
+/// The tags (read only), by decreasing version.
+fn tags_of(platform: &gix::reference::iter::Platform<'_>) -> AppResult<Vec<TagInfo>> {
     let mut tags: Vec<TagInfo> = Vec::new();
     for r in platform.tags().map_err(gix_err)?.flatten() {
         let full = r.name().as_bstr().to_string();
@@ -335,13 +362,7 @@ pub fn refs_snapshot_blocking(h: &RepoHandle) -> AppResult<RefsSnapshot> {
         });
     }
     tags.sort_by(|a, b| tag_order(&a.name, &b.name));
-
-    Ok(RefsSnapshot {
-        head: head_kind,
-        local,
-        remote,
-        tags,
-    })
+    Ok(tags)
 }
 
 /// `origin/feature/x` → (`origin`, `feature/x`), taking into account the deductions whose name contains `/`.
@@ -559,6 +580,39 @@ fn walk_range(
     Ok(out)
 }
 
+/// The commit `branch` names, or the one HEAD points at when there is no `branch`.
+fn compare_tip(repo: &gix::Repository, branch: Option<&str>) -> AppResult<gix::ObjectId> {
+    if let Some(b) = branch {
+        return resolve_commit(repo, b, "branch");
+    }
+    let head = repo.head().map_err(gix_err)?;
+    let id = head
+        .id()
+        .map(|i| i.detach())
+        .ok_or_else(|| AppError::not_found("ref", "No commit on the current branch."))?;
+    peel_to_commit(repo, id)
+        .ok_or_else(|| AppError::not_found("ref", "HEAD does not point at a commit."))
+}
+
+/// The message a merge of `target` into `branch` (absent: the current branch) would get by default.
+fn merge_message_for(repo: &gix::Repository, branch: Option<&str>, target: &str) -> String {
+    let into = match branch {
+        Some(b) => Some(short_ref(b).to_string()),
+        None => repo
+            .head()
+            .ok()
+            .and_then(|hd| hd.referent_name().map(|n| n.shorten().to_string())),
+    };
+    let kind = target_kind(repo, target);
+    default_merge_message(
+        kind == TargetKind::RemoteBranch,
+        kind == TargetKind::Tag,
+        kind == TargetKind::Commit,
+        target,
+        into.as_deref(),
+    )
+}
+
 pub fn branch_compare_blocking(
     h: &RepoHandle,
     branch: Option<&str>,
@@ -566,18 +620,7 @@ pub fn branch_compare_blocking(
 ) -> AppResult<BranchCompare> {
     let _span = tracing::info_span!("branch_compare").entered();
     let repo = fresh_repo(h)?;
-    let branch_oid = match branch {
-        Some(b) => resolve_commit(&repo, b, "branch")?,
-        None => {
-            let head = repo.head().map_err(gix_err)?;
-            let id = head
-                .id()
-                .map(|i| i.detach())
-                .ok_or_else(|| AppError::not_found("ref", "No commit on the current branch."))?;
-            peel_to_commit(&repo, id)
-                .ok_or_else(|| AppError::not_found("ref", "HEAD does not point at a commit."))?
-        }
-    };
+    let branch_oid = compare_tip(&repo, branch)?;
     let target_oid = resolve_commit(&repo, target, "target")?;
 
     let merge_base = repo
@@ -606,7 +649,10 @@ pub fn branch_compare_blocking(
         .take(COMPARE_COMMITS_LIMIT)
         .map(|(id, _)| CompareCommit {
             oid: oid_hex(*id),
-            summary: crate::read::opstate::commit_subject(&repo, *id).unwrap_or_default(),
+            summary: crate::read::opstate::commit_subject(&repo, *id).unwrap_or_else(|| {
+                tracing::debug!(%id, "the subject of a commit of the range could not be read");
+                String::new()
+            }),
             pushed: pushed_set.contains(id),
         })
         .collect();
@@ -614,22 +660,6 @@ pub fn branch_compare_blocking(
     let dirty = crate::read::status::tracked_dirty_paths(h, 1)
         .map(|p| !p.is_empty())
         .unwrap_or(false);
-
-    let into = match branch {
-        Some(b) => Some(short_ref(b).to_string()),
-        None => repo
-            .head()
-            .ok()
-            .and_then(|hd| hd.referent_name().map(|n| n.shorten().to_string())),
-    };
-    let kind = target_kind(&repo, target);
-    let default_merge_message = default_merge_message(
-        kind == TargetKind::RemoteBranch,
-        kind == TargetKind::Tag,
-        kind == TargetKind::Commit,
-        target,
-        into.as_deref(),
-    );
 
     Ok(BranchCompare {
         branch_oid: oid_hex(branch_oid),
@@ -641,7 +671,7 @@ pub fn branch_compare_blocking(
         merges,
         pushed,
         dirty,
-        default_merge_message,
+        default_merge_message: merge_message_for(&repo, branch, target),
     })
 }
 
@@ -664,19 +694,14 @@ pub fn count_range(
     Ok(n)
 }
 
-/// `candidates` (= `target..branch`) commits that can be reached from a `refs/remotes/*` ref.
-fn pushed_commits(
-    repo: &gix::Repository,
-    candidates: &HashSet<gix::ObjectId>,
-    target: gix::ObjectId,
-) -> AppResult<HashSet<gix::ObjectId>> {
+/// The distinct tips of the remote-tracking branches (`refs/remotes/*`, but a remote's `HEAD`).
+fn remote_tips(repo: &gix::Repository) -> AppResult<Vec<gix::ObjectId>> {
     let mut tips: Vec<gix::ObjectId> = Vec::new();
     let platform = repo.references().map_err(gix_err)?;
-    for r in platform.remote_branches().map_err(gix_err)?.flatten() {
+    for mut r in platform.remote_branches().map_err(gix_err)?.flatten() {
         if r.name().as_bstr().ends_with(b"/HEAD") {
             continue;
         }
-        let mut r = r;
         if let Ok(id) = r.peel_to_id() {
             let id = id.detach();
             if !tips.contains(&id) {
@@ -684,6 +709,16 @@ fn pushed_commits(
             }
         }
     }
+    Ok(tips)
+}
+
+/// `candidates` (= `target..branch`) commits that can be reached from a `refs/remotes/*` ref.
+fn pushed_commits(
+    repo: &gix::Repository,
+    candidates: &HashSet<gix::ObjectId>,
+    target: gix::ObjectId,
+) -> AppResult<HashSet<gix::ObjectId>> {
+    let tips = remote_tips(repo)?;
     let mut out = HashSet::new();
     if tips.is_empty() || candidates.is_empty() {
         return Ok(out);
@@ -723,12 +758,13 @@ pub async fn stash_entries(repo: &Arc<RepoHandle>) -> AppResult<Vec<StashEntry>>
 
 /// Original branch of a message from stash (`WIP on feature: abc Fix`, `On feature: msg`); `None` for `(no branch)`.
 pub fn parse_stash_branch(message: &str) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^(?:WIP on|On) (\(no branch\)|[^\s:]+):").expect("regex valide")
-    });
-    let name = re.captures(message)?.get(1)?.as_str();
-    (name != "(no branch)").then(|| name.to_string())
+    let rest = message
+        .strip_prefix("WIP on ")
+        .or_else(|| message.strip_prefix("On "))?;
+    let (name, _) = rest.split_once(':')?;
+    let is_branch =
+        !name.is_empty() && !name.contains(char::is_whitespace) && name != "(no branch)";
+    is_branch.then(|| name.to_string())
 }
 
 pub fn stash_entries_blocking(h: &RepoHandle) -> AppResult<Vec<StashEntry>> {
@@ -764,16 +800,12 @@ pub fn stash_entries_blocking(h: &RepoHandle) -> AppResult<Vec<StashEntry>> {
     for (index, raw) in raws.into_iter().enumerate() {
         let hex = oid_hex(raw.oid);
         let meta = {
-            let cached = h.cache.lock().unwrap().stash_meta.get(&hex).cloned();
+            let cached = cache_of(h).stash_meta.get(&hex).cloned();
             match cached {
                 Some(m) => m,
                 None => {
                     let m = read_stash_meta(&repo, raw.oid);
-                    h.cache
-                        .lock()
-                        .unwrap()
-                        .stash_meta
-                        .put(hex.clone(), m.clone());
+                    cache_of(h).stash_meta.put(hex.clone(), m.clone());
                     m
                 }
             }
@@ -929,12 +961,6 @@ pub fn remote_infos(repo: &gix::Repository, base: &str) -> Vec<RemoteInfo> {
     out
 }
 
-/// For testing: index of branches by name.
-#[allow(dead_code)]
-pub(crate) fn by_name(local: &[BranchInfo]) -> HashMap<&str, &BranchInfo> {
-    local.iter().map(|b| (b.name.as_str(), b)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -986,6 +1012,12 @@ mod tests {
         assert_eq!(parse_stash_branch("WIP on (no branch): abc1234 Fix"), None);
         assert_eq!(parse_stash_branch("On (no branch): x"), None);
         assert_eq!(parse_stash_branch("message libre"), None);
+        // a name has no space, is not empty, and is followed by a colon
+        assert_eq!(parse_stash_branch("On a b: x"), None);
+        assert_eq!(parse_stash_branch("On : x"), None);
+        assert_eq!(parse_stash_branch("WIP on feature"), None);
+        assert_eq!(parse_stash_branch("On (no branch) x: y"), None);
+        assert_eq!(parse_stash_branch("On (odd): x"), Some("(odd)".into()));
     }
 
     #[test]
