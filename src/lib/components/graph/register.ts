@@ -3,7 +3,7 @@
 //   - drag and drop branch by Pointer Events (menu `graph-drop-menu`);
 //   - part `graph` of the `window.__gitmini` test deck (build e2e);
 //   - action `graph.search` (Mod+F, toolbar-search-btn): opens the bar or, if it is open, returns the focus to the field;
-//   - action `graph.filter` (toolbar-filter-btn): same for the filter bar, which dims the commits that do not match.
+//   - action `graph.filter` (funnel of the AUTHOR column): opens the author filter, which dims the commits of the other authors.
 // The context menu entries of this domain (copy, checkout, create a branch...) are those of the base (menus/builtin.ts):
 // The scripts (merge, rebase, cherry-pick, revert, stash...) are added by the flow domains on the same menus.
 import { registerAction } from '$lib/actions/registry';
@@ -41,11 +41,17 @@ registerAction({
   disabledReason: (ctx) => (ctx.repoId === null ? t('action.noRepo') : null),
   run: (ctx) => {
     ctx.ui.closeCenter();
-    if (ctx.graph.filterOpen) {
-      const input = document.querySelector<HTMLInputElement>('[data-testid="graph-filter-author"]');
+    if (!ctx.graph.filterOpen) {
+      ctx.graph.filterOpen = true;
+      return;
+    }
+    // Already open: the shortcut closes the popover from its field, and brings the focus back to the field from anywhere else.
+    const input = document.querySelector<HTMLInputElement>('[data-testid="graph-filter-input"]');
+    if (input && document.activeElement === input) ctx.graph.closeFilter();
+    else {
       input?.focus();
       input?.select();
-    } else ctx.graph.filterOpen = true;
+    }
   },
 });
 

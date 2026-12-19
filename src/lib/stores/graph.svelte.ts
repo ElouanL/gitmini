@@ -52,7 +52,7 @@ export class GraphStore {
   selection = $state.raw<Selection>({ kind: 'none' });
   searchOpen = $state(false);
   searchQuery = $state('');
-  /** The filter bar is shown. Closing it drops the filter. */
+  /** The author filter popover is shown. Closing it keeps the filter: the rows that do not match stay dimmed. */
   filterOpen = $state(false);
   /** The criteria in force, or `null`: pages are then asked with them and the rows that do not match are dimmed. */
   filter = $state.raw<LogFilter | null>(null);
@@ -80,9 +80,13 @@ export class GraphStore {
     this.#onIndexComplete = fn;
   }
 
-  /** Closes the filter bar and drops the filter with it: every row is back to normal. */
+  /** Closes the author filter popover; the filter stays in force (see `clearFilter`). */
   closeFilter(): void {
     this.filterOpen = false;
+  }
+
+  /** Drops the filter: every row is back to normal. */
+  clearFilter(): void {
     this.filter = null;
   }
 

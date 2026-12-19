@@ -10,6 +10,14 @@
   user-select: none; background: var(--bg-elev);
 }
 .gr-head > span { min-width: 0; padding: 0 8px; overflow: hidden; white-space: nowrap; }
+.gr-head > .gr-h-author { display: flex; align-items: center; gap: 4px; }
+.gr-h-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gr-h-filter {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); opacity: 0.5; cursor: pointer;
+}
+.gr-h-filter:hover, .gr-h-filter:focus-visible, .gr-h-filter[aria-pressed='true'] { background: var(--row-hover); opacity: 1; }
+.gr-h-filter[data-lit='true'] { color: var(--accent); opacity: 1; }
 
 .gr-viewport { position: relative; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; }
 .gr-viewport:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 0; }
@@ -122,14 +130,6 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
 .gr-search { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
 .gr-search .input { flex: 1; min-width: 120px; }
 .gr-search .input[data-empty-result='true'] { border-color: var(--danger); }
-.gr-filter { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
-.gr-fl { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11px; color: var(--fg-muted); }
-.gr-fl .input, .gr-fl .select { width: 140px; }
-.gr-fl-wide .input { width: 200px; }
-.gr-fl-short .input { width: 84px; }
-.gr-fl .mono { font-family: var(--font-mono); }
-.gr-fl-end { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.gr-filter-status { font-size: 12px; }
 .gr-search-count { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; font-size: 12px; }
 .gr-flip { display: inline-flex; transform: rotate(180deg); }
 

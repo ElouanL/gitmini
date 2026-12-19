@@ -274,14 +274,17 @@ describe('dispatcheur clavier global', () => {
     expect(order).toEqual(['0111111', '0011111', '0001111', '0000111', '0000011', '0000001', '0000000']);
   });
 
-  it("Escape closes the filter bar after the search bar, and drops the filter with it", () => {
+  it("Escape closes the author filter popover after the search bar, and keeps the filter in force", () => {
     graph.searchOpen = true;
     graph.filterOpen = true;
     graph.filter = { author: 'alice' };
     handleGlobalKeydown(key('Escape'));
     expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, true, { author: 'alice' }]);
     handleGlobalKeydown(key('Escape'));
-    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, false, null]);
+    expect([graph.searchOpen, graph.filterOpen, graph.filter]).toEqual([false, false, { author: 'alice' }]);
+    // Nothing is open any more: the next Escape has nothing to close, and the filter is still there.
+    expect(handleGlobalKeydown(key('Escape'))).toBeUndefined();
+    expect(graph.filter).toEqual({ author: 'alice' });
   });
 
   it("an event already consumed (preventDefault) is ignored", () => {
