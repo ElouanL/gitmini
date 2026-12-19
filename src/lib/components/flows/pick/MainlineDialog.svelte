@@ -98,7 +98,7 @@
     max-height: 120px;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
   }
   .merge {
@@ -120,6 +120,6 @@
     margin: 0;
     padding: 8px;
     border: 1px solid var(--warn);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
 </style>

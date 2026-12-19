@@ -48,7 +48,7 @@
     margin: 0;
     padding: 6px 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     font-size: 12px;
   }
 </style>

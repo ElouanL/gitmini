@@ -140,8 +140,8 @@
     background: var(--bg);
     color: var(--fg);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dialog);
   }
   .dialog.danger {
     border-top: 3px solid var(--danger);

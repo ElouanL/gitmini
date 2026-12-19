@@ -157,7 +157,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    height: var(--row-height);
+    height: var(--size-row);
     /* Overlay scrollbars reserve no layout gutter but intercept pointer events. */
     padding: 0 22px 0 8px;
     cursor: default;
@@ -190,7 +190,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     font: 600 11px/1 var(--font-mono);
     color: var(--bg);
     background: var(--fg-muted);
@@ -251,7 +251,7 @@
     height: 22px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: inherit;
   }
@@ -271,7 +271,7 @@
     height: 22px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg-elev);
     font-size: 11px;
     white-space: nowrap;

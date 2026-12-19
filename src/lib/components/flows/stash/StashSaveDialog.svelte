@@ -102,7 +102,7 @@
     max-height: 160px;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .path {
     display: flex;

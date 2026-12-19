@@ -714,14 +714,14 @@
   li {
     /* Long lists (thousands of tags / branches remote): the browser skips rendering of off-screen lines. */
     content-visibility: auto;
-    contain-intrinsic-size: auto var(--row-height);
+    contain-intrinsic-size: auto var(--size-row);
   }
   .item {
     display: flex;
     align-items: center;
     gap: 6px;
     width: 100%;
-    height: var(--row-height);
+    height: var(--size-row);
     /* `--base` is the indent of the list, `--depth` the number of folders above the row (18px: chevron and gap, so a leaf lines up with the icon of its folder). */
     padding: 0 8px 0 calc(var(--base, 12px) + var(--depth, 0) * 18px);
     border: 0;

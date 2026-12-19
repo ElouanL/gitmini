@@ -422,7 +422,7 @@
     height: 24px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg);
     font-size: 12px;
   }
@@ -585,7 +585,7 @@
     padding: 0 12px;
     border: 1px solid transparent;
     border-bottom: 0;
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    border-radius: var(--radius-xs) var(--radius-xs) 0 0;
     background: transparent;
     font-size: 12px;
   }

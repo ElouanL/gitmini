@@ -207,6 +207,6 @@
   .add-button { position: relative; width: 38px; height: 100%; }
   .list .add-button { width: 28px; border-left: 1px solid var(--border); }
   .list-dot { position: absolute; top: 9px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
-  .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow); }
+  .menu-panel { position: fixed; z-index: var(--z-menu); width: 320px; max-height: min(480px, 75vh); overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px; box-shadow: var(--shadow-dialog); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 </style>

@@ -75,8 +75,8 @@
     background: var(--bg-elev);
     border: 1px solid var(--border);
     border-left: 4px solid var(--info);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dialog);
   }
   .toast[data-kind='error'] {
     border-left-color: var(--danger);
@@ -134,7 +134,7 @@
     overflow: auto;
     padding: 6px 8px;
     background: var(--bg-sunken);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     font-family: var(--font-mono);
     font-size: 11.5px;
     white-space: pre-wrap;

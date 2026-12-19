@@ -172,6 +172,6 @@
   .date { display: block; font-size: 12px; }
   .link { padding: 0 4px; border: 0; background: transparent; color: var(--accent); font-family: var(--font-mono); font-size: 12px; text-decoration: underline; }
   .parent-select { display: block; margin-top: 4px; }
-  .body { margin: 10px 0 0; padding: 8px; max-height: 220px; overflow: auto; border-radius: var(--radius-sm); background: var(--bg-sunken); font: inherit; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .body { margin: 10px 0 0; padding: 8px; max-height: 220px; overflow: auto; border-radius: var(--radius-xs); background: var(--bg-sunken); font: inherit; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
   .list { flex: 1; min-height: 0; }
 </style>

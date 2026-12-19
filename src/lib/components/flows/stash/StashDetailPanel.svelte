@@ -207,7 +207,7 @@
     gap: 6px;
     padding: 8px;
     border: 1px solid var(--warn);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .files {
     min-height: 0;
@@ -233,10 +233,10 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: var(--row-height);
+    height: var(--size-row);
     padding: 0 6px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     text-align: left;
   }

@@ -118,7 +118,7 @@
     font-weight: 700;
     letter-spacing: 0.12em;
     border: 1px dashed var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     user-select: all;
   }
   .row {

@@ -30,7 +30,7 @@
 
 /* Lines (pool).Transparent background: selection strips / overview / results drawn by Canvas, SOUS the lanes. */
 .gr-row {
-  position: absolute; top: 0; left: 0; width: 100%; height: var(--row-height, 28px); align-items: center;
+  position: absolute; top: 0; left: 0; width: 100%; height: var(--size-row, 28px); align-items: center;
   display: grid; user-select: none; font-size: 13px; line-height: 28px;
   grid-template-columns: var(--c-refs, 180px) var(--c-graph, 48px) minmax(0, 1fr) var(--c-author, 140px) var(--c-date, 120px) var(--c-sha, 70px);
 }
@@ -123,7 +123,7 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
 .gr-empty { position: absolute; left: 0; right: 0; padding: 32px 16px; text-align: center; color: var(--fg-muted); }
 .gr-loading {
   position: absolute; top: 8px; right: 14px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); color: var(--fg-muted); font-size: 12px; box-shadow: var(--shadow);
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); color: var(--fg-muted); font-size: 12px; box-shadow: var(--shadow-dialog);
 }
 
 /* Search (GRAPH-03): a small box floating at the top right of the graph, over the column titles, like GitKraken's: it takes no
@@ -161,11 +161,11 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
 /* repository Menu (slide-drop) */
 .gr-drop-menu {
   position: fixed; z-index: var(--z-menu, 1000); display: flex; flex-direction: column; min-width: 240px; max-width: 360px; padding: 4px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); box-shadow: var(--shadow);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); box-shadow: var(--shadow-dialog);
 }
 .gr-drop-list { display: flex; flex-direction: column; }
 .gr-drop-menu button {
-  display: block; padding: 6px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--fg);
+  display: block; padding: 6px 10px; border: 0; border-radius: var(--radius-xs); background: transparent; text-align: left; color: var(--fg);
 }
 .gr-drop-menu button:hover:not(:disabled), .gr-drop-menu button:focus-visible { background: var(--row-hover); box-shadow: none; }
 .gr-drop-menu button:disabled { color: var(--fg-muted); opacity: 0.6; cursor: default; }
@@ -175,6 +175,6 @@ html[data-gr-drag-blocked] [data-testid='sidebar-remote-branch-item'] { cursor: 
 .gr-ghost {
   position: fixed; top: 0; left: 0; z-index: calc(var(--z-menu, 1000) + 1); max-width: 260px; padding: 2px 10px; overflow: hidden;
   border-radius: 10px; font-size: 12px; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
-  background: var(--accent); color: var(--accent-fg); box-shadow: var(--shadow); will-change: transform;
+  background: var(--accent); color: var(--accent-fg); box-shadow: var(--shadow-dialog); will-change: transform;
 }
 html.gr-dragging, html.gr-dragging * { cursor: grabbing !important; user-select: none !important; }

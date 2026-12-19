@@ -299,7 +299,7 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    height: var(--toolbar-height);
+    height: var(--size-toolbar);
     padding: 0 8px;
     background: var(--bg-elev);
     border-bottom: 1px solid var(--border);
@@ -312,7 +312,7 @@
     height: 30px;
     padding: 0 8px;
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--fg);
     white-space: nowrap;
@@ -388,7 +388,7 @@
     margin-right: 4px;
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--bg);
   }
   .bar {

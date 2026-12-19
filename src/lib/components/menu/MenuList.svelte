@@ -84,8 +84,8 @@
     padding: 4px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dialog);
   }
   .item {
     display: flex;
@@ -96,7 +96,7 @@
     height: 28px;
     padding: 0 10px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     text-align: left;
     color: var(--fg);

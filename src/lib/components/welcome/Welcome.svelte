@@ -98,8 +98,8 @@
     padding: 32px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dialog);
   }
   .brand {
     display: flex;
@@ -128,7 +128,7 @@
     margin-top: 16px;
     padding: 10px 12px;
     border: 1px solid var(--danger);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     color: var(--danger);
   }
   .error p {
@@ -145,7 +145,7 @@
     flex: 1;
     padding: 4px 6px;
     background: var(--bg-sunken);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     overflow-wrap: anywhere;
   }
   .recent {
@@ -161,7 +161,7 @@
     height: 34px;
     padding: 0 10px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     text-align: left;
   }
