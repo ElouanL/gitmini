@@ -141,14 +141,17 @@
             <span class="activity" data-testid="repo-tab-progress" title={operation.progressLabel ?? operation.label}>
               {operation.percent !== null ? `${Math.round(operation.percent)} %` : '…'}
             </span>
-          {:else if owner.attention || owner.missing}
-            <span class="attention" data-testid="repo-tab-attention" aria-label={t('tabs.attention')}>•</span>
           {/if}
         </button>
-        <button type="button" class="close" data-testid="repo-tab-close-btn" data-repo-id={owner.repoId}
-          disabled={operation !== null || repo.opening} aria-label={t('tabs.close', { name: owner.info?.name ?? '' })}
-          title={repo.opening ? t('app.loading') : operation ? t('tabs.busy') : t('tabs.close', { name: owner.info?.name ?? '' })}
-          onclick={() => void close(owner)}><Icon name="x" size={12} /></button>
+        <span class="tail">
+          {#if !operation && (owner.attention || owner.missing)}
+            <span class="mark attention" data-testid="repo-tab-attention" aria-label={t('tabs.attention')}>•</span>
+          {/if}
+          <button type="button" class="close" data-testid="repo-tab-close-btn" data-repo-id={owner.repoId}
+            disabled={operation !== null || repo.opening} aria-label={t('tabs.close', { name: owner.info?.name ?? '' })}
+            title={repo.opening ? t('app.loading') : operation ? t('tabs.busy') : t('tabs.close', { name: owner.info?.name ?? '' })}
+            onclick={() => void close(owner)}><Icon name="x" size={12} /></button>
+        </span>
       </div>
     {/each}
   </div>
@@ -204,9 +207,16 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .name { font-weight: 600; }
   .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
-  .close { width: 22px; height: 22px; margin-right: 4px; border-radius: var(--radius-sm); transition: background-color var(--duration-base), color var(--duration-base); }
+  /* The close button is part of the tab: it takes the place of the status mark, in the same 24px, on hover or focus. */
+  .tail { position: relative; flex: none; width: 24px; height: 24px; margin-right: 4px; }
+  .tail .mark, .tail .close { position: absolute; inset: 0; margin: auto; }
+  .mark { display: grid; place-items: center; transition: opacity var(--duration-fast); }
+  .close { width: 22px; height: 22px; border-radius: var(--radius-sm); opacity: 0; pointer-events: none; transition: opacity var(--duration-fast), background-color var(--duration-base), color var(--duration-base); }
+  .tab:hover .close, .tab:focus-within .close { opacity: 1; pointer-events: auto; }
+  .tab:hover .mark, .tab:has(.close:focus-visible) .mark { opacity: 0; }
   .close:hover, .add-button:hover { background: var(--control-hover); color: var(--fg); }
-  .close:disabled { opacity: .35; cursor: default; }
+  .tab:hover .close:disabled, .tab:focus-within .close:disabled { opacity: .35; }
+  .close:disabled { cursor: default; }
   .wt-branch { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--fg-muted); }
   .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
