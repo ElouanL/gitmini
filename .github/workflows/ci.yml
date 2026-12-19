@@ -149,6 +149,19 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Windows Defender scans every file the job writes. The tests that create tens of thousands of files
+      # (`*_is_not_capped_at_10000_entries`, `perf_18_*`) take 9-11 min on the Windows runner against 26-28 s on macOS.
+      # Excluding the folders the build and the tests write to is the usual remedy; a failure here only warns.
+      - name: "Windows Defender: exclude the build and test folders"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+            Write-Host "Defender exclusions: $((Get-MpPreference).ExclusionPath -join ', ')"
+          } catch {
+            Write-Warning "Could not add the Defender exclusions: $_"
+          }
       - name: "System Dependencies"
         if: runner.os == 'Linux'
         run: bash scripts/ci-install-linux-deps.sh build git-build
