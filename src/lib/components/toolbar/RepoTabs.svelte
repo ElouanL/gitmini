@@ -8,6 +8,7 @@
   import { activeSession, type Session } from '$lib/stores/session.svelte';
   import { t } from '$i18n/index';
   import Icon from '../ui/Icon.svelte';
+  import ProgressRing from '../ui/ProgressRing.svelte';
   import { overlayTitleBar } from '$lib/window-chrome';
   import MenuList, { type MenuListItem } from '../menu/MenuList.svelte';
 
@@ -131,22 +132,25 @@
     {#each repo.tabs as owner (owner)}
       {@const operation = opFor(owner).inflight}
       {@const branch = worktreeBranch(owner)}
-      <div class="tab" class:active={owner === active} role="presentation">
+      <div class="tab" class:active={owner === active} class:working={operation !== null} role="presentation">
         <button type="button" role="tab" class="go" id={`repo-tab-${owner.repoId}`}
           data-testid="repo-tab" data-repo-id={owner.repoId} data-path={owner.info?.workdir}
           aria-selected={owner === active} aria-controls="repo-panel" tabindex={owner === active ? 0 : -1}
           title={owner.info?.workdir} onclick={() => void select(owner)}>
-          <span class="mg" aria-hidden="true">{(owner.info?.name ?? '?').slice(0, 1).toUpperCase()}</span>
+          {#if owner.icon}
+            <img class="mg picture" src={owner.icon} alt="" />
+          {:else}
+            <span class="mg" aria-hidden="true">{(owner.info?.name ?? '?').slice(0, 1).toUpperCase()}</span>
+          {/if}
           <span class="name">{owner.info?.name}</span>
           {#if branch}<span class="wt-branch" data-testid="repo-tab-branch" title={branch}>{branch}</span>{/if}
-          {#if operation}
-            <span class="activity" data-testid="repo-tab-progress" title={operation.progressLabel ?? operation.label}>
-              {operation.percent !== null ? `${Math.round(operation.percent)} %` : '…'}
-            </span>
-          {/if}
         </button>
         <span class="tail">
-          {#if !operation && (owner.attention || owner.missing)}
+          {#if operation}
+            <span class="mark busy" data-testid="repo-tab-progress" title={operation.progressLabel ?? operation.label}>
+              <ProgressRing percent={operation.percent} label={operation.progressLabel ?? operation.label} />
+            </span>
+          {:else if owner.attention || owner.missing}
             <span class="mark attention" data-testid="repo-tab-attention" aria-label={t('tabs.attention')}>•</span>
           {/if}
           <button type="button" class="close" data-testid="repo-tab-close-btn" data-repo-id={owner.repoId}
@@ -188,7 +192,7 @@
   /* The strip is the toolbar's neighbour: a pill for the active tab, a monogram for each repository. */
   .tabs-bar { display: flex; flex: none; height: var(--size-tabs-bar); align-items: center; gap: 2px; padding: 0 8px 0 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
   /* No native scrollbar: it ate the bar's height and added a stray vertical one. Wheel, trackpad, focus and the list scroll it. */
-  .tabs-bar.overlay { padding-left: var(--lights, 84px); }
+  .tabs-bar.overlay { padding-left: var(--lights, 92px); }
   .tabs { display: flex; align-items: center; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs.fade-start { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
@@ -204,6 +208,8 @@
   .go { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 6px; height: 100%; background: transparent; color: inherit; border: 0; border-radius: inherit; cursor: pointer; }
   .mg { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--neutral-hover); color: var(--fg-soft); font: 600 11px/1 var(--font-ui); }
   .tab.active .mg { background: var(--fg); color: var(--bg); }
+  /* The picture of the project (its favicon or app icon) takes the place of the letter, on no ground of its own. */
+  .mg.picture, .tab.active .mg.picture { object-fit: contain; background: transparent; -webkit-user-drag: none; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .name { font-weight: 600; }
   .close, .add-button { display: grid; place-items: center; flex: none; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
@@ -213,12 +219,13 @@
   .mark { display: grid; place-items: center; transition: opacity var(--duration-fast); }
   .close { width: 22px; height: 22px; border-radius: var(--radius-sm); opacity: 0; pointer-events: none; transition: opacity var(--duration-fast), background-color var(--duration-base), color var(--duration-base); }
   .tab:hover .close, .tab:focus-within .close { opacity: 1; pointer-events: auto; }
-  .tab:hover .mark, .tab:has(.close:focus-visible) .mark { opacity: 0; }
+  .tab:hover .mark:not(.busy), .tab:has(.close:focus-visible) .mark:not(.busy) { opacity: 0; }
+  /* While something runs the ring stays, and the close button (disabled then) stays out of sight. */
+  .tab.working .close { opacity: 0; pointer-events: none; }
   .close:hover, .add-button:hover { background: var(--control-hover); color: var(--fg); }
-  .tab:hover .close:disabled, .tab:focus-within .close:disabled { opacity: .35; }
+  .tab:not(.working):hover .close:disabled, .tab:not(.working):focus-within .close:disabled { opacity: .35; }
   .close:disabled { cursor: default; }
   .wt-branch { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--fg-muted); }
-  .activity { font: 11px var(--font-mono); color: var(--accent); white-space: nowrap; }
   .attention { color: var(--warn); font-size: 18px; }
   .add, .list { position: relative; flex: none; }
   .add-button { position: relative; width: var(--size-tab); height: var(--size-tab); border-radius: var(--radius-md); transition: background-color var(--duration-base), color var(--duration-base); }

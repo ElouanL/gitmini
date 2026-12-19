@@ -169,6 +169,7 @@ class RepoStore extends RepoView {
     const owner = new Session();
     const gen = owner.begin(info.id);
     owner.info = info;
+    void this.loadIcon(owner, gen, info.id);
     // Next to the other worktrees of the same repository, when there are any.
     const at = insertionIndex(this.tabs.map((tab) => tab.info), info);
     this.tabs = [...this.tabs.slice(0, at), owner, ...this.tabs.slice(at)];
@@ -217,6 +218,16 @@ class RepoStore extends RepoView {
     this.activate(this.tabs[(i + direction + this.tabs.length) % this.tabs.length]!);
   }
 
+  /** Looks for the picture of the project for its tab; a failure or nothing found leaves the letter. */
+  private async loadIcon(owner: Session, gen: number, repoId: number): Promise<void> {
+    try {
+      const icon = await commands.repoIcon({ repoId });
+      if (owner.isCurrent(gen)) owner.icon = icon;
+    } catch {
+      // The tab keeps its letter.
+    }
+  }
+
   async close(owner: Session = activeSession.current): Promise<void> {
     if (opFor(owner).busy || this.opening) return;
     const id = owner.repoId ?? owner.info?.id ?? null;
@@ -224,6 +235,7 @@ class RepoStore extends RepoView {
     const wasActive = owner === activeSession.current;
     owner.end();
     owner.info = null;
+    owner.icon = null;
     owner.missing = false;
     graphFor(owner).onIndexComplete(null);
     for (const store of owner.stores.values()) {

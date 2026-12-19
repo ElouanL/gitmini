@@ -114,6 +114,8 @@ export const commands = {
   repoActivate: (a: { repoId: RepoId | null }) => call<null>('repo_activate', a),
   repoClose: (a: { repoId: RepoId }) => call<null>('repo_close', a),
   repoRecentList: () => call<RecentRepo[]>('repo_recent_list'),
+  /** The favicon or app icon of the repository as a `data:` URL, `null` when it has none (the tab keeps its letter). */
+  repoIcon: (a: { repoId: RepoId }) => call<string | null>('repo_icon', a),
   settingsGet: () => call<Settings>('settings_get'),
   settingsSet: (a: { key: string; value: unknown }) => call<null>('settings_set', a),
   openExternal: (a: { repoId?: RepoId; target: OpenTarget }) => call<null>('open_external', a),
@@ -278,7 +280,7 @@ export type CommandKey = keyof Commands;
 
 /** Contract Order Name (snake_case) for each `commands` key: is used for contract testing. */
 export const COMMAND_NAMES = {
-  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate', repoRecentList: 'repo_recent_list',
+  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate', repoRecentList: 'repo_recent_list', repoIcon: 'repo_icon',
   settingsGet: 'settings_get', settingsSet: 'settings_set', openExternal: 'open_external',
   logPage: 'log_page', logSearch: 'log_search', commitDetails: 'commit_details', statusGet: 'status_get',
   fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list', branchCompare: 'branch_compare',

@@ -8,6 +8,8 @@ let generation = 0;
 export class Session {
   repoId = $state<number | null>(null);
   info = $state.raw<RepoInfo | null>(null);
+  /** The favicon or app icon of the repository as a `data:` URL (`null`: none found, or not looked for yet). */
+  icon = $state<string | null>(null);
   missing = $state(false);
   attention = $state(false);
   closed = false;

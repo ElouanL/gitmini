@@ -35,6 +35,7 @@ import { createDefaultDiffSim, type HunkRequest, type SimOp } from './diff-sim';
 import { createHistorySim } from './history-sim';
 import { matchedRows } from './log-filter';
 
+const DEMO_ICON = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2a63c7"/><path d="M8 6v8M8 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM16 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM16 8c0 4-8 3-8 6" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>')}`;
 const err = (code: AppError['code'], message: string, details: Record<string, unknown> = {}): AppError => ({ code, message, details });
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -235,6 +236,8 @@ export function createMockTransport(): Transport {
       return null;
     },
     repo_recent_list: () => recents,
+    // The demo gives a picture to every other repository, so the tabs show both a picture and a letter.
+    repo_icon: (a) => (Number(a.repoId) % 2 === 1 ? DEMO_ICON : null),
     repo_open: async (a) => {
       const path = String(a.path);
       await sleep(scenario === 'slow' ? 1500 : 60);
