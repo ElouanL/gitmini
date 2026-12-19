@@ -136,8 +136,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, git: "2.30.9" }
-          - { os: ubuntu-24.04, git: stable }
+          # Linux is not a priority while its builds are paused (README): the two Ubuntu runs, git 2.30.9 (the oldest
+          # supported git) and git stable, are off. Put these two entries back to resume them; the steps below for
+          # Linux are kept for that.
+          # - { os: ubuntu-24.04, git: "2.30.9" }
+          # - { os: ubuntu-24.04, git: stable }
           - { os: macos-15, git: system }
           # The Windows run takes 19-20 min (two tests alone take 10 and 6 min).
           - { os: windows-2022, git: system, timeout: 35 }
