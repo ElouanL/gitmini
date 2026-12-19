@@ -387,7 +387,8 @@
                   {/if}
                   {#if elsewhere}
                     <span class="badge wt" data-testid="sidebar-branch-worktree" role="img" aria-label={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })} title={t('sidebar.worktree.checkedOutIn', { name: elsewhere.name, path: elsewhere.path })}>
-                      <Icon name="folder" size={12} />
+                      <!-- The icon of the worktree rows below: the same thing, not a folder (which names a path there). -->
+                      <Icon name={elsewhere.isMain ? 'worktree-main' : 'worktree'} size={12} />
                     </span>
                   {/if}
                   {#if b.isHead}<span class="dot" role="img" aria-label={t('sidebar.current')}></span>{/if}
@@ -435,7 +436,6 @@
               >
                 <Icon name={w.isMain ? 'worktree-main' : 'worktree'} size={14} />
                 {#if branchLabel(w)}
-                  <Icon name="branch" size={13} />
                   <span class="name branch-name truncate" class:detached={w.head.detached}>{branchLabel(w)}</span>
                 {/if}
                 <span class="folder" class:only={!branchLabel(w)}>
