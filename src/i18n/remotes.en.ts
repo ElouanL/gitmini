@@ -26,7 +26,7 @@ export default {
   'remotes.toast.initialized': "Repository {name} created",
 
   // Forced push (confirm-dialog[data-action=force-push])
-  'remotes.forcePush.title': 'Forced Push',
+  'remotes.forcePush.title': 'Force push',
   'remotes.forcePush.message.one': "Rewrite {ref}? 1 commit present on the server will be replaced. If you have not rewritten the branch, cancel and make a Pull.",
   'remotes.forcePush.message.other': "Rewrite {ref}? {n} commits present on the server will be replaced. If you have not rewritten the branch, cancel and make a Pull.",
   'remotes.forcePush.confirm': 'Force push',
@@ -63,7 +63,7 @@ export default {
   'remotes.pull.upstreamFallback': "the upstream",
 
   // Ajout d'un remote
-  'remotes.add.title': 'Add Remote',
+  'remotes.add.title': 'Add remote',
   'remotes.add.tab.url': 'URL',
   'remotes.add.tab.github': 'GitHub',
   'remotes.add.name': 'Name',
@@ -82,8 +82,8 @@ export default {
   'remotes.add.error.pickRepo': 'Choose a GitHub repository.',
 
   // Deleteession d'un remote (confirm-dialog[data-action=remote-remove])
-  'remotes.remove.title': 'Remove Remote',
-  'remotes.remove.message.none': "Remove the {name} Remote?",
+  'remotes.remove.title': 'Remove remote',
+  'remotes.remove.message.none': "Remove the {name} remote?",
   'remotes.remove.message.one': "Delete the {name} remote and its tracking branch?",
   'remotes.remove.message.other': "Remove the {name} remote and its {n} tracking branches?",
   'remotes.remove.confirm': 'Remove',

@@ -32,7 +32,7 @@ export default {
   'reflog.loading': 'Loading...',
   'reflog.error': "Could not read the reflog.",
   'reflog.createBranch': 'Create a branch here...',
-  'reflog.checkout': "Checkout (Detached HEAD)",
+  'reflog.checkout': "Checkout (detached HEAD)",
 
   'safety.lfs': "This repository uses Git LFS. A gitmini clone does not download LFS files: run \"git lfs pull\" in a terminal. Without git-lfs installed, these files remain pointers.",
 } satisfies Record<string, string>;

@@ -361,7 +361,7 @@ describe("undo : Infobull and toast to cancel", () => {
   it("toastUndoable: capture the entryId of the operation that has just ended, toast-undo-btn calls undo_last without dialogue", async () => {
     openRepoState();
     const fake = createFakeTransport({ undo_peek: () => makeUndo(), undo_last: () => ({ head: { branch: 'main', oid: oid(59), detached: false, unborn: false } }) }).install();
-    await undo.toastUndoable("3 commits Cherry-picked on main");
+    await undo.toastUndoable("3 commits cherry-picked on main");
     const t = toast.items.at(-1)!;
     expect(t.kind).toBe('undo');
     expect(t.actions[0]!.testid).toBe('toast-undo-btn');

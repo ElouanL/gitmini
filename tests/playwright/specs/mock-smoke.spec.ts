@@ -459,7 +459,7 @@ test.describe('MOCK — ?mock=1 demo mode', () => {
     await mock.click('file-history-close-btn');
     await expect(view).toHaveCount(0);
     await mock.rightClick('wt-unstaged-item', { path: 'src/App.svelte' });
-    await expect(mock.byTid('context-menu-item-file-history')).toHaveText('File History');
+    await expect(mock.byTid('context-menu-item-file-history')).toHaveText('File history');
     await expect(mock.byTid('context-menu-item-file-blame')).toHaveText('Blame');
     await mock.click('context-menu-item-file-blame');
     await expect(mock.byTid('file-history-view', { path: 'src/App.svelte', mode: 'blame' })).toBeVisible();

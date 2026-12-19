@@ -80,7 +80,7 @@ describe("cherry-pick / revert free of merge: leaves immediately, without confir
     expect(fake.callsOf('cherry_pick')[0]!.args).toEqual({ repoId: 1, oids: [fixtureOid(50), fixtureOid(49)] });
     expect(maybe('mainline-dialog')).toBeNull();
     await waitFor(() => expect(toast.items.some((t) => t.kind === 'undo')).toBe(true));
-    expect(toast.items.find((t) => t.kind === 'undo')!.message).toBe("2 commits Cherry-picked on main");
+    expect(toast.items.find((t) => t.kind === 'undo')!.message).toBe("2 commits cherry-picked on main");
   });
 
   it("revert d’un commit : revert_commit, toast « 1 commit reverted on main »", async () => {
