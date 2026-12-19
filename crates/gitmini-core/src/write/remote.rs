@@ -17,7 +17,7 @@ use crate::error::{AppError, AppResult, ErrorCode, gix_err};
 use crate::events::ChangeKindEv;
 use crate::github::GithubState;
 use crate::github::credential::{self, mask_error, parse_remote_url};
-use crate::state::{AppState, RepoHandle, WriteGuard, WriteSpec};
+use crate::state::{AppState, RepoHandle, WriteGuard, WriteSpec, lock_or_recover};
 use crate::types::{OpId, RemoteInfo, RepoId, WriteResult};
 use crate::write::runner::{self, LabelFn, Progress, RunOpts};
 
@@ -109,7 +109,8 @@ pub(crate) fn label_fn(prefix: String) -> LabelFn {
 }
 
 /// Extra environment of a background fetch. `GIT_TERMINAL_PROMPT=0`, the missing askpass and the ssh `BatchMode` of
-/// [`runner`] already stop terminal prompts; Git Credential Manager would still open its own window, which `never` forbids.
+/// [`runner`] already stop terminal prompts; Git Credential Manager would still open its own window, which `never`
+/// forbids.
 pub const BACKGROUND_FETCH_ENV: &[(&str, &str)] = &[("GCM_INTERACTIVE", "never")];
 
 /// Common network command options: `--progress` read by the runner, cancel, spelled.
@@ -184,14 +185,17 @@ pub(crate) fn contacted_urls(
     name: &str,
     direction: gix::remote::Direction,
 ) -> Vec<String> {
-    r.find_remote(name)
-        .map(|remote| {
-            remote
-                .urls(direction)
-                .map(|u| u.to_bstring().to_str_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    match r.find_remote(name) {
+        Ok(remote) => remote
+            .urls(direction)
+            .map(|u| u.to_bstring().to_str_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            // Callers check the remote first (`require_remote`); a remote that goes missing meanwhile contacts nothing.
+            tracing::debug!(remote = name, error = %e, "the remote to contact could not be read");
+            Vec::new()
+        }
+    }
 }
 
 /// Upstream of a local branch: `branch.<b>.remote` and `branch.<b>.merge`.
@@ -279,14 +283,15 @@ pub(crate) async fn decorate_net_error(
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
             {
-                let who = match remote
+                let on_github = remote
                     .and_then(|(_, url)| parse_remote_url(url))
                     .zip(gh.github_host())
-                {
-                    Some((u, h)) if h.matches(&u) => "GitHub",
-                    _ => "The server",
+                    .is_some_and(|(u, h)| h.matches(&u));
+                err.message = if on_github {
+                    format!("GitHub refused the push: {reason}")
+                } else {
+                    format!("The server refused the push: {reason}")
                 };
-                err.message = format!("{who} refused the push: {reason}");
             }
         }
         ErrorCode::Network => {
@@ -359,33 +364,40 @@ async fn decorate_auth(
     }
 
     // Token injected but git refused on host GitHub: the token may be revoked.
-    if is_github
-        && had_token
-        && reason == "credentials"
-        && let Some(token) = gh.token_for_git()
-        && let Err(e) = crate::github::api::current_user(gh, &token).await
-        && e.code == ErrorCode::AuthRequired
-        && e.detail("github").is_some()
-    {
+    if is_github && had_token && reason == "credentials" && github_session_expired(gh).await {
         set_detail(err, "github", true);
         err.message = "Your GitHub session has expired.".to_string();
         return;
     }
-    err.message = match reason.as_str() {
+    err.message = auth_message(&reason, &target, &host_txt, is_github && !had_token);
+}
+
+/// Whether GitHub itself refuses the token that was injected (revoked or expired): `GET /user` says so.
+async fn github_session_expired(gh: &Arc<GithubState>) -> bool {
+    let Some(token) = gh.token_for_git() else {
+        return false;
+    };
+    matches!(
+        crate::github::api::current_user(gh, &token).await,
+        Err(e) if e.code == ErrorCode::AuthRequired && e.detail("github").is_some()
+    )
+}
+
+/// The message of an `AUTH_REQUIRED` by `reason` (table of 10 "error case"). `needs_login`: GitHub host, no token.
+fn auth_message(reason: &str, target: &str, host: &str, needs_login: bool) -> String {
+    match reason {
         "forbidden" => format!("Access denied to {target}: check your rights."),
         "publickey" => {
-            format!("SSH key refused by {host_txt}. Check that your key is loaded (`ssh-add`).")
+            format!("SSH key refused by {host}. Check that your key is loaded (`ssh-add`).")
         }
         "host-key" => format!(
-            "Host SSH unknown. Log in once in terminal (`ssh -T git@{host_txt}`) to accept its key."
+            "Host SSH unknown. Log in once in terminal (`ssh -T git@{host}`) to accept its key."
         ),
-        _ if is_github && !had_token => {
-            format!("Connection to GitHub required to access {target}.")
-        }
+        _ if needs_login => format!("Connection to GitHub required to access {target}."),
         _ => format!(
-            "Authentication refused by {host_txt}. Configure a Git credential helper (e.g. Git Credential Manager)."
+            "Authentication refused by {host}. Configure a Git credential helper (e.g. Git Credential Manager)."
         ),
-    };
+    }
 }
 
 fn set_detail(err: &mut AppError, key: &str, value: impl Into<serde_json::Value>) {
@@ -419,38 +431,39 @@ pub async fn remote_fetch(state: &AppState, args: RemoteFetchArgs) -> AppResult<
     res
 }
 
-async fn fetch_locked(
-    repo: &Arc<RepoHandle>,
-    gh: &Arc<GithubState>,
-    g: &mut WriteGuard,
-    args: &RemoteFetchArgs,
-    label: &str,
-) -> AppResult<()> {
-    let remote = args.remote.clone();
-    let (remote_url, urls) = read(repo, move |r| {
-        use gix::remote::Direction::Fetch;
-        match remote {
-            Some(name) => {
-                require_remote(r, "remote", &name)?;
-                let url = remote_urls(r, &name).map(|(f, _)| f).unwrap_or_default();
-                let urls = contacted_urls(r, &name, Fetch);
-                Ok((Some((name, url)), urls))
-            }
-            // `--all`: the URLs of every remote
-            None => Ok((
-                None,
-                remote_names(r)
-                    .iter()
-                    .flat_map(|n| contacted_urls(r, n, Fetch))
-                    .collect(),
-            )),
-        }
-    })
-    .await?;
-    gh.ensure_loaded().await;
-    let had_token = token_present(gh);
-    g.declare(&[ChangeKindEv::Refs]);
+/// What `remote_fetch` reads before the network.
+struct FetchPlan {
+    /// The remote asked for with its fetch URL; `None` for `--all`.
+    remote: Option<(String, String)>,
+    /// The URLs git contacts (after `insteadOf`).
+    urls: Vec<String>,
+}
 
+fn fetch_plan(r: &gix::Repository, remote: Option<String>) -> AppResult<FetchPlan> {
+    use gix::remote::Direction::Fetch;
+    match remote {
+        Some(name) => {
+            require_remote(r, "remote", &name)?;
+            let url = remote_urls(r, &name).map(|(f, _)| f).unwrap_or_default();
+            let urls = contacted_urls(r, &name, Fetch);
+            Ok(FetchPlan {
+                remote: Some((name, url)),
+                urls,
+            })
+        }
+        // `--all`: the URLs of every remote
+        None => Ok(FetchPlan {
+            remote: None,
+            urls: remote_names(r)
+                .iter()
+                .flat_map(|n| contacted_urls(r, n, Fetch))
+                .collect(),
+        }),
+    }
+}
+
+/// `git fetch --progress [--prune] --no-recurse-submodules (<remote> | --all)`.
+fn fetch_argv(args: &RemoteFetchArgs) -> Vec<&str> {
     let mut a: Vec<&str> = vec!["fetch", "--progress"];
     if args.prune {
         a.push("--prune");
@@ -460,6 +473,26 @@ async fn fetch_locked(
         Some(r) => a.push(r),
         None => a.push("--all"),
     }
+    a
+}
+
+async fn fetch_locked(
+    repo: &Arc<RepoHandle>,
+    gh: &Arc<GithubState>,
+    g: &mut WriteGuard,
+    args: &RemoteFetchArgs,
+    label: &str,
+) -> AppResult<()> {
+    let remote = args.remote.clone();
+    let FetchPlan {
+        remote: remote_url,
+        urls,
+    } = read(repo, move |r| fetch_plan(r, remote)).await?;
+    gh.ensure_loaded().await;
+    let had_token = token_present(gh);
+    g.declare(&[ChangeKindEv::Refs]);
+
+    let a = fetch_argv(args);
     let mut opts = RunOpts {
         remote_urls: urls,
         ..net_opts(&args.op_id, g.cancel_token(), label.to_string(), true)
@@ -502,7 +535,7 @@ pub fn parse_pull_rebase(value: &str) -> Option<PullMode> {
 
 /// `pull.mode` setting , default `ff-only`.
 fn setting_pull_mode(state: &AppState) -> PullMode {
-    let s = state.settings.lock().unwrap();
+    let s = lock_or_recover(&state.settings);
     match s.get("pull.mode").and_then(|v| v.as_str()) {
         Some("rebase") => PullMode::Rebase,
         _ => PullMode::FfOnly,
@@ -574,21 +607,7 @@ fn plan_pull(
     let head = r.head().map_err(gix_err)?;
     let head_branch = head.referent_name().map(|n| n.shorten().to_string());
     let other = wanted.filter(|w| head_branch.as_deref() != Some(*w));
-    let (full, head_oid) = match other {
-        Some(name) => {
-            let (full, tip) = other_branch_tip(r, name)?;
-            (full, Some(tip.to_string()))
-        }
-        None => {
-            if head.is_detached() {
-                return Err(AppError::detached_head());
-            }
-            let Some(full) = head.referent_name().map(|n| n.to_owned()) else {
-                return Err(AppError::detached_head());
-            };
-            (full, head.id().map(|i| i.to_string()))
-        }
-    };
+    let (full, head_oid) = pulled_branch(r, &head, other)?;
     let branch = full.shorten().to_string();
     let no_upstream = || {
         AppError::not_found(
@@ -603,20 +622,8 @@ fn plan_pull(
     let Some(upstream) = upstream_of(r, &branch) else {
         return Err(no_upstream());
     };
-    let (tracking_ref, upstream_label) = if upstream.remote == "." {
-        (upstream.merge_ref.clone(), upstream.branch().to_string())
-    } else {
-        let tracking =
-            match r.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
-                Some(Ok(t)) => t.as_bstr().to_str_lossy().into_owned(),
-                _ => return Err(no_upstream()),
-            };
-        let label = tracking
-            .strip_prefix("refs/remotes/")
-            .unwrap_or(&tracking)
-            .to_string();
-        (tracking, label)
-    };
+    let (tracking_ref, upstream_label) =
+        tracking_of(r, &full, &upstream).ok_or_else(no_upstream)?;
     let remote_url = if upstream.remote == "." {
         String::new()
     } else {
@@ -629,21 +636,7 @@ fn plan_pull(
     } else {
         contacted_urls(r, &upstream.remote, gix::remote::Direction::Fetch)
     };
-    let mode = if other.is_some() {
-        // A rebase rewrites the worktree: it cannot run on a branch that is not checked out.
-        if requested == Some(PullMode::Rebase) {
-            return Err(AppError::invalid_argument_reason(
-                "mode",
-                "rebase-needs-checkout",
-                format!("{branch} must be checked out to be pulled with rebase."),
-            ));
-        }
-        PullMode::FfOnly
-    } else {
-        requested
-            .or_else(|| local_pull_rebase(r))
-            .unwrap_or(state_mode)
-    };
+    let mode = pull_mode(r, other.is_some(), &branch, requested, state_mode)?;
     Ok(PullPlan {
         full_ref: full.as_bstr().to_str_lossy().into_owned(),
         branch,
@@ -656,6 +649,72 @@ fn plan_pull(
         fetch_urls,
         mode,
     })
+}
+
+/// Full name of the branch to pull and its tip: `other` (a branch HEAD is not on), otherwise the branch HEAD is on.
+fn pulled_branch(
+    r: &gix::Repository,
+    head: &gix::Head<'_>,
+    other: Option<&str>,
+) -> AppResult<(gix::refs::FullName, Option<String>)> {
+    if let Some(name) = other {
+        let (full, tip) = other_branch_tip(r, name)?;
+        return Ok((full, Some(tip.to_string())));
+    }
+    if head.is_detached() {
+        return Err(AppError::detached_head());
+    }
+    let Some(full) = head.referent_name().map(|n| n.to_owned()) else {
+        return Err(AppError::detached_head());
+    };
+    Ok((full, head.id().map(|i| i.to_string())))
+}
+
+/// The remote-tracking ref of the upstream and its `origin/main` label; `None` without a remote-tracking ref.
+fn tracking_of(
+    r: &gix::Repository,
+    full: &gix::refs::FullName,
+    upstream: &Upstream,
+) -> Option<(String, String)> {
+    if upstream.remote == "." {
+        return Some((upstream.merge_ref.clone(), upstream.branch().to_string()));
+    }
+    let Some(Ok(tracking)) =
+        r.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch)
+    else {
+        return None;
+    };
+    let tracking = tracking.as_bstr().to_str_lossy().into_owned();
+    let label = tracking
+        .strip_prefix("refs/remotes/")
+        .unwrap_or(&tracking)
+        .to_string();
+    Some((tracking, label))
+}
+
+/// How the pull goes: a branch HEAD is not on is only fast-forwarded; otherwise `requested`, the config of the
+/// repository, then the setting.
+fn pull_mode(
+    r: &gix::Repository,
+    other: bool,
+    branch: &str,
+    requested: Option<PullMode>,
+    state_mode: PullMode,
+) -> AppResult<PullMode> {
+    if !other {
+        return Ok(requested
+            .or_else(|| local_pull_rebase(r))
+            .unwrap_or(state_mode));
+    }
+    // A rebase rewrites the worktree: it cannot run on a branch that is not checked out.
+    if requested == Some(PullMode::Rebase) {
+        return Err(AppError::invalid_argument_reason(
+            "mode",
+            "rebase-needs-checkout",
+            format!("{branch} must be checked out to be pulled with rebase."),
+        ));
+    }
+    Ok(PullMode::FfOnly)
 }
 
 /// Full name and tip of local branch `name`, which HEAD is not on. Refuses a branch another worktree has checked out:
@@ -726,56 +785,98 @@ async fn pull_locked(
     .await?;
     let autostash = args.autostash.unwrap_or(false);
     if plan.mode == PullMode::Rebase && !autostash {
-        let dirty = tracked_changes(repo).await?;
-        if !dirty.is_empty() {
-            let n = dirty.len();
-            let mut paths = dirty;
-            paths.truncate(20);
-            return Err(AppError::new(
-                ErrorCode::DirtyWorktree,
-                format!(
-                    "{n} file{} modified{} prevents{} from sweating.",
-                    plural(n),
-                    plural(n),
-                    if n > 1 { "nt" } else { "" }
-                ),
-            )
-            .with_details(json!({ "paths": paths })));
-        }
+        refuse_tracked_changes(repo).await?;
     }
 
     g.declare(&[ChangeKindEv::Refs]);
-    let label = format!("Pull {}", plan.upstream.remote);
 
     // 1. fetch of the upstream Remote
-    gh.ensure_loaded().await;
-    let had_token = token_present(gh);
-    if plan.upstream.remote != "." {
-        let a = [
-            "fetch",
-            "--progress",
-            "--no-recurse-submodules",
-            plan.upstream.remote.as_str(),
-        ];
-        let opts = RunOpts {
-            remote_urls: plan.fetch_urls.clone(),
-            ..net_opts(&args.op_id, g.cancel_token(), label.clone(), true)
-        };
-        if let Err(e) = runner::run(repo, &a, opts).await {
-            return Err(decorate_net_error(
-                gh,
-                Some((&plan.upstream.remote, &plan.remote_url)),
-                had_token,
-                e,
-            )
-            .await);
-        }
-    }
+    fetch_upstream(repo, gh, g, &args.op_id, &plan).await?;
 
     // 2. upstream resolution after fetch (the remote branch may have disappeared)
+    let (target_oid, rel) = resolve_upstream(repo, &plan).await?;
+
+    // 3. action according to mode
+    let step = PullStep {
+        plan: &plan,
+        target: target_oid.to_string(),
+        op_id: &args.op_id,
+        autostash,
+    };
+    apply_pull(repo, g, &step, rel).await?;
+
+    let head = read(repo, |r| Ok(crate::repo::head_info(r))).await?;
+    Ok(WriteResult {
+        head,
+        backed_up: None,
+    })
+}
+
+/// A rebase needs a clean tracked tree (unless it autostashes): `DIRTY_WORKTREE` listing the first 20 paths.
+async fn refuse_tracked_changes(repo: &Arc<RepoHandle>) -> AppResult<()> {
+    let dirty = tracked_changes(repo).await?;
+    if dirty.is_empty() {
+        return Ok(());
+    }
+    let n = dirty.len();
+    let mut paths = dirty;
+    paths.truncate(20);
+    Err(AppError::new(
+        ErrorCode::DirtyWorktree,
+        format!(
+            "{n} file{} modified{} prevents{} from sweating.",
+            plural(n),
+            plural(n),
+            if n > 1 { "nt" } else { "" }
+        ),
+    )
+    .with_details(json!({ "paths": paths })))
+}
+
+/// `git fetch` of the upstream remote of the pull (nothing for a local upstream, `.`).
+async fn fetch_upstream(
+    repo: &Arc<RepoHandle>,
+    gh: &Arc<GithubState>,
+    g: &WriteGuard,
+    op_id: &str,
+    plan: &PullPlan,
+) -> AppResult<()> {
+    gh.ensure_loaded().await;
+    let had_token = token_present(gh);
+    if plan.upstream.remote == "." {
+        return Ok(());
+    }
+    let a = [
+        "fetch",
+        "--progress",
+        "--no-recurse-submodules",
+        plan.upstream.remote.as_str(),
+    ];
+    let label = format!("Pull {}", plan.upstream.remote);
+    let opts = RunOpts {
+        remote_urls: plan.fetch_urls.clone(),
+        ..net_opts(op_id, g.cancel_token(), label, true)
+    };
+    match runner::run(repo, &a, opts).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err(decorate_net_error(
+            gh,
+            Some((&plan.upstream.remote, &plan.remote_url)),
+            had_token,
+            e,
+        )
+        .await),
+    }
+}
+
+/// The tip the upstream now has and how the branch relates to it.
+async fn resolve_upstream(
+    repo: &Arc<RepoHandle>,
+    plan: &PullPlan,
+) -> AppResult<(gix::ObjectId, Relation)> {
     let tracking = plan.tracking_ref.clone();
     let head_oid = plan.head_oid.clone();
-    let (target_oid, rel) = read(repo, move |r| {
+    read(repo, move |r| {
         let Some(mut reference) = r.try_find_reference(tracking.as_str()).map_err(gix_err)? else {
             return Err(AppError::not_found(
                 "upstream",
@@ -786,99 +887,129 @@ async fn pull_locked(
         let head = gix::ObjectId::from_hex(head_oid.as_bytes()).map_err(gix_err)?;
         Ok((target, relation(r, head, target)?))
     })
-    .await?;
-    let target_hex = target_oid.to_string();
+    .await
+}
 
-    // 3. action according to mode
-    match (plan.mode, rel) {
-        (_, Relation::UpToDate) => {}
-        (PullMode::FfOnly, Relation::Diverged) => {
-            return Err(AppError::new(
-                ErrorCode::RejectedNonFf,
-                format!("{} and {} diverged.", plan.branch, plan.upstream_label),
-            )
-            .with_details(json!({
-                "operation": "pull",
-                "remote": plan.upstream.remote,
-                "branch": plan.branch,
-                "stale": false,
-                "diverged": true,
-                "current": plan.current
-            })));
+/// What the pull applies once the upstream is fetched.
+struct PullStep<'a> {
+    plan: &'a PullPlan,
+    /// Hex of the upstream tip.
+    target: String,
+    op_id: &'a str,
+    autostash: bool,
+}
+
+/// The change the pull makes, by mode and by relation of the branch to its upstream.
+async fn apply_pull(
+    repo: &Arc<RepoHandle>,
+    g: &mut WriteGuard,
+    step: &PullStep<'_>,
+    rel: Relation,
+) -> AppResult<()> {
+    match (step.plan.mode, rel) {
+        (_, Relation::UpToDate) => Ok(()),
+        (PullMode::FfOnly, Relation::Diverged) => Err(diverged_error(step.plan)),
+        (PullMode::FfOnly, Relation::FastForward) if !step.plan.current => {
+            move_branch_ref(repo, g, step).await
         }
-        (PullMode::FfOnly, Relation::FastForward) if !plan.current => {
-            // Only the ref of `branch` moves (the `refs` kind declared above): HEAD, index and worktree stay as they
-            // are, and no undo entry is recorded (`undo` moves the branch HEAD is on). The old value makes git refuse
-            // if the branch moved since the plan was read.
-            let opts = RunOpts {
-                op_id: Some(args.op_id.clone()),
-                cancel: g.cancel_token(),
-                command: Some("remote_pull"),
-                ..Default::default()
-            };
-            runner::run(
-                repo,
-                &[
-                    "update-ref",
-                    "-m",
-                    "pull: fast-forward",
-                    "--end-of-options",
-                    plan.full_ref.as_str(),
-                    target_hex.as_str(),
-                    plan.head_oid.as_str(),
-                ],
-                opts,
-            )
-            .await
-            .map_err(mask_error)?;
-        }
-        (PullMode::FfOnly, Relation::FastForward) => {
-            g.declare(&[
-                ChangeKindEv::Head,
-                ChangeKindEv::Index,
-                ChangeKindEv::Worktree,
-            ]);
-            let opts = RunOpts {
-                op_id: Some(args.op_id.clone()),
-                cancel: g.cancel_token(),
-                command: Some("remote_pull"),
-                rejected_operation: Some("pull"),
-                ..Default::default()
-            };
-            // Undo: under the lock, just before the command that moves the branch (not before the
-            // fetch, or when nothing moves: a pull without effect does not destroy the previous entry).
-            crate::undo::begin(repo, crate::undo::UndoOp::Pull);
-            runner::run(repo, &["merge", "--ff-only", target_hex.as_str()], opts)
-                .await
-                .map_err(mask_error)?;
-        }
-        (PullMode::Rebase, _) => {
-            g.declare(&[
-                ChangeKindEv::Head,
-                ChangeKindEv::Index,
-                ChangeKindEv::Worktree,
-            ]);
-            if autostash {
-                g.declare(&[ChangeKindEv::Stash]);
-            }
-            crate::undo::begin(repo, crate::undo::UndoOp::Pull);
-            // `ontoLabel`, status review, `CONFLICT` and cancellation (abort then `CANCELLED`): cf. 07.
-            crate::write::rebase::rebase_onto_oid_locked(
-                g,
-                &target_hex,
-                autostash,
-                Some(&args.op_id),
-            )
-            .await
-            .map_err(mask_error)?;
-        }
+        (PullMode::FfOnly, Relation::FastForward) => fast_forward_current(repo, g, step).await,
+        (PullMode::Rebase, _) => rebase_current(repo, g, step).await,
     }
+}
 
-    let head = read(repo, |r| Ok(crate::repo::head_info(r))).await?;
-    Ok(WriteResult {
-        head,
-        backed_up: None,
-    })
+fn diverged_error(plan: &PullPlan) -> AppError {
+    AppError::new(
+        ErrorCode::RejectedNonFf,
+        format!("{} and {} diverged.", plan.branch, plan.upstream_label),
+    )
+    .with_details(json!({
+        "operation": "pull",
+        "remote": plan.upstream.remote,
+        "branch": plan.branch,
+        "stale": false,
+        "diverged": true,
+        "current": plan.current
+    }))
+}
+
+/// Only the ref of `branch` moves (the `refs` kind declared above): HEAD, index and worktree stay as they are, and
+/// no undo entry is recorded (`undo` moves the branch HEAD is on). The old value makes git refuse if the branch moved
+/// since the plan was read.
+async fn move_branch_ref(
+    repo: &Arc<RepoHandle>,
+    g: &WriteGuard,
+    step: &PullStep<'_>,
+) -> AppResult<()> {
+    let opts = RunOpts {
+        op_id: Some(step.op_id.to_string()),
+        cancel: g.cancel_token(),
+        command: Some("remote_pull"),
+        ..Default::default()
+    };
+    runner::run(
+        repo,
+        &[
+            "update-ref",
+            "-m",
+            "pull: fast-forward",
+            "--end-of-options",
+            step.plan.full_ref.as_str(),
+            step.target.as_str(),
+            step.plan.head_oid.as_str(),
+        ],
+        opts,
+    )
+    .await
+    .map(|_| ())
+    .map_err(mask_error)
+}
+
+/// `git merge --ff-only` of the branch HEAD is on.
+async fn fast_forward_current(
+    repo: &Arc<RepoHandle>,
+    g: &mut WriteGuard,
+    step: &PullStep<'_>,
+) -> AppResult<()> {
+    g.declare(&[
+        ChangeKindEv::Head,
+        ChangeKindEv::Index,
+        ChangeKindEv::Worktree,
+    ]);
+    let opts = RunOpts {
+        op_id: Some(step.op_id.to_string()),
+        cancel: g.cancel_token(),
+        command: Some("remote_pull"),
+        rejected_operation: Some("pull"),
+        ..Default::default()
+    };
+    // Undo: under the lock, just before the command that moves the branch (not before the
+    // fetch, or when nothing moves: a pull without effect does not destroy the previous entry).
+    crate::undo::begin(repo, crate::undo::UndoOp::Pull);
+    runner::run(repo, &["merge", "--ff-only", step.target.as_str()], opts)
+        .await
+        .map(|_| ())
+        .map_err(mask_error)
+}
+
+/// Rebase of the branch HEAD is on onto the upstream tip.
+async fn rebase_current(
+    repo: &Arc<RepoHandle>,
+    g: &mut WriteGuard,
+    step: &PullStep<'_>,
+) -> AppResult<()> {
+    g.declare(&[
+        ChangeKindEv::Head,
+        ChangeKindEv::Index,
+        ChangeKindEv::Worktree,
+    ]);
+    if step.autostash {
+        g.declare(&[ChangeKindEv::Stash]);
+    }
+    crate::undo::begin(repo, crate::undo::UndoOp::Pull);
+    // `ontoLabel`, status review, `CONFLICT` and cancellation (abort then `CANCELLED`): cf. 07.
+    crate::write::rebase::rebase_onto_oid_locked(g, &step.target, step.autostash, Some(step.op_id))
+        .await
+        .map_err(mask_error)
 }
 
 fn plural(n: usize) -> &'static str {
@@ -908,6 +1039,80 @@ pub async fn remote_push(state: &AppState, args: RemotePushArgs) -> AppResult<()
     res
 }
 
+/// What `remote_push` checks under the lock: the remote and both branch names, the local branch's existence. Returns
+/// the push URL of the remote (for the error texts) and the URLs git contacts to push.
+fn push_plan(
+    r: &gix::Repository,
+    remote: &str,
+    branch: &str,
+    remote_branch: &str,
+) -> AppResult<(String, Vec<String>)> {
+    require_remote(r, "remote", remote)?;
+    if !valid_branch_name(branch) {
+        return Err(AppError::invalid_argument(
+            "branch",
+            format!("Invalid branch name: \"{branch}\"."),
+        ));
+    }
+    if !valid_branch_name(remote_branch) {
+        return Err(AppError::invalid_argument(
+            "remoteBranch",
+            format!("Invalid remote branch name: \"{remote_branch}\"."),
+        ));
+    }
+    if r.try_find_reference(format!("refs/heads/{branch}").as_str())
+        .map_err(gix_err)?
+        .is_none()
+    {
+        return Err(
+            AppError::not_found("ref", format!("The {branch} branch does not exist."))
+                .with_detail("name", branch.to_string()),
+        );
+    }
+    Ok((
+        remote_urls(r, remote).map(|(_, p)| p).unwrap_or_default(),
+        contacted_urls(r, remote, gix::remote::Direction::Push),
+    ))
+}
+
+/// The flags of `git push` between `--progress` and the remote.
+fn push_flags(args: &RemotePushArgs) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    if args.set_upstream {
+        flags.push("-u");
+    }
+    if args.force_with_lease {
+        flags.push("--force-with-lease");
+        flags.push("--force-if-includes");
+    }
+    if args.follow_tags {
+        flags.push("--follow-tags");
+    }
+    flags
+}
+
+/// The message a refused push gets (`REJECTED_NON_FF`), and the branch it concerns.
+fn explain_rejection(mut e: AppError, args: &RemotePushArgs, remote_branch: &str) -> AppError {
+    if e.code != ErrorCode::RejectedNonFf {
+        return e;
+    }
+    let stale = e.detail("stale").and_then(|v| v.as_bool()).unwrap_or(false);
+    e = e.with_detail("branch", args.branch.clone());
+    e.message = if stale {
+        concat!(
+            "The remote branch has changed since your last fetish. ",
+            "Make a fetch, integrate the new commits, and then push."
+        )
+        .to_string()
+    } else {
+        format!(
+            "Push refused: {}/{} contains commits that you do not have.",
+            args.remote, remote_branch
+        )
+    };
+    e
+}
+
 async fn push_locked(
     repo: &Arc<RepoHandle>,
     gh: &Arc<GithubState>,
@@ -924,50 +1129,12 @@ async fn push_locked(
         args.branch.clone(),
         remote_branch.clone(),
     );
-    let (remote_url, urls) = read(repo, move |r| {
-        require_remote(r, "remote", &remote)?;
-        if !valid_branch_name(&branch) {
-            return Err(AppError::invalid_argument(
-                "branch",
-                format!("Invalid branch name: \"{branch}\"."),
-            ));
-        }
-        if !valid_branch_name(&rb) {
-            return Err(AppError::invalid_argument(
-                "remoteBranch",
-                format!("Invalid remote branch name: \"{rb}\"."),
-            ));
-        }
-        if r.try_find_reference(format!("refs/heads/{branch}").as_str())
-            .map_err(gix_err)?
-            .is_none()
-        {
-            return Err(
-                AppError::not_found("ref", format!("The {branch} branch does not exist."))
-                    .with_detail("name", branch),
-            );
-        }
-        Ok((
-            remote_urls(r, &remote).map(|(_, p)| p).unwrap_or_default(),
-            contacted_urls(r, &remote, gix::remote::Direction::Push),
-        ))
-    })
-    .await?;
+    let (remote_url, urls) = read(repo, move |r| push_plan(r, &remote, &branch, &rb)).await?;
 
     g.declare(&[ChangeKindEv::Refs]);
 
     let refspec = format!("refs/heads/{}:refs/heads/{}", args.branch, remote_branch);
-    let mut flags: Vec<&str> = Vec::new();
-    if args.set_upstream {
-        flags.push("-u");
-    }
-    if args.force_with_lease {
-        flags.push("--force-with-lease");
-        flags.push("--force-if-includes");
-    }
-    if args.follow_tags {
-        flags.push("--follow-tags");
-    }
+    let flags = push_flags(args);
     let target = PushTarget {
         remote: &args.remote,
         url: &remote_url,
@@ -976,26 +1143,13 @@ async fn push_locked(
         label,
         command: "remote_push",
     };
-    match push_refspec(repo, gh, g, &target, &flags, &refspec).await {
+    let net = NetCtx { repo, gh, guard: g };
+    match push_refspec(&net, &target, &flags, &refspec).await {
         Ok(()) => {
             crate::undo::mark_pushed(repo, &args.branch);
             Ok(())
         }
-        Err(mut e) => {
-            if e.code == ErrorCode::RejectedNonFf {
-                let stale = e.detail("stale").and_then(|v| v.as_bool()).unwrap_or(false);
-                e = e.with_detail("branch", args.branch.clone());
-                e.message = if stale {
-                    "The remote branch has changed since your last fetish. Make a fetch, integrate the new commits, and then push.".to_string()
-                } else {
-                    format!(
-                        "Push refused: {}/{} contains commits that you do not have.",
-                        args.remote, remote_branch
-                    )
-                };
-            }
-            Err(e)
-        }
+        Err(e) => Err(explain_rejection(e, args, &remote_branch)),
     }
 }
 
@@ -1004,27 +1158,33 @@ async fn push_locked(
 pub(crate) struct PushTarget<'a> {
     pub remote: &'a str,
     pub url: &'a str,
-    /// URLs git contacts to push (`pushInsteadOf` applied): the runner only injects the GitHub token if one is https on
-    /// the GitHub host.
+    /// URLs git contacts to push (`pushInsteadOf` applied): the runner only injects the GitHub token if one is https
+    /// on the GitHub host.
     pub push_urls: &'a [String],
     pub op_id: &'a str,
     pub label: &'a str,
     pub command: &'static str,
 }
 
-/// `git push --progress <flags> <remote> <refspec>` with the network options, the GitHub token and the decorated network
-/// errors (`AUTH_REQUIRED`, `NETWORK`, `REJECTED_NON_FF`…) shared by every push. The caller validated the refspec and declares
-/// what the push changes locally.
+/// What a network command runs under: the repository, the GitHub state (token), and the write it belongs to (its
+/// cancellation).
+pub(crate) struct NetCtx<'a> {
+    pub repo: &'a Arc<RepoHandle>,
+    pub gh: &'a Arc<GithubState>,
+    pub guard: &'a WriteGuard,
+}
+
+/// `git push --progress <flags> <remote> <refspec>` with the network options, the GitHub token and the decorated
+/// network errors (`AUTH_REQUIRED`, `NETWORK`, `REJECTED_NON_FF`…) shared by every push. The caller validated the
+/// refspec and declares what the push changes locally.
 pub(crate) async fn push_refspec(
-    repo: &Arc<RepoHandle>,
-    gh: &Arc<GithubState>,
-    g: &WriteGuard,
+    net: &NetCtx<'_>,
     target: &PushTarget<'_>,
     flags: &[&str],
     refspec: &str,
 ) -> AppResult<()> {
-    gh.ensure_loaded().await;
-    let had_token = token_present(gh);
+    net.gh.ensure_loaded().await;
+    let had_token = token_present(net.gh);
     let mut a: Vec<&str> = vec!["push", "--progress"];
     a.extend_from_slice(flags);
     a.push(target.remote);
@@ -1035,52 +1195,50 @@ pub(crate) async fn push_refspec(
         remote_urls: target.push_urls.to_vec(),
         ..net_opts(
             target.op_id,
-            g.cancel_token(),
+            net.guard.cancel_token(),
             target.label.to_string(),
             false,
         )
     };
-    match runner::run(repo, &a, opts).await {
+    match runner::run(net.repo, &a, opts).await {
         Ok(_) => Ok(()),
         Err(e) => {
-            Err(decorate_net_error(gh, Some((target.remote, target.url)), had_token, e).await)
+            Err(decorate_net_error(net.gh, Some((target.remote, target.url)), had_token, e).await)
         }
     }
 }
 
-/// Whether `remote` has the ref `full_ref` (`refs/tags/v1`), by `git ls-remote`: one round trip with the network options,
-/// the GitHub token, the cancellation and the decorated errors of a push. A deletion needs it because git itself cannot
-/// tell: asked to delete a full ref name the remote lacks, it only gets a server warning and still exits 0.
-/// `fetch_urls` are the URLs git contacts to read the remote (what the scoped GitHub token is tied to).
+/// Whether `remote` has the ref `full_ref` (`refs/tags/v1`), by `git ls-remote`: one round trip with the network
+/// options, the GitHub token, the cancellation and the decorated errors of a push. A deletion needs it because git
+/// itself cannot tell: asked to delete a full ref name the remote lacks, it only gets a server warning and still
+/// exits 0. `fetch_urls` are the URLs git contacts to read the remote (what the scoped GitHub token is tied to).
 pub(crate) async fn remote_has_ref(
-    repo: &Arc<RepoHandle>,
-    gh: &Arc<GithubState>,
-    g: &WriteGuard,
+    net: &NetCtx<'_>,
     target: &PushTarget<'_>,
     fetch_urls: &[String],
     full_ref: &str,
 ) -> AppResult<bool> {
-    gh.ensure_loaded().await;
-    let had_token = token_present(gh);
+    net.gh.ensure_loaded().await;
+    let had_token = token_present(net.gh);
     let a = ["ls-remote", "--end-of-options", target.remote, full_ref];
     let opts = RunOpts {
         command: Some(target.command),
         remote_urls: fetch_urls.to_vec(),
         ..net_opts(
             target.op_id,
-            g.cancel_token(),
+            net.guard.cancel_token(),
             target.label.to_string(),
             false,
         )
     };
-    match runner::run(repo, &a, opts).await {
+    match runner::run(net.repo, &a, opts).await {
         // `<oid>\t<ref>` lines; the pattern also matches deeper refs (`…/refs/tags/v1`), hence the exact comparison.
         Ok(out) => Ok(out
             .stdout_str()
             .lines()
             .any(|l| l.split_once('\t').is_some_and(|(_, r)| r == full_ref))),
         Err(e) => {
-            Err(decorate_net_error(gh, Some((target.remote, target.url)), had_token, e).await)
+            Err(decorate_net_error(net.gh, Some((target.remote, target.url)), had_token, e).await)
         }
     }
 }
@@ -1245,20 +1403,26 @@ mod tests {
         assert_eq!(u.branch(), "feature/x");
     }
 
-    #[tokio::test]
-    async fn auth_error_messages_follow_the_table() {
+    fn auth_required(details: serde_json::Value) -> AppError {
+        AppError::new(ErrorCode::AuthRequired, "x").with_details(details)
+    }
+
+    /// A GitHub state whose host is the local mock `127.0.0.1:9`.
+    fn mock_github() -> Arc<GithubState> {
         let gh = Arc::new(GithubState::new(true));
         gh.set_bases("http://127.0.0.1:9", "http://127.0.0.1:9");
-        let creds = || {
-            AppError::new(ErrorCode::AuthRequired, "x")
-                .with_details(json!({ "reason": "credentials", "host": "127.0.0.1:9" }))
-        };
+        gh
+    }
+
+    #[tokio::test]
+    async fn auth_error_on_the_github_host_asks_for_a_login() {
+        let gh = mock_github();
         // host GitHub, without token
         let e = decorate_net_error(
             &gh,
             Some(("origin", "http://127.0.0.1:9/octo-test/alpha.git")),
             false,
-            creds(),
+            auth_required(json!({ "reason": "credentials", "host": "127.0.0.1:9" })),
         )
         .await;
         assert_eq!(
@@ -1271,46 +1435,50 @@ mod tests {
             "host GitHub: github-login-btn"
         );
         assert_eq!(e.detail("remote").unwrap(), "origin");
-        // other host
-        let other = AppError::new(ErrorCode::AuthRequired, "x")
-            .with_details(json!({ "reason": "credentials" }));
+    }
+
+    #[tokio::test]
+    async fn auth_error_on_another_host_points_to_a_credential_helper() {
+        let gh = mock_github();
         let e = decorate_net_error(
             &gh,
             Some(("up", "https://git.example.org/team/r.git")),
             false,
-            other,
+            auth_required(json!({ "reason": "credentials" })),
         )
         .await;
         assert_eq!(
             e.message,
-            "Authentication refused by git.example.org. Configure a Git credential helper (e.g. Git Credential Manager)."
+            concat!(
+                "Authentication refused by git.example.org. ",
+                "Configure a Git credential helper (e.g. Git Credential Manager)."
+            )
         );
         assert!(e.detail("github").is_none(), "other host: no GitHub button");
-        // 403, SSH key, host key
-        let forbidden = AppError::new(ErrorCode::AuthRequired, "x")
-            .with_details(json!({ "reason": "forbidden" }));
-        let e = decorate_net_error(
-            &gh,
-            Some(("origin", "https://github.com/o/r.git")),
-            false,
-            forbidden,
-        )
-        .await;
-        assert_eq!(e.message, "Access denied to o/r: check your rights.");
-        let key = AppError::new(ErrorCode::AuthRequired, "x")
-            .with_details(json!({ "reason": "publickey" }));
-        let e =
-            decorate_net_error(&gh, Some(("origin", "git@github.com:o/r.git")), false, key).await;
+    }
+
+    #[tokio::test]
+    async fn auth_error_messages_by_reason_403_ssh_key_and_host_key() {
+        let gh = mock_github();
+        let message = |url: &'static str, reason: &'static str| {
+            let gh = gh.clone();
+            async move {
+                let err = auth_required(json!({ "reason": reason }));
+                decorate_net_error(&gh, Some(("origin", url)), false, err)
+                    .await
+                    .message
+            }
+        };
         assert_eq!(
-            e.message,
+            message("https://github.com/o/r.git", "forbidden").await,
+            "Access denied to o/r: check your rights."
+        );
+        assert_eq!(
+            message("git@github.com:o/r.git", "publickey").await,
             "SSH key refused by github.com. Check that your key is loaded (`ssh-add`)."
         );
-        let hk = AppError::new(ErrorCode::AuthRequired, "x")
-            .with_details(json!({ "reason": "host-key" }));
-        let e =
-            decorate_net_error(&gh, Some(("origin", "git@example.org:o/r.git")), false, hk).await;
         assert_eq!(
-            e.message,
+            message("git@example.org:o/r.git", "host-key").await,
             "Host SSH unknown. Log in once in terminal (`ssh -T git@example.org`) to accept its key."
         );
     }

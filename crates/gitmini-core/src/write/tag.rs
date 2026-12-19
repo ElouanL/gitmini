@@ -1,7 +1,7 @@
 //! `tag_create`, `tag_delete`, `tag_push`: tags of the repository.
 //!
-//! The prerequisites (name, existence, target commit) are read with gix under the write lock, before any subprocess; the
-//! tag itself is made by `git tag` and the push goes through the shared `push_refspec` of `remote`.
+//! The prerequisites (name, existence, target commit) are read with gix under the write lock, before any subprocess;
+//! the tag itself is made by `git tag` and the push goes through the shared `push_refspec` of `remote`.
 //!
 //! - `tag_create` makes a lightweight tag, or an annotated one when a message is given. It is not undoable: it destroys
 //!   nothing, and recording it would replace the undo entry of an earlier commit for no gain.
@@ -19,7 +19,8 @@ use specta::Type;
 
 use super::branch::{parse_oid, ref_oid};
 use super::remote::{
-    PushTarget, contacted_urls, push_refspec, read, remote_has_ref, remote_urls, require_remote,
+    NetCtx, PushTarget, contacted_urls, push_refspec, read, remote_has_ref, remote_urls,
+    require_remote,
 };
 use super::runner::{self, RunOpts};
 use crate::error::{AppError, AppResult, ErrorCode, gix_err};
@@ -119,7 +120,7 @@ async fn tag_create_locked(repo: &Arc<RepoHandle>, args: TagCreateArgs) -> AppRe
         .await??
     };
 
-    let message = args.message.as_deref().map(str::trim).unwrap_or_default();
+    let message = args.message.as_deref().map_or("", str::trim);
     // `--` ends the options: the name is validated, the oid is a full hex.
     let mut argv: Vec<&str> = vec!["tag"];
     let mut opts = RunOpts {
@@ -251,28 +252,27 @@ async fn tag_push_locked(
         label,
         command: "tag_push",
     };
+    let net = NetCtx { repo, gh, guard: g };
     if args.delete {
-        return delete_on_remote(repo, gh, g, &target, &fetch_urls, &args.name).await;
+        return delete_on_remote(&net, &target, &fetch_urls, &args.name).await;
     }
     let refspec = format!("refs/tags/{0}:refs/tags/{0}", args.name);
-    push_refspec(repo, gh, g, &target, &[], &refspec)
+    push_refspec(&net, &target, &[], &refspec)
         .await
         .map_err(|e| remote_has_tag(e, &args.remote, &args.name))
 }
 
-/// `git push <remote> --delete refs/tags/<name>`, after checking that the remote has the tag: git alone reports success
-/// for a ref that is not there. The full ref name is what makes the deletion unambiguous (a short name would also match a
-/// branch of that name).
+/// `git push <remote> --delete refs/tags/<name>`, after checking that the remote has the tag: git alone reports
+/// success for a ref that is not there. The full ref name is what makes the deletion unambiguous (a short name would
+/// also match a branch of that name).
 async fn delete_on_remote(
-    repo: &Arc<RepoHandle>,
-    gh: &Arc<crate::github::GithubState>,
-    g: &crate::state::WriteGuard,
+    net: &NetCtx<'_>,
     target: &PushTarget<'_>,
     fetch_urls: &[String],
     name: &str,
 ) -> AppResult<()> {
     let full = format!("refs/tags/{name}");
-    if !remote_has_ref(repo, gh, g, target, fetch_urls, &full).await? {
+    if !remote_has_ref(net, target, fetch_urls, &full).await? {
         return Err(AppError::not_found(
             "remote-tag",
             format!("{} has no tag named \"{name}\".", target.remote),
@@ -280,15 +280,13 @@ async fn delete_on_remote(
         .with_detail("name", name.to_string())
         .with_detail("remote", target.remote.to_string()));
     }
-    push_refspec(repo, gh, g, target, &["--delete"], &full).await
+    push_refspec(net, target, &["--delete"], &full).await
 }
 
-/// Git refuses to move a tag on the remote (`! [rejected] v1 -> v1 (already exists)`): say so, instead of a raw `GIT_FAILED`.
+/// Git refuses to move a tag on the remote (`! [rejected] v1 -> v1 (already exists)`): say so, instead of a raw
+/// `GIT_FAILED`.
 fn remote_has_tag(e: AppError, remote: &str, name: &str) -> AppError {
-    let stderr = e
-        .detail("stderr")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
+    let stderr = e.detail("stderr").and_then(|v| v.as_str()).unwrap_or("");
     let refused = e.code == ErrorCode::GitFailed
         && stderr.contains("[rejected]")
         && (stderr.contains("already exists") || stderr.contains("would clobber"));

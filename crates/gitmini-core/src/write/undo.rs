@@ -11,7 +11,7 @@ use specta::Type;
 use super::runner::{self, RunOpts};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::events::ChangeKindEv;
-use crate::state::{AppState, RepoHandle, WriteGuard, WriteSpec};
+use crate::state::{AppState, RepoHandle, WriteGuard, WriteSpec, lock_or_recover};
 use crate::types::{Oid, RepoId, UndoEntry, UndoKind, WriteResult};
 use crate::undo::ZERO_OID;
 
@@ -49,12 +49,14 @@ async fn undo_locked(
         .await?
     };
     let current_entry_id = status.entry.as_ref().map(|e| e.id.clone());
-    if current_entry_id.as_deref() != Some(args.entry_id.as_str()) {
-        return Err(AppError::stale("undo")
-            .with_detail("expected", args.entry_id.clone())
-            .with_detail("actual", current_entry_id));
-    }
-    let entry = status.entry.expect("present entry: the identifier matches");
+    let entry = match status.entry {
+        Some(entry) if entry.id == args.entry_id => entry,
+        _ => {
+            return Err(AppError::stale("undo")
+                .with_detail("expected", args.entry_id.clone())
+                .with_detail("actual", current_entry_id));
+        }
+    };
     if args.expected_head != status.head {
         return Err(AppError::stale("head")
             .with_detail("expected", args.expected_head.clone())
@@ -69,7 +71,7 @@ async fn undo_locked(
 
     // Depth 1, no redo: the entry is released (unless another has already replaced it).
     {
-        let mut slot = repo.undo.lock().unwrap();
+        let mut slot = lock_or_recover(&repo.undo);
         if slot.entry.as_ref().map(|e| e.id.as_str()) == Some(entry.id.as_str()) {
             slot.entry = None;
         }
@@ -120,112 +122,114 @@ async fn git(repo: &Arc<RepoHandle>, args: &[&str]) -> AppResult<()> {
     .map(|_| ())
 }
 
+/// The validated 40-hexadecimal `before` oid of the entry: it cannot be taken for an option.
+fn before_oid(entry: &UndoEntry) -> AppResult<&str> {
+    entry
+        .before
+        .as_deref()
+        .filter(|b| is_full_hex(b))
+        .ok_or_else(|| corrupt("oid \"before\""))
+}
+
 /// The git command of the Kind (, table « Commands git / gix sous-jacentes »).
 /// are validated (40 hexadecimal: they cannot be taken for an option).
 ///
 /// `--end-of-options` precedes the input argument when git allows: `update-ref`. It is
 /// Unusable elsewhere: `git reset` (`PARSE_OPT_KEEP_DASHDASH`) keeps `--end-of-options` in argv and takes it for a
-/// path (git 2.30 et seq.), from which `reset <oid> --`; `git stash store` refuse it according to the version (rejected in
-/// 2.54, accepted in 2.30); `git branch` uses `--` as spec.
+/// path (git 2.30 et seq.), from which `reset <oid> --`; `git stash store` refuse it according to the version
+/// (rejected in 2.54, accepted in 2.30); `git branch` uses `--` as spec.
 async fn run_undo(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
     match entry.kind {
-        UndoKind::Commit | UndoKind::Amend => match entry.before.as_deref() {
-            Some(before) if is_full_hex(before) => {
-                git(repo, &["reset", "--soft", before, "--"]).await
-            }
-            // First commit of a branch: the branch disappears, HEAD becomes unborn again, the index remains intact.
-            None => {
-                let (Some(ref_name), Some(after)) =
-                    (entry.ref_name.as_deref(), entry.after.as_deref())
-                else {
-                    return Err(corrupt("ref or oid \"after\" absent"));
-                };
-                if !is_full_hex(after) {
-                    return Err(corrupt("oid \"after\""));
-                }
-                git(
-                    repo,
-                    &["update-ref", "-d", "--end-of-options", ref_name, after],
-                )
-                .await
-            }
-            Some(_) => Err(corrupt("oid \"before\"")),
-        },
+        UndoKind::Commit | UndoKind::Amend => undo_commit(repo, entry).await,
         UndoKind::Merge
         | UndoKind::Rebase
         | UndoKind::CherryPick
         | UndoKind::Revert
         | UndoKind::Pull => {
-            let before = entry
-                .before
-                .as_deref()
-                .filter(|b| is_full_hex(b))
-                .ok_or_else(|| corrupt("oid \"before\""))?;
             // `--keep` refuses, without changing anything, if a file has local changes.
-            git(repo, &["reset", "--keep", before, "--"])
+            git(repo, &["reset", "--keep", before_oid(entry)?, "--"])
                 .await
                 .map_err(dirty_message)
         }
         // Same mode as the reset: `--keep` would refuse the files that `soft` / `mixed` left modified.
         UndoKind::ResetSoft | UndoKind::ResetMixed | UndoKind::ResetKeep => {
-            let before = entry
-                .before
-                .as_deref()
-                .filter(|b| is_full_hex(b))
-                .ok_or_else(|| corrupt("oid \"before\""))?;
-            match entry.kind {
-                UndoKind::ResetSoft => git(repo, &["reset", "--soft", before, "--"]).await,
-                UndoKind::ResetMixed => git(repo, &["reset", "--mixed", before, "--"]).await,
-                _ => git(repo, &["reset", "--keep", before, "--"])
-                    .await
-                    .map_err(dirty_message),
+            undo_reset(repo, entry).await
+        }
+        UndoKind::BranchDelete => undo_branch_delete(repo, entry).await,
+        UndoKind::TagDelete => undo_tag_delete(repo, entry).await,
+        UndoKind::StashDrop => undo_stash_drop(repo, entry).await,
+    }
+}
+
+async fn undo_commit(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
+    match entry.before.as_deref() {
+        Some(before) if is_full_hex(before) => git(repo, &["reset", "--soft", before, "--"]).await,
+        // First commit of a branch: the branch disappears, HEAD becomes unborn again, the index remains intact.
+        None => {
+            let (Some(ref_name), Some(after)) = (entry.ref_name.as_deref(), entry.after.as_deref())
+            else {
+                return Err(corrupt("ref or oid \"after\" absent"));
+            };
+            if !is_full_hex(after) {
+                return Err(corrupt("oid \"after\""));
             }
-        }
-        UndoKind::BranchDelete => {
-            let name = entry
-                .ref_name
-                .as_deref()
-                .and_then(|r| r.strip_prefix("refs/heads/"))
-                .ok_or_else(|| corrupt("branch name"))?;
-            let before = entry
-                .before
-                .as_deref()
-                .filter(|b| is_full_hex(b))
-                .ok_or_else(|| corrupt("oid \"before\""))?;
-            git(repo, &["branch", "--", name, before]).await
-        }
-        UndoKind::TagDelete => {
-            let name = entry
-                .ref_name
-                .as_deref()
-                .filter(|r| super::tag::valid_tag_ref(r))
-                .ok_or_else(|| corrupt("tag name"))?;
-            let before = entry
-                .before
-                .as_deref()
-                .filter(|b| is_full_hex(b))
-                .ok_or_else(|| corrupt("oid \"before\""))?;
-            // The null old value makes git refuse if the tag was created again in the meantime.
             git(
                 repo,
-                &["update-ref", "--end-of-options", name, before, ZERO_OID],
+                &["update-ref", "-d", "--end-of-options", ref_name, after],
             )
             .await
         }
-        UndoKind::StashDrop => {
-            let oid = entry
-                .stash_oid
-                .as_deref()
-                .filter(|o| is_full_hex(o))
-                .ok_or_else(|| corrupt("oid of stash"))?;
-            let message = entry
-                .stash_message
-                .as_deref()
-                .ok_or_else(|| corrupt("message from stash"))?;
-            // The full message of the refrog ("On main: wip parser") is returned to the same.
-            git(repo, &["stash", "store", "-m", message, oid]).await
-        }
+        Some(_) => Err(corrupt("oid \"before\"")),
     }
+}
+
+async fn undo_reset(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
+    let before = before_oid(entry)?;
+    match entry.kind {
+        UndoKind::ResetSoft => git(repo, &["reset", "--soft", before, "--"]).await,
+        UndoKind::ResetMixed => git(repo, &["reset", "--mixed", before, "--"]).await,
+        _ => git(repo, &["reset", "--keep", before, "--"])
+            .await
+            .map_err(dirty_message),
+    }
+}
+
+async fn undo_branch_delete(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
+    let name = entry
+        .ref_name
+        .as_deref()
+        .and_then(|r| r.strip_prefix("refs/heads/"))
+        .ok_or_else(|| corrupt("branch name"))?;
+    git(repo, &["branch", "--", name, before_oid(entry)?]).await
+}
+
+async fn undo_tag_delete(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
+    let name = entry
+        .ref_name
+        .as_deref()
+        .filter(|r| super::tag::valid_tag_ref(r))
+        .ok_or_else(|| corrupt("tag name"))?;
+    let before = before_oid(entry)?;
+    // The null old value makes git refuse if the tag was created again in the meantime.
+    git(
+        repo,
+        &["update-ref", "--end-of-options", name, before, ZERO_OID],
+    )
+    .await
+}
+
+async fn undo_stash_drop(repo: &Arc<RepoHandle>, entry: &UndoEntry) -> AppResult<()> {
+    let oid = entry
+        .stash_oid
+        .as_deref()
+        .filter(|o| is_full_hex(o))
+        .ok_or_else(|| corrupt("oid of stash"))?;
+    let message = entry
+        .stash_message
+        .as_deref()
+        .ok_or_else(|| corrupt("message from stash"))?;
+    // The full message of the refrog ("On main: wip parser") is returned to the same.
+    git(repo, &["stash", "store", "-m", message, oid]).await
 }
 
 /// `DIRTY_WORKTREE` of a `reset --keep` refused: message of 11 "Incorrect case", paths retained.
@@ -236,12 +240,10 @@ fn dirty_message(e: AppError) -> AppError {
     let paths: Vec<String> = e
         .detail("paths")
         .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| p.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
     let message = if paths.is_empty() {
         "Local changes on files affected by cancellation. Stash them and try again.".to_string()
     } else {

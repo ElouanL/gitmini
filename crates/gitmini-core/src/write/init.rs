@@ -3,10 +3,10 @@
 //! Serves the "New repository" dialog (an absent folder is created, optional `README.md`, initial branch) and the
 //! folder picker's "Initialize a repository?" confirmation (an existing plain folder, nothing else).
 //!
-//! `git -C <dest> init -q [-b <branch>] .` in an absent folder or an existing one that is not inside a repository (its
-//! files stay as they are, untracked). Initial branch: the caller's, otherwise none when the user has set
-//! `init.defaultBranch` (their choice), otherwise `main`. A folder that already belongs to a repository is refused, so a
-//! nested repository is never created. Optional `README.md` (`# <folder name>`), written only if absent.
+//! `git -C <dest> init -q [-b <branch>] .` in an absent folder or an existing one that is not inside a repository
+//! (its files stay as they are, untracked). Initial branch: the caller's, otherwise none when the user has set
+//! `init.defaultBranch` (their choice), otherwise `main`. A folder that already belongs to a repository is refused, so
+//! a nested repository is never created. Optional `README.md` (`# <folder name>`), written only if absent.
 //! Failed: what the operation created is removed (the created folder, or `.git` and the README in an existing
 //! folder). An opening error after a successful init leaves the new repository in place, like `repo_clone`.
 //! The first commit is the caller's business (`stage_paths` + `commit_create`).
@@ -142,20 +142,8 @@ async fn user_default_branch_set(state: &AppState, cwd: &Path) -> bool {
     .is_ok_and(|o| o.success() && !o.stdout_str().trim().is_empty())
 }
 
-pub async fn repo_init(state: &AppState, args: RepoInitArgs) -> AppResult<RepoInfo> {
-    let _activity = state.shared.activity_guard()?;
-    state.shared.git.require_ok()?;
-    let dest = PathBuf::from(&args.path);
-    if !dest.is_absolute() {
-        return Err(AppError::invalid_argument_reason(
-            "path",
-            "not-absolute",
-            "The folder must be an absolute path.",
-        ));
-    }
-    if dest.file_name().is_none() {
-        return Err(AppError::invalid_argument("path", "Invalid folder."));
-    }
+/// The caller's initial branch (trimmed, `None` when blank), if it is a valid branch name.
+fn requested_branch(args: &RepoInitArgs) -> AppResult<Option<&str>> {
     let requested = args
         .initial_branch
         .as_deref()
@@ -169,6 +157,24 @@ pub async fn repo_init(state: &AppState, args: RepoInitArgs) -> AppResult<RepoIn
             format!("Invalid branch name: \"{branch}\"."),
         ));
     }
+    Ok(requested)
+}
+
+pub async fn repo_init(state: &AppState, args: RepoInitArgs) -> AppResult<RepoInfo> {
+    let _activity = state.shared.activity_guard()?;
+    state.shared.git.require_ok()?;
+    let dest = PathBuf::from(&args.path);
+    if !dest.is_absolute() {
+        return Err(AppError::invalid_argument_reason(
+            "path",
+            "not-absolute",
+            "The folder must be an absolute path.",
+        ));
+    }
+    let Some(folder_name) = dest.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Err(AppError::invalid_argument("path", "Invalid folder."));
+    };
+    let requested = requested_branch(&args)?;
     let probe = dest.clone();
     let target = tokio::task::spawn_blocking(move || check_target(&probe)).await??;
     let branch = initial_branch_arg(
@@ -195,11 +201,7 @@ pub async fn repo_init(state: &AppState, args: RepoInitArgs) -> AppResult<RepoIn
     if args.readme {
         let readme = dest.join("README.md");
         if !readme.exists() {
-            let title = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if let Err(e) = std::fs::write(&readme, format!("# {title}\n")) {
+            if let Err(e) = std::fs::write(&readme, format!("# {folder_name}\n")) {
                 created.cleanup(&dest);
                 return Err(e.into());
             }
