@@ -116,7 +116,7 @@ To try pre-releases, switch **Settings → Updates → Update channel** to **Bet
 
 <br>
 
-The initial macOS builds use an ad hoc signature and are not notarized. After the first launch attempt, authorize the application in **System Settings → Privacy & Security → Open Anyway**.
+macOS builds are signed with a Developer ID and notarized by Apple when the release was made with one, and then open without a warning. Otherwise they use an ad hoc signature and are not notarized: after the first launch attempt, authorize the application in **System Settings → Privacy & Security → Open Anyway**.
 
 The Windows installer installs for the current user only and needs no administrator rights, but it initially has no Authenticode signature: SmartScreen may show "Windows protected your PC" (**More info → Run anyway**).
 
