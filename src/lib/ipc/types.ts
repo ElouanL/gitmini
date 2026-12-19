@@ -448,14 +448,14 @@ export type OpKind = "rebase" | "merge" | "cherry-pick" | "revert" | "am";
 
 export type OpPhase = "running" | "conflict" | "stopped";
 
-/**  Charge utile de `op:progress`. */
+/**  Payload of `op:progress`. */
 export type OpProgress = {
 	opId: string,
 	label: string,
 	percent: number | null,
 };
 
-/**  Charge utile de `op:state`. */
+/**  Payload of `op:state`. */
 export type OpStateEvent = {
 	repoId: number,
 	state: RepoOpState | null,
@@ -518,7 +518,7 @@ export type RemoteInfo = {
 	gitlabSlug?: string | null,
 };
 
-/**  Charge utile de `repo:changed`. */
+/**  Payload of `repo:changed`. */
 export type RepoChanged = {
 	repoId: number,
 	kinds: ChangeKindEv[],
