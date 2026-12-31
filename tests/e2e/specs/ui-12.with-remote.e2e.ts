@@ -3,7 +3,7 @@ import { expect } from '@wdio/globals';
 import { currentSession } from '../helpers';
 import { currentBranch } from '../../support/git-state';
 import {
-  appReady, click, countOf, doubleClick, idle, press, textOf, typeInto, until, valueOf, waitForGone, waitForTestId,
+  appReady, click, countOf, doubleClick, idle, press, textOf, typeInto, until, valueOf, waitForGone, waitForTestId, type Attrs,
 } from '../../support/ui';
 import { activeData, activeTestId } from './ui-support';
 
@@ -16,16 +16,18 @@ const localRefs = () => refsOf('sidebar-branch-item');
 const remoteRefs = () => refsOf('sidebar-remote-branch-item');
 const tagRefs = () => refsOf('sidebar-tag-item');
 const folder = (scope: string, path: string) => ({ scope, folder: path });
+/** The name of a row then its count, which is a pill of its own. */
+const wordsOf = async (testId: string, attrs: Attrs) => (await textOf(testId, attrs)).split(/\s+/);
 
 describe('UI-12 — Sidebar : prefix folders and filter', () => {
   it('UI-12 — prefixes become folders that fold; the filter narrows every list and gives the folders back; keyboard, palette and checkout work inside a folder', async () => {
     const { repo } = currentSession();
     await appReady();
 
-    // 1. Folders: backend order is kept (current first, then by name), a folder sits where its first member is.
+    // 1. Folders: branches are by name (the current one keeps its place), a folder sits where its first member is.
     await waitForTestId('sidebar-folder-item', { attrs: folder('local', 'epic') });
     expect(await localRefs()).toEqual([
-      'refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/epic/login', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature',
+      'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/epic/login', 'refs/heads/epic/ui/button', 'refs/heads/epic/ui/modal', 'refs/heads/feature', 'refs/heads/main',
     ]);
     expect(await textOf('sidebar-branch-item', { ref: 'refs/heads/epic/ui/button' })).toBe('button'); // last segment; the full name is the tooltip
     expect(await countOf('sidebar-folder-item', { scope: 'local' })).toBe(3); // bugfix, epic, epic/ui
@@ -37,7 +39,7 @@ describe('UI-12 — Sidebar : prefix folders and filter', () => {
     // 2. Folding: click, then ← / → on the focused folder. The other lists are untouched.
     await click('sidebar-folder-item', folder('local', 'epic'));
     await waitForGone('sidebar-branch-item', { attrs: { ref: 'refs/heads/epic/login' } });
-    expect(await localRefs()).toEqual(['refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature']);
+    expect(await localRefs()).toEqual(['refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature', 'refs/heads/main']);
     expect(await remoteRefs()).toContain('refs/remotes/origin/epic/login');
     await press('ArrowRight');
     await waitForTestId('sidebar-branch-item', { attrs: { ref: 'refs/heads/epic/login' } });
@@ -51,8 +53,8 @@ describe('UI-12 — Sidebar : prefix folders and filter', () => {
     expect(await remoteRefs()).toEqual(['refs/remotes/origin/epic/ui/button']);
     expect(await countOf('sidebar-tags-section')).toBe(0); // nothing to show there: the section leaves
     expect(await countOf('sidebar-stash-section')).toBe(0);
-    expect(await textOf('sidebar-local-count')).toBe('(2/7)');
-    expect(await textOf('sidebar-remote-item', { remote: 'origin' })).toContain('(1/4)');
+    expect(await textOf('sidebar-local-count')).toBe('2/7');
+    expect(await wordsOf('sidebar-remote-item', { remote: 'origin' })).toEqual(['origin', '1/4']);
 
     // Several terms, any order, remote name included.
     await typeInto('sidebar-filter-input', 'button origin');
@@ -72,8 +74,8 @@ describe('UI-12 — Sidebar : prefix folders and filter', () => {
     expect(await valueOf('sidebar-filter-input')).toBe('');
     expect(await activeTestId()).toBe('sidebar-filter-input');
     // The folder closed before filtering is closed again; the rest is back.
-    expect(await localRefs()).toEqual(['refs/heads/main', 'refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature']);
-    expect(await textOf('sidebar-local-count')).toBe('(7)');
+    expect(await localRefs()).toEqual(['refs/heads/bugfix/crash', 'refs/heads/bugfix/typo', 'refs/heads/feature', 'refs/heads/main']);
+    expect(await textOf('sidebar-local-count')).toBe('7');
     await click('sidebar-folder-item', folder('local', 'epic'));
     await waitForTestId('sidebar-branch-item', { attrs: { ref: 'refs/heads/epic/login' } });
 
@@ -116,6 +118,6 @@ describe('UI-12 — Sidebar : prefix folders and filter', () => {
     await idle();
     expect(currentBranch(repo)).toBe('bugfix/crash');
     await waitForTestId('sidebar-branch-item', { attrs: { ref: 'refs/heads/bugfix/crash', current: true } });
-    expect(await textOf('sidebar-folder-item', folder('local', 'bugfix'))).toContain('(2)');
+    expect(await wordsOf('sidebar-folder-item', folder('local', 'bugfix'))).toEqual(['bugfix', '2']);
   });
 });
