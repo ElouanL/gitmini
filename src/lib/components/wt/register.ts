@@ -29,13 +29,19 @@ registerCenterView('diff', () => import('../diff/DiffViewer.svelte'));
 registerDialog('identity-dialog', () => import('../identity/IdentityDialog.svelte'));
 
 // - - Contextual menus (: closed list) - -
-// Menu `wt-file`: `open-external` and `copy-path` come from the base, `stash-paths` from the domain stash (action `stash.save-paths`).
+// Menu `wt-file`: `open-external` and `copy-path` come from the base, `stash-paths` from the domain stash
+// (action `stash.save-paths`).
+
+/** "Stage tracked" has something to do: tracked changes are listed, or the status is truncated and some lie beyond. */
+const canStageTracked = (): boolean =>
+  stageableTracked(status.files).length > 0 || (status.snapshot?.truncated ?? false);
+
 registerMenuItems('wip', [
   {
     id: 'stage-tracked',
     action: 'wt.stage-tracked',
     order: 10,
-    visible: () => stageableTracked(status.files).length > 0 || status.snapshot?.truncated === true,
+    visible: canStageTracked,
   },
   {
     id: 'stage-all',
@@ -56,7 +62,8 @@ registerMenuItems('wip', [
   },
 ]);
 
-// "Take ours / theirs" on conflicted files (menu `wt-file` of the conflict list): one click resolves every selected file.
+// "Take ours / theirs" on conflicted files (menu `wt-file` of the conflict list): one click resolves every selected
+// file.
 const filesOf = (target: { file: FileStatus; files?: FileStatus[] }): FileStatus[] => target.files ?? [target.file];
 
 function resolveItem(side: ConflictSide): MenuItemDef<'wt-file'> {
@@ -77,14 +84,18 @@ function resolveItem(side: ConflictSide): MenuItemDef<'wt-file'> {
 }
 registerMenuItems('wt-file', [resolveItem('ours'), resolveItem('theirs')]);
 
-// - - More / less context in the open diff (DIFF-05): steps `diff.contextLines` through its choices, from the palette - -
+// - - More / less context in the open diff (DIFF-05): steps `diff.contextLines` through its choices, from the palette
+// - -
 function contextStep(delta: 1 | -1) {
   const next = (ctx: ActionContext) => stepDiffContext(normalizeDiffContext(ctx.app.get('diff.contextLines')), delta);
   return {
     id: delta === 1 ? 'diff.context-more' : 'diff.context-less',
     label: () => t(delta === 1 ? 'diff.action.contextMore' : 'diff.action.contextLess'),
-    disabledReason: (ctx: ActionContext) =>
-      ctx.ui.centerView.id !== 'diff' ? t('diff.action.noDiff') : next(ctx) === null ? t(delta === 1 ? 'diff.action.contextMax' : 'diff.action.contextMin') : null,
+    disabledReason: (ctx: ActionContext): string | null => {
+      if (ctx.ui.centerView.id !== 'diff') return t('diff.action.noDiff');
+      if (next(ctx) !== null) return null;
+      return t(delta === 1 ? 'diff.action.contextMax' : 'diff.action.contextMin');
+    },
     run: (ctx: ActionContext) => {
       const lines = next(ctx);
       if (lines !== null) void ctx.app.set('diff.contextLines', lines);
@@ -100,7 +111,7 @@ registerAction({
   label: () => t('wt.action.stageTracked'),
   palette: false,
   // Truncated status: tracked changes may lie beyond the listed entries.
-  enabled: () => stageableTracked(status.files).length > 0 || status.snapshot?.truncated === true,
+  enabled: canStageTracked,
   disabledReason: (ctx) => ctx.op.blockReason('index'),
   run: async (ctx) => {
     await stageAll('tracked', ctx.session);
@@ -138,7 +149,8 @@ registerAction({
 });
 /**
  * "Amend the last commit" (palette `Mod+K`, 05 "Amend): select the line WIP and check the box; the warning
- * "Already pushed" follows the box. Only way to amend a clean repository (the WIP line of the graph only exists if there are files, 04).
+ * "Already pushed" follows the box. Only way to amend a clean repository (the WIP line of the graph only exists if
+ * there are files, 04).
  */
 registerAction({
   id: 'commit.amend',

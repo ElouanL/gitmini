@@ -146,7 +146,7 @@ function launch(binary, args, { timeoutMs, label, profileDir }) {
 // ── PERF-01
 
 /** Rejects an `app-ready` mark that is not the first paint of the home screen (see the header). */
-export function checkAppReadyMark(mark, label) {
+function checkAppReadyMark(mark, label) {
   if (mark.screen === 'git-error') {
     throw new MeasureError(`${label} : the Git error screen was painted (Git missing or older than 2.30 in PATH): put a recent git first in PATH.`);
   }
@@ -292,7 +292,7 @@ export function parseCli(argv) {
   };
 }
 
-export function defaultBinary() {
+function defaultBinary() {
   const target = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(REPO_ROOT, 'target');
   return join(target, 'release-perf', `gitmini${EXE}`);
 }

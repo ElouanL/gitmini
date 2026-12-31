@@ -1,17 +1,16 @@
 #!/usr/bin/env node
-// Weight budget of the frontend: the JS loaded at the start must weigh less than 150 Kg zipped.
-// "JS initial" = the input script of dist/index.html, its `modulepreload` and all static dependencies of these chunks.
-// The chunks loaded on demand (dialogues, secondary panels, e2e test deck: `import`) do not count, but their
-// total is displayed to keep a reasonable order of magnitude.
+// Weight budget of the frontend: the JS loaded at startup must weigh less than 150 KB gzipped.
+// "Initial JS" = the input script of dist/index.html, its `modulepreload` and all static dependencies of these
+// chunks. The chunks loaded on demand (dialogs, secondary panels, the e2e test deck: `import()`) do not count,
+// but their total is displayed to keep a sense of scale.
 //
-//   pnpm size # built and then checked (failure if exceeded)
-//   node scripts/size.mjs # checks dist/ as is
-//   GITMINI_SIZE_BUDGET=140000 pnpm size
+// `pnpm size` builds, then checks (it fails when the budget is exceeded); `node scripts/size.mjs` checks dist/ as
+// it is. Set the environment variable GITMINI_SIZE_BUDGET (in bytes, for example 140000) to check another budget.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-const BUDGET = Number(process.env.GITMINI_SIZE_BUDGET ?? 150_000); // bytes gzippedd (150 KB)
+const BUDGET = Number(process.env.GITMINI_SIZE_BUDGET ?? 150_000); // bytes gzipped (150 KB)
 const dist = new URL('../dist/', import.meta.url).pathname;
 
 if (!existsSync(join(dist, 'index.html'))) {
@@ -63,7 +62,9 @@ for (const f of lazyChunks.sort((a, b) => gz(b) - gz(a)).slice(0, 8)) console.lo
 
 if (total >= BUDGET) {
   console.error(`\nFAILED: initial JS weighs ${fmt(total).trim()} gzipped, budget ${fmt(BUDGET).trim()} (02 §6).`);
-  console.error("Charge on request: `registerDialog(id, () => import(\"./X.svelte\"))`, secondary panels idem (src/README.md).");
+  console.error(
+    "Charge on request: `registerDialog(id, () => import(\"./X.svelte\"))`, secondary panels idem (src/README.md).",
+  );
   process.exit(1);
 }
 console.log("\nBudget respected.");

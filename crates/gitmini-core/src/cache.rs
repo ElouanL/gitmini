@@ -1,5 +1,4 @@
-//! repository memory caches: LRU details of commit and diffs.
-//! Ownership of
+//! Repository memory caches: LRU details of commits and diffs.
 //!
 //! All that is cached is **immutable** (identified by an oid): details of commit, diffs of commit / of
 //! stash / range, metadata of a stash. diffs `unstaged` / `staged` never go through here (never cache
@@ -20,7 +19,8 @@ pub const COMMITS_CAPACITY: usize = 256;
 pub const DIFFS_CAPACITY: usize = 64;
 /// diffs cache memory ceiling.
 pub const DIFFS_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// Capacity of blames (a blame costs a walk of the file's history; flipping between commits asks for the same ones again).
+/// Capacity of blames (a blame costs a walk of the file's history; flipping between commits asks for the same ones
+/// again).
 pub const BLAMES_CAPACITY: usize = 8;
 /// A blame whose text is larger than this is not kept.
 pub const BLAME_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -49,15 +49,29 @@ pub struct RepoCache {
     shallow_stamp: Option<(Option<SystemTime>, u64)>,
 }
 
+/// A cache capacity checked at build time: a zero capacity fails the compilation of the constant below.
+const fn capacity(entries: usize) -> NonZeroUsize {
+    match NonZeroUsize::new(entries) {
+        Some(n) => n,
+        None => panic!("a cache capacity must not be zero"),
+    }
+}
+
+const COMMITS_CAP: NonZeroUsize = capacity(COMMITS_CAPACITY);
+const DIFFS_CAP: NonZeroUsize = capacity(DIFFS_CAPACITY);
+const STASH_META_CAP: NonZeroUsize = capacity(256);
+const AUTHOR_TIMES_CAP: NonZeroUsize = capacity(4096);
+const BLAMES_CAP: NonZeroUsize = capacity(BLAMES_CAPACITY);
+
 impl Default for RepoCache {
     fn default() -> Self {
         Self {
-            commits: LruCache::new(NonZeroUsize::new(COMMITS_CAPACITY).unwrap()),
-            diffs: LruCache::new(NonZeroUsize::new(DIFFS_CAPACITY).unwrap()),
+            commits: LruCache::new(COMMITS_CAP),
+            diffs: LruCache::new(DIFFS_CAP),
             diffs_bytes: 0,
-            stash_meta: LruCache::new(NonZeroUsize::new(256).unwrap()),
-            author_times: LruCache::new(NonZeroUsize::new(4096).unwrap()),
-            blames: LruCache::new(NonZeroUsize::new(BLAMES_CAPACITY).unwrap()),
+            stash_meta: LruCache::new(STASH_META_CAP),
+            author_times: LruCache::new(AUTHOR_TIMES_CAP),
+            blames: LruCache::new(BLAMES_CAP),
             shallow_stamp: None,
         }
     }
@@ -90,9 +104,10 @@ pub fn approx_size(d: &FileDiff) -> usize {
 }
 
 impl RepoCache {
-    /// Forgets the details, diffs and blames when the `shallow` file of `common_dir` has changed since they were stored
-    /// (`git fetch --deepen`, `--unshallow`): the commits at the old border have parents now, so what was read for them,
-    /// and for the history above them, is out of date. A stat of one file; call it before reading these caches.
+    /// Forgets the details, diffs and blames when the `shallow` file of `common_dir` has changed since they were
+    /// stored (`git fetch --deepen`, `--unshallow`): the commits at the old border have parents now, so what was read
+    /// for them, and for the history above them, is out of date. A stat of one file; call it before reading these
+    /// caches.
     pub fn sync_shallow(&mut self, common_dir: &Path) {
         let stamp = std::fs::metadata(common_dir.join("shallow"))
             .ok()

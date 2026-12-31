@@ -1,8 +1,8 @@
 import { activeSession, type Session } from '$lib/stores/session.svelte';
 import { captureStores } from '$lib/stores/context';
 // Squash execution: `rebase_interactive_start` [L] with the todo built by `buildSquashTodo`, after confirmation in
-// `squash-dialog`. The dialog closes before the call (progress and cancellation in the base toolbar). A `DIRTY_WORKTREE`
-// reopens the dialog in autostash retry mode, keeping the typed message.
+// `squash-dialog`. The dialog closes before the call (progress and cancellation in the base toolbar). A
+// `DIRTY_WORKTREE` reopens the dialog in autostash retry mode, keeping the typed message.
 import { t, tp } from '$i18n/index';
 import { trackActivity } from '$lib/activity';
 import { offerUndo } from '$lib/components/flows/undo/offer-undo';
@@ -37,7 +37,12 @@ export function startSquash(run: SquashRun, owner: Session = activeSession.curre
       t('rebase.op.squash'),
       ({ opId }) =>
         commands.rebaseInteractiveStart({
-          repoId, opId: opId!, upstream: run.upstream, expectedHead: run.expectedHead, todo: run.todo, autostash: run.autostash,
+          repoId,
+          opId: opId!,
+          upstream: run.upstream,
+          expectedHead: run.expectedHead,
+          todo: run.todo,
+          autostash: run.autostash,
         }),
       {
         long: true,
@@ -52,7 +57,8 @@ export function startSquash(run: SquashRun, owner: Session = activeSession.curre
             return true;
           }
           if (e.code === 'STALE') {
-            // The base handler swallows `STALE { todo }` (silent reload by the caller): the dialog is already closed here.
+            // The base handler swallows `STALE { todo }` (silent reload by the caller): the dialog is already closed
+            // here.
             toast.error(t('rebase.squash.stale'));
             return true;
           }

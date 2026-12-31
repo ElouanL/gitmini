@@ -35,32 +35,20 @@ export function dispatchEvent<N extends EventName>(name: N, payload: EventMap[N]
   }
 }
 
-let stops: Unlisten[] = [];
 let starting: Promise<void> | null = null;
 
-/** Listen to the three events via the current transport. */
+/** Listen to the three events via the current transport (once; the subscriptions last as long as the app). */
 export function startEvents(): Promise<void> {
   starting ??= (async () => {
     const t = getTransport();
-    stops = await Promise.all(
+    await Promise.all(
       EVENT_NAMES.map((name) => t.listen(name, (payload) => dispatchEvent(name, payload as never))),
     );
   })();
   return starting;
 }
 
-export function stopEvents(): void {
-  for (const s of stops) s();
-  stops = [];
-  starting = null;
-}
-
 /** Turn the bus back to zero (test). */
 export function resetEventBus(): void {
   for (const set of Object.values(handlers)) set.clear();
-}
-
-/** Frontend → backend (perf channel, `core:event`). No effect if the transport cannot emit. */
-export function emitToBackend(event: string, payload: unknown): void {
-  void getTransport().send?.(event, payload)?.catch(() => undefined);
 }

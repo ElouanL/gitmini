@@ -19,18 +19,26 @@ if (entries.length !== contract.size || entries.some((name) => !/^[a-z][a-z_]*$/
 const ipcDir = 'src-tauri/src/ipc';
 const mod = read(`${ipcDir}/mod.rs`);
 const block = mod.slice(mod.indexOf('registry! {\n'));
-const registry = new Set([...block.matchAll(/=>\s*\[([^\]]+)\]/g)].flatMap((m) => m[1].split(',').map((s) => s.trim()).filter(Boolean)));
+const registry = new Set(
+  [...block.matchAll(/=>\s*\[([^\]]+)\]/g)].flatMap((m) => m[1].split(',').map((s) => s.trim()).filter(Boolean)),
+);
 
 // 3. `#[tauri::command]` functions of domain files.
 const commands = new Set();
-for (const file of readdirSync(join(root, ipcDir)).filter((f) => f.endsWith('.rs') && f !== 'mod.rs' && f !== 'tests.rs')) {
-  for (const m of read(`${ipcDir}/${file}`).matchAll(/#\[tauri::command\]\s*pub async fn ([a-z_]+)/g)) commands.add(m[1]);
+const isDomainFile = (f) => f.endsWith('.rs') && f !== 'mod.rs' && f !== 'tests.rs';
+const domainFiles = readdirSync(join(root, ipcDir)).filter(isDomainFile);
+for (const file of domainFiles) {
+  for (const m of read(`${ipcDir}/${file}`).matchAll(/#\[tauri::command\]\s*pub async fn ([a-z_]+)/g)) {
+    commands.add(m[1]);
+  }
 }
 
 // 4. Commands.txt and abilities.
 const listed = new Set(read('src-tauri/commands.txt').split('\n').map((l) => l.trim()).filter(Boolean));
 const capability = JSON.parse(read('src-tauri/capabilities/default.json'));
-const granted = new Set(capability.permissions.filter((p) => p.startsWith('allow-')).map((p) => p.slice(6).replaceAll('-', '_')));
+const granted = new Set(
+  capability.permissions.filter((p) => p.startsWith('allow-')).map((p) => p.slice(6).replaceAll('-', '_')),
+);
 const otherPermissions = capability.permissions.filter((p) => !p.startsWith('allow-')).sort();
 const allowedOthers = [
   'core:event:allow-emit',
@@ -47,7 +55,9 @@ const diff = (label, actual) => {
   const extra = [...actual].filter((c) => !contract.has(c));
   if (actual.size !== EXPECTED || missing.length || extra.length) {
     failed = true;
-    console.error(`${label} : ${actual.size} commands (expected ${EXPECTED}); missing [${missing}] ; out of contract [${extra}]`);
+    console.error(
+      `${label} : ${actual.size} commands (expected ${EXPECTED}); missing [${missing}] ; out of contract [${extra}]`,
+    );
   } else {
     console.log(`ok  ${label} : ${actual.size} commands`);
   }

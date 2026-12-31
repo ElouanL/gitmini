@@ -39,7 +39,8 @@ export default {
   'auth.title': 'Authentication required',
   'auth.githubRequired': "Connection to GitHub required to access {target}.",
   'auth.githubSession': "Your GitHub session has expired.",
-  'auth.credentials': "Authentication rejected by {host}. Configure a Git credential helper (e.g. Git Credential Manager).",
+  'auth.credentials':
+    "Authentication rejected by {host}. Configure a Git credential helper (e.g. Git Credential Manager).",
   'auth.forbidden': "Access denied to {target}: check your rights.",
   'auth.publickey': "SSH key refused by {host}. Check that your key is loaded (\"ssh-add\").",
   'auth.hostKey': 'Unknown SSH host. Log in once in a terminal ("ssh -T git@{host}") to accept its key.',
@@ -57,7 +58,8 @@ export default {
   'github.publish.private': 'Private',
   'github.publish.public': 'Public',
   'github.publish.hint.push': 'The repository is added as remote {remote}, then {branch} is pushed and tracks it.',
-  'github.publish.hint.noCommit': 'The repository is added as remote {remote}. Nothing to push yet: commit first, then push.',
+  'github.publish.hint.noCommit':
+    'The repository is added as remote {remote}. Nothing to push yet: commit first, then push.',
   'github.publish.submit': 'Publish',
   'github.publish.cancel': 'Cancel',
   'github.publish.op': 'Publish on GitHub',
@@ -79,8 +81,10 @@ export default {
   'github.pr.body': 'Description (optional)',
   'github.pr.base': 'Base branch',
   'github.pr.draft': 'Create as a draft',
-  'github.pr.hint.unpushed.one': '1 commit of {branch} is not pushed yet: the pull request only holds what is on GitHub.',
-  'github.pr.hint.unpushed.other': '{n} commits of {branch} are not pushed yet: the pull request only holds what is on GitHub.',
+  'github.pr.hint.unpushed.one':
+    '1 commit of {branch} is not pushed yet: the pull request only holds what is on GitHub.',
+  'github.pr.hint.unpushed.other':
+    '{n} commits of {branch} are not pushed yet: the pull request only holds what is on GitHub.',
   'github.pr.existing': '{branch} already has an open pull request: #{number}.',
   'github.pr.existing.open': 'Open #{number}',
   'github.pr.submit': 'Create pull request',

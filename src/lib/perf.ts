@@ -1,10 +1,10 @@
 // Marques de performance (, ) : `gitmini:app-ready`, `gitmini:repo-open-start`, `gitmini:graph-first-paint`,
 // `gitmini:graph-index-complete`, plus frame durations (requestAnimationFrame).
 //
-// - always: `performance.mark` + memory buffer (read by `window.__gitmini.perf` of the build e2e);
-// - with `GITMINI_PERF_TRACE`: the backend defines `window.__gitminiPerfSink(line)` before loading the page (script
-//   webview initialization); each brand and frame is transmitted to it in JSON (one line per call).
-//   The IPC contract does not have a command to write a file: the channel and format are described in src/README.md.
+// Always: `performance.mark` plus a memory buffer (read by `window.__gitmini.perf` in the e2e build).
+// With `GITMINI_PERF_TRACE`: the backend defines `window.__gitminiPerfSink(line)` before the page loads (webview
+// initialization script), and each mark and frame is sent to it as JSON, one line per call.
+// The IPC contract has no command to write a file: the channel and format are described in src/README.md.
 
 export type PerfMarkName =
   | 'gitmini:app-ready'
@@ -54,22 +54,31 @@ export function setPerfSink(s: Sink | null): void {
   sink = s;
 }
 
+/** Cleared on the first failure: an environment without User Timing is not asked again for each mark. */
+let userTiming = true;
+
 export function perfMark(name: PerfMarkName, detail: PerfMarkDetail = {}): void {
   const t = performance.timeOrigin + performance.now();
-  try {
-    performance.mark(name);
-  } catch {
-    /* environment without User Timing */
+  if (userTiming) {
+    try {
+      performance.mark(name);
+    } catch {
+      userTiming = false; // the in-memory buffer below still records the mark
+    }
   }
   marks.push({ name, t });
   resolveSink()?.({ kind: 'mark', name, t, ...detail });
 }
 
 /**
- * Sets the mark to the PREMIER PAINT real: two `requestAnimationFrame` (the first callback runs before the paint of the frame, the
- * This is the "gitmini:app-ready" of the B1 start budget: it measures what the user sees, not the end of the JS.
+ * Sets the mark at the first real paint: two `requestAnimationFrame` (the first callback runs before the paint of the
+ * frame, the second one right after it). This is the "gitmini:app-ready" of the B1 start budget: it measures what the
+ * user sees, not the end of the JS.
  */
-export function perfMarkAfterPaint(name: PerfMarkName, { fallbackMs = 250, screen }: { fallbackMs?: number; screen?: PerfMarkDetail['screen'] } = {}): Promise<void> {
+export function perfMarkAfterPaint(
+  name: PerfMarkName,
+  { fallbackMs = 250, screen }: { fallbackMs?: number; screen?: PerfMarkDetail['screen'] } = {},
+): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (via: 'paint' | 'timeout'): void => {
@@ -78,10 +87,12 @@ export function perfMarkAfterPaint(name: PerfMarkName, { fallbackMs = 250, scree
       perfMark(name, { via, screen });
       resolve();
     };
-    // Hidden or minimized window, display asleep: `requestAnimationFrame` does not run; the fallback prevents blocking the
-    // opening of the repository. Its mark says `via: 'timeout'`: it is not a paint, and startup.mjs rejects it for B1.
+    // Hidden or minimized window, display asleep: `requestAnimationFrame` does not run; the fallback prevents blocking
+    // the opening of the repository. Its mark says `via: 'timeout'`: it is not a paint, and startup.mjs rejects it for
+    // B1.
     setTimeout(() => finish('timeout'), fallbackMs);
-    const raf: (cb: () => void) => unknown = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
+    const raf: (cb: () => void) => unknown =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
     raf(() => raf(() => finish('paint')));
   });
 }
@@ -103,12 +114,14 @@ export function perfReset(): void {
 export function perfResetAll(): void {
   marks.length = 0;
   frames = [];
+  userTiming = true;
 }
 
 /**
- * Measurement of frames, **without cost at rest** (B13: CPU < 0.5% inactive window, PERF-10): the loop `requestAnimationFrame` is not
- * armed only during an interaction (mollette, scrolling, pointer, keyboard) and stops itself `IDLE_MS` after the last.
- * The first delta after a recovery is discarded (it would contain the pause). Arming/unarming is free out of interaction.
+ * Measurement of frames, **without cost at rest** (B13: CPU < 0.5% inactive window, PERF-10): the loop
+ * `requestAnimationFrame` is not armed only during an interaction (mollette, scrolling, pointer, keyboard) and stops
+ * itself `IDLE_MS` after the last. The first delta after a recovery is discarded (it would contain the pause).
+ * Arming/unarming is free out of interaction.
  */
 const IDLE_MS = 600;
 const INPUT_EVENTS = ['wheel', 'scroll', 'pointermove', 'pointerdown', 'keydown'] as const;
@@ -142,18 +155,6 @@ export function startFrameMonitor(): void {
   if (listening || typeof window === 'undefined') return;
   listening = true;
   for (const ev of INPUT_EVENTS) window.addEventListener(ev, onInput, { capture: true, passive: true });
-}
-
-export function stopFrameMonitor(): void {
-  if (typeof window !== 'undefined') for (const ev of INPUT_EVENTS) window.removeEventListener(ev, onInput, { capture: true });
-  listening = false;
-  if (frameLoop && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frameLoop);
-  frameLoop = 0;
-}
-
-/** The tourne-t-elle frame loop right now? (tests: must be false at rest). */
-export function frameLoopActive(): boolean {
-  return frameLoop !== 0;
 }
 
 /** Start the frame monitor if the backend has requested a trace (`GITMINI_PERF_TRACE`). */

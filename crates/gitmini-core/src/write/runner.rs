@@ -3,16 +3,16 @@
 //! All mutations go through [`run`]. The runner builds standard invocation, environment
 //! normative, stdout/stderr capture (4 MB each), reads progress, and manages cancellation (`op_cancel`).
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -20,7 +20,7 @@ use crate::events::{Event, EventSink, OpProgress};
 use crate::github::GithubState;
 use crate::github::credential;
 use crate::settings::ProxySetting;
-use crate::state::RepoHandle;
+use crate::state::{RepoHandle, lock_or_recover};
 
 const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
 pub const STDERR_TAIL: usize = 8 * 1024;
@@ -145,8 +145,10 @@ static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
 static LAST_CHECK: AtomicUsize = AtomicUsize::new(0);
 static JOURNAL: OnceLock<Mutex<VecDeque<SpawnRecord>>> = OnceLock::new();
 
-fn journal() -> &'static Mutex<VecDeque<SpawnRecord>> {
-    JOURNAL.get_or_init(|| Mutex::new(VecDeque::new()))
+/// The journal, locked. It only holds diagnostics, and each step on it is a single push, pop or clear: a panic
+/// elsewhere while it is held leaves it valid, so the guard is taken back.
+fn journal() -> MutexGuard<'static, VecDeque<SpawnRecord>> {
+    lock_or_recover(JOURNAL.get_or_init(|| Mutex::new(VecDeque::new())))
 }
 
 /// Number of subprocess gits launched since last call.
@@ -162,11 +164,11 @@ pub fn spawn_count_total() -> usize {
 
 /// Copy of the journal (last 500 launches).
 pub fn spawn_journal() -> Vec<SpawnRecord> {
-    journal().lock().unwrap().iter().cloned().collect()
+    journal().iter().cloned().collect()
 }
 
 pub fn clear_spawn_journal() {
-    journal().lock().unwrap().clear();
+    journal().clear();
 }
 
 /// `http.proxy=scheme://user:pass@host` → `http.proxy=scheme://***@host` (journal and logs).
@@ -181,7 +183,7 @@ fn mask_proxy_credentials(arg: &str) -> String {
 }
 
 fn record_spawn(rec: SpawnRecord) {
-    let mut j = journal().lock().unwrap();
+    let mut j = journal();
     if j.len() >= 500 {
         j.pop_front();
     }
@@ -203,49 +205,65 @@ pub struct Invocation {
     pub logical_args: Vec<String>,
 }
 
-/// Built argv/env according to §3.2. `credential_args`: options `-c credential.*` if a token exists.
-pub fn build_invocation(
-    program: &Path,
-    workdir: Option<&Path>,
-    args: &[&str],
-    opts: &RunOpts,
-    credential_args: &[String],
-    ssh_command_defined: bool,
-    proxy: &ProxySetting,
-) -> Invocation {
-    let mut argv: Vec<String> = Vec::new();
-    if let Some(dir) = workdir {
-        argv.push("-C".into());
-        argv.push(dir.to_string_lossy().into_owned());
+/// Where git runs and how it reaches the network, besides the arguments and the options of one command.
+pub(crate) struct Launch<'a> {
+    pub program: &'a Path,
+    /// `-C <dir>`; `None` = the current folder of the process.
+    pub workdir: Option<&'a Path>,
+    /// Options `-c credential.*` if a token exists (see [`credential_args`]).
+    pub credential_args: &'a [String],
+    /// `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is already set: the default ssh command is not imposed.
+    pub ssh_command_defined: bool,
+    pub proxy: &'a ProxySetting,
+}
+
+/// Built argv/env according to §3.2.
+pub(crate) fn build_invocation(launch: &Launch<'_>, args: &[&str], opts: &RunOpts) -> Invocation {
+    Invocation {
+        program: launch.program.to_path_buf(),
+        argv: build_argv(launch, args, opts),
+        env_set: build_env(launch, args, opts),
+        env_remove: REMOVED_ENV.iter().map(|s| s.to_string()).collect(),
+        logical_args: args.iter().map(|s| s.to_string()).collect(),
     }
-    let mut push_c = |v: &str| {
-        argv.push("-c".into());
-        argv.push(v.to_string());
-    };
-    for c in STANDARD_CONFIG {
-        push_c(c);
-    }
+}
+
+/// The `-c` values imposed on an invocation, in order.
+fn config_values(opts: &RunOpts, proxy: &ProxySetting) -> Vec<String> {
+    let mut values: Vec<String> = STANDARD_CONFIG.iter().map(|c| c.to_string()).collect();
     if opts.rebase {
-        for c in REBASE_CONFIG {
-            push_c(c);
-        }
+        values.extend(REBASE_CONFIG.iter().map(|c| c.to_string()));
     }
     if opts.network {
-        for c in NETWORK_CONFIG {
-            push_c(c);
-        }
+        values.extend(NETWORK_CONFIG.iter().map(|c| c.to_string()));
         // `http.proxy` takes precedence over `~/.gitconfig` and over the `*_proxy` variables;
         // empty, it disables the proxy (`remote.<name>.proxy` still wins).
         match proxy {
             ProxySetting::System => {}
-            ProxySetting::None => push_c("http.proxy="),
-            ProxySetting::Manual(url) => push_c(&format!("http.proxy={url}")),
+            ProxySetting::None => values.push("http.proxy=".to_string()),
+            ProxySetting::Manual(url) => values.push(format!("http.proxy={url}")),
         }
     }
-    // credential_args is already a suite of `-c`, `valeur`
-    argv.extend(credential_args.iter().cloned());
-    argv.extend(args.iter().map(|s| s.to_string()));
+    values
+}
 
+fn build_argv(launch: &Launch<'_>, args: &[&str], opts: &RunOpts) -> Vec<String> {
+    let mut argv: Vec<String> = Vec::new();
+    if let Some(dir) = launch.workdir {
+        argv.push("-C".into());
+        argv.push(dir.to_string_lossy().into_owned());
+    }
+    for value in config_values(opts, launch.proxy) {
+        argv.push("-c".into());
+        argv.push(value);
+    }
+    // credential_args is already a suite of `-c`, `valeur`
+    argv.extend(launch.credential_args.iter().cloned());
+    argv.extend(args.iter().map(|s| s.to_string()));
+    argv
+}
+
+fn build_env(launch: &Launch<'_>, args: &[&str], opts: &RunOpts) -> Vec<(String, String)> {
     let mut env_set: Vec<(String, String)> = vec![
         ("LC_ALL".into(), "C".into()),
         ("LANGUAGE".into(), "C".into()),
@@ -274,32 +292,30 @@ pub fn build_invocation(
     if opts.lfs_skip_smudge {
         env_set.push(("GIT_LFS_SKIP_SMUDGE".into(), "1".into()));
     }
-    if opts.network && !ssh_command_defined {
+    if opts.network && !launch.ssh_command_defined {
         env_set.push((
             "GIT_SSH_COMMAND".into(),
             "ssh -o BatchMode=yes -o ConnectTimeout=15".into(),
         ));
     }
     env_set.extend(opts.env.iter().cloned());
-
-    Invocation {
-        program: program.to_path_buf(),
-        argv,
-        env_set,
-        env_remove: REMOVED_ENV.iter().map(|s| s.to_string()).collect(),
-        logical_args: args.iter().map(|s| s.to_string()).collect(),
-    }
+    env_set
 }
+
+/// The shell function git runs as `credential.<base>.helper`: it answers `get` with the token of `GITMINI_GH_TOKEN`.
+const CREDENTIAL_HELPER: &str = concat!(
+    "!f() { if test \"$1\" = get; then echo username=x-access-token; ",
+    "echo \"password=$GITMINI_GH_TOKEN\"; fi; }; f"
+);
 
 /// `-c credential.<base>.helper=` then the helper inline (§3.3). The token is not included: it is read
 /// in `GITMINI_GH_TOKEN` by the subprocess.
 pub fn credential_args(base: &str) -> Vec<String> {
-    let helper = "!f() { if test \"$1\" = get; then echo username=x-access-token; echo \"password=$GITMINI_GH_TOKEN\"; fi; }; f";
     vec![
         "-c".into(),
         format!("credential.{base}.helper="),
         "-c".into(),
-        format!("credential.{base}.helper={helper}"),
+        format!("credential.{base}.helper={CREDENTIAL_HELPER}"),
     ]
 }
 
@@ -329,6 +345,12 @@ fn github_credentials(gh: &GithubState, opts: &mut RunOpts) -> Vec<String> {
     }
 }
 
+/// The span of one git launch, named after the subcommand.
+fn spawn_span(inv: &Invocation) -> tracing::Span {
+    let sub = inv.logical_args.first().map(String::as_str).unwrap_or("");
+    tracing::info_span!("git.spawn", sub = %sub)
+}
+
 //
 /// Run git in repository. An output code 0 is converted to `AppError` (table of §7.2, via
 /// `write::errors`), sauf `opts.allow_failure`.
@@ -338,17 +360,18 @@ pub async fn run(repo: &RepoHandle, args: &[&str], opts: RunOpts) -> AppResult<G
     let cred = github_credentials(&repo.shared.github, &mut opts);
     let ssh_defined = opts.network && ssh_command_defined(repo);
     let workdir = opts.cwd.clone().unwrap_or_else(|| repo.workdir.clone());
-    let inv = build_invocation(
-        &repo.shared.git.program(),
-        Some(&workdir),
-        args,
-        &opts,
-        &cred,
-        ssh_defined,
-        &repo.shared.proxy(),
-    );
+    let program = repo.shared.git.program();
+    let proxy = repo.shared.proxy();
+    let launch = Launch {
+        program: &program,
+        workdir: Some(&workdir),
+        credential_args: &cred,
+        ssh_command_defined: ssh_defined,
+        proxy: &proxy,
+    };
+    let inv = build_invocation(&launch, args, &opts);
     let sink = Some(repo.shared.sink.clone());
-    let span = tracing::info_span!("git.spawn", sub = %inv.logical_args.first().map(String::as_str).unwrap_or(""));
+    let span = spawn_span(&inv);
     tracing::Instrument::instrument(execute(inv, opts, sink, Some(repo)), span).await
 }
 
@@ -362,16 +385,17 @@ pub async fn run_global(
     let cred = github_credentials(&shared.github, &mut opts);
     let ssh_defined = opts.network && global_ssh_command_defined();
     let workdir = opts.cwd.clone();
-    let inv = build_invocation(
-        &shared.git.program(),
-        workdir.as_deref(),
-        args,
-        &opts,
-        &cred,
-        ssh_defined,
-        &shared.proxy(),
-    );
-    let span = tracing::info_span!("git.spawn", sub = %inv.logical_args.first().map(String::as_str).unwrap_or(""));
+    let program = shared.git.program();
+    let proxy = shared.proxy();
+    let launch = Launch {
+        program: &program,
+        workdir: workdir.as_deref(),
+        credential_args: &cred,
+        ssh_command_defined: ssh_defined,
+        proxy: &proxy,
+    };
+    let inv = build_invocation(&launch, args, &opts);
+    let span = spawn_span(&inv);
     tracing::Instrument::instrument(execute(inv, opts, Some(shared.sink.clone()), None), span).await
 }
 
@@ -394,12 +418,7 @@ fn global_ssh_command_defined() -> bool {
         .is_some()
 }
 
-async fn execute(
-    inv: Invocation,
-    opts: RunOpts,
-    sink: Option<Arc<dyn EventSink>>,
-    repo: Option<&RepoHandle>,
-) -> AppResult<GitOutput> {
+fn build_command(inv: &Invocation, opts: &RunOpts) -> Command {
     let mut cmd = Command::new(&inv.program);
     cmd.args(&inv.argv);
     for k in &inv.env_remove {
@@ -420,152 +439,199 @@ async fn execute(
     cmd.process_group(0);
     #[cfg(windows)]
     cmd.creation_flags(crate::repo::CREATE_NO_WINDOW);
+    cmd
+}
 
-    SPAWN_COUNT.fetch_add(1, Ordering::SeqCst);
-    let spawn_started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            AppError::new(ErrorCode::GitMissing, "git is not found in the PATH.")
-                .with_details(serde_json::json!({}))
-        } else {
-            AppError::internal(format!("Could not launch git: {e}"))
-        }
-    })?;
-    let pid = child.id();
-    #[cfg(windows)]
-    let _job = windows_job::assign(&child);
+fn spawn_error(e: std::io::Error) -> AppError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        AppError::new(ErrorCode::GitMissing, "git is not found in the PATH.")
+            .with_details(serde_json::json!({}))
+    } else {
+        AppError::internal(format!("Could not launch git: {e}"))
+    }
+}
 
-    if let (Some(repo), Some(pid)) = (repo, pid)
-        && let Some(r) = repo.running.lock().unwrap().as_mut()
+/// Records (or clears) the pid of the git that `repo` is running, for the cancellation.
+fn set_child_pid(repo: Option<&RepoHandle>, pid: Option<u32>) {
+    if let Some(repo) = repo
+        && let Some(r) = lock_or_recover(&repo.running).as_mut()
     {
-        r.child_pid = Some(pid);
+        r.child_pid = pid;
     }
+}
 
-    if let Some(data) = opts.stdin.clone() {
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        tokio::spawn(async move {
-            let _ = stdin.write_all(&data).await;
-            let _ = stdin.shutdown().await;
-        });
-    }
+/// A pipe of the child, which `build_command` made piped: its absence is an error, not a panic.
+fn take_pipe<T>(pipe: Option<T>, name: &str) -> AppResult<T> {
+    pipe.ok_or_else(|| AppError::internal(format!("The {name} pipe of git is not available.")))
+}
 
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+/// Writes `data` on the stdin of git, then closes it.
+fn feed_stdin(mut stdin: ChildStdin, data: Vec<u8>) {
+    tokio::spawn(async move {
+        let _ = stdin.write_all(&data).await;
+        let _ = stdin.shutdown().await;
+    });
+}
 
-    let out_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let mut chunk = vec![0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if buf.len() < CAPTURE_LIMIT {
-                        let take = n.min(CAPTURE_LIMIT - buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                    }
+/// Reads stdout to the end, keeping the first [`CAPTURE_LIMIT`] bytes.
+async fn read_stdout(mut stdout: ChildStdout) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match stdout.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < CAPTURE_LIMIT {
+                    let take = n.min(CAPTURE_LIMIT - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
                 }
             }
         }
-        buf
-    });
+    }
+    buf
+}
 
-    let mut emitter = ProgressEmitter::new(opts.op_id.clone(), sink.clone());
-    let progress_mode = opts.progress.clone();
-    let label_map = opts.label_map.clone();
-    let err_task = tokio::spawn(async move {
-        let mut raw: Vec<u8> = Vec::new();
-        let mut line: Vec<u8> = Vec::new();
-        let mut chunk = vec![0u8; 16 * 1024];
-        loop {
-            match stderr.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    raw.extend_from_slice(&chunk[..n]);
-                    if raw.len() > CAPTURE_LIMIT {
-                        let excess = raw.len() - CAPTURE_LIMIT;
-                        raw.drain(..excess);
-                    }
-                    if matches!(progress_mode, Progress::Network) {
-                        for &b in &chunk[..n] {
-                            if b == b'\r' || b == b'\n' {
-                                if !line.is_empty() {
-                                    let s = String::from_utf8_lossy(&line).into_owned();
-                                    if let Some(mut u) = parse_progress_line(&s) {
-                                        if let Some(map) = &label_map {
-                                            u.label = map(&u.label);
-                                        }
-                                        emitter.emit(u);
-                                    }
-                                    line.clear();
-                                }
-                            } else {
-                                line.push(b);
-                            }
-                        }
-                    }
-                }
+/// The progress lines of a `--progress` stderr (cut by `\r` or `\n`) and the `op:progress` they become.
+struct ProgressLines {
+    line: Vec<u8>,
+    emitter: ProgressEmitter,
+    label_map: Option<LabelFn>,
+}
+
+impl ProgressLines {
+    fn feed(&mut self, chunk: &[u8]) {
+        for &b in chunk {
+            if b != b'\r' && b != b'\n' {
+                self.line.push(b);
+            } else if !self.line.is_empty() {
+                self.flush_line();
             }
         }
-        (String::from_utf8_lossy(&raw).into_owned(), emitter)
-    });
+    }
 
-    // Waiting loop: end of process, cancellation, progression probe.
-    let cancel = opts.cancel.clone();
-    let mut poll_emitter = ProgressEmitter::new(opts.op_id.clone(), sink.clone());
+    fn flush_line(&mut self) {
+        let s = String::from_utf8_lossy(&self.line).into_owned();
+        if let Some(mut u) = parse_progress_line(&s) {
+            if let Some(map) = &self.label_map {
+                u.label = map(&u.label);
+            }
+            self.emitter.emit(u);
+        }
+        self.line.clear();
+    }
+}
+
+/// Reads stderr to the end, keeping its last [`CAPTURE_LIMIT`] bytes; its progress lines (if any) are emitted.
+async fn read_stderr(mut stderr: ChildStderr, mut progress: Option<ProgressLines>) -> String {
+    let mut raw: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        let n = match stderr.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.len() > CAPTURE_LIMIT {
+            let excess = raw.len() - CAPTURE_LIMIT;
+            raw.drain(..excess);
+        }
+        if let Some(lines) = progress.as_mut() {
+            lines.feed(&chunk[..n]);
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// Resolves when the operation is cancelled; never, without a token.
+async fn cancellation(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(t) => t.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Waits for the end of the process (end of process, cancellation, progression probe). The cancellation kills
+/// the process group; the probe of `opts.poll` runs every 100 ms. Returns the exit status, and whether the
+/// operation was cancelled.
+async fn wait_for_exit(
+    child: &mut Child,
+    pid: Option<u32>,
+    opts: &RunOpts,
+    sink: Option<Arc<dyn EventSink>>,
+) -> (std::io::Result<ExitStatus>, bool) {
+    let mut poll_emitter = ProgressEmitter::new(opts.op_id.clone(), sink);
     let mut cancelled = false;
-    let status = {
-        let wait = child.wait();
-        tokio::pin!(wait);
-        let mut tick = tokio::time::interval(Duration::from_millis(100));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                s = &mut wait => break s,
-                _ = async {
-                    match &cancel {
-                        Some(t) => t.cancelled().await,
-                        None => std::future::pending::<()>().await,
-                    }
-                }, if !cancelled => {
-                    cancelled = true;
-                    // The SIGTERM could have been enough: `wait` is then finished and must no longer be surveyed.
-                    if let Some(status) = kill_group(pid, &mut wait).await {
-                        break status;
-                    }
+    let wait = child.wait();
+    tokio::pin!(wait);
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let status = loop {
+        tokio::select! {
+            s = &mut wait => break s,
+            _ = cancellation(opts.cancel.as_ref()), if !cancelled => {
+                cancelled = true;
+                // The SIGTERM could have been enough: `wait` is then finished and must no longer be surveyed.
+                if let Some(status) = kill_group(pid, &mut wait).await {
+                    break status;
                 }
-                _ = tick.tick(), if opts.poll.is_some() => {
-                    if let Some(p) = &opts.poll
-                        && let Some(u) = p()
-                    {
-                        poll_emitter.emit(u);
-                    }
+            }
+            _ = tick.tick(), if opts.poll.is_some() => {
+                if let Some(p) = &opts.poll
+                    && let Some(u) = p()
+                {
+                    poll_emitter.emit(u);
                 }
             }
         }
     };
+    (status, cancelled)
+}
+
+async fn execute(
+    inv: Invocation,
+    opts: RunOpts,
+    sink: Option<Arc<dyn EventSink>>,
+    repo: Option<&RepoHandle>,
+) -> AppResult<GitOutput> {
+    let mut cmd = build_command(&inv, &opts);
+    SPAWN_COUNT.fetch_add(1, Ordering::SeqCst);
+    let spawn_started = Instant::now();
+    let mut child = cmd.spawn().map_err(spawn_error)?;
+    let pid = child.id();
+    #[cfg(windows)]
+    let _job = windows_job::assign(&child);
+
+    if pid.is_some() {
+        set_child_pid(repo, pid);
+    }
+
+    let stdout = take_pipe(child.stdout.take(), "stdout")?;
+    let stderr = take_pipe(child.stderr.take(), "stderr")?;
+    // Piped only when the options carry data to write.
+    if let (Some(stdin), Some(data)) = (child.stdin.take(), opts.stdin.clone()) {
+        feed_stdin(stdin, data);
+    }
+    let out_task = tokio::spawn(read_stdout(stdout));
+    let progress = matches!(opts.progress, Progress::Network).then(|| ProgressLines {
+        line: Vec::new(),
+        emitter: ProgressEmitter::new(opts.op_id.clone(), sink.clone()),
+        label_map: opts.label_map.clone(),
+    });
+    let err_task = tokio::spawn(read_stderr(stderr, progress));
+
+    let (status, cancelled) = wait_for_exit(&mut child, pid, &opts, sink).await;
     let status = status.map_err(|e| AppError::internal(format!("Could not wait for git: {e}")))?;
-    let stdout_bytes = out_task.await.unwrap_or_default();
-    let (stderr_text, _) = err_task.await.map_err(AppError::from)?;
+    let stdout_bytes = join_capture(out_task).await?;
+    let stderr_text = join_capture(err_task).await?;
     let code = status.code().unwrap_or(-1);
 
-    record_spawn(SpawnRecord {
-        argv: std::iter::once(inv.program.to_string_lossy().into_owned())
-            .chain(inv.argv.iter().map(|a| mask_proxy_credentials(a)))
-            .collect(),
-        env: filtered_env(&inv.env_set),
-        exit_code: status.code(),
-        stderr: tail(&stderr_text, STDERR_TAIL).to_string(),
-    });
+    record_run(&inv, status.code(), &stderr_text);
     tracing::trace!(
         elapsed_ms = spawn_started.elapsed().as_millis() as u64,
         "git.spawn"
     );
 
-    if let (Some(repo), true) = (repo, true)
-        && let Some(r) = repo.running.lock().unwrap().as_mut()
-    {
-        r.child_pid = None;
-    }
+    set_child_pid(repo, None);
 
     if cancelled {
         return Err(AppError::cancelled(opts.op_id.as_deref().unwrap_or("")));
@@ -584,6 +650,23 @@ async fn execute(
         ));
     }
     Ok(out)
+}
+
+/// Adds the launch of `inv` to the journal: its argv (proxy credentials masked), never the token.
+fn record_run(inv: &Invocation, exit_code: Option<i32>, stderr: &str) {
+    record_spawn(SpawnRecord {
+        argv: std::iter::once(inv.program.to_string_lossy().into_owned())
+            .chain(inv.argv.iter().map(|a| mask_proxy_credentials(a)))
+            .collect(),
+        env: filtered_env(&inv.env_set),
+        exit_code,
+        stderr: tail(stderr, STDERR_TAIL).to_string(),
+    });
+}
+
+/// The result of a capture task: a task that did not run to its end is an error, not an empty capture.
+async fn join_capture<T>(task: JoinHandle<T>) -> AppResult<T> {
+    task.await.map_err(AppError::from)
 }
 
 /// SIGTERM to the group, then SIGKILL after 2 s (Unix); Job Object (Windows: Managed at Destruction).
@@ -624,17 +707,20 @@ where
 mod windows_job {
     //! Job Object: the child is assigned to it; `TerminateJobObject` kills the whole tree.
     use std::sync::Mutex;
+
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
     };
+
+    use crate::state::lock_or_recover;
 
     static JOBS: Mutex<Vec<(u32, isize)>> = Mutex::new(Vec::new());
 
     pub struct JobGuard(u32);
     impl Drop for JobGuard {
         fn drop(&mut self) {
-            let mut jobs = JOBS.lock().unwrap();
+            let mut jobs = lock_or_recover(&JOBS);
             jobs.retain(|(pid, _)| *pid != self.0);
         }
     }
@@ -649,14 +735,14 @@ mod windows_job {
                 return None;
             }
             AssignProcessToJobObject(job, handle);
-            JOBS.lock().unwrap().push((pid, job as isize));
+            lock_or_recover(&JOBS).push((pid, job as isize));
         }
         Some(JobGuard(pid))
     }
 
     pub fn terminate(pid: Option<u32>) {
         let Some(pid) = pid else { return };
-        let jobs = JOBS.lock().unwrap();
+        let jobs = lock_or_recover(&JOBS);
         if let Some((_, job)) = jobs.iter().find(|(p, _)| *p == pid) {
             unsafe {
                 TerminateJobObject(*job as HANDLE, 1);
@@ -686,10 +772,24 @@ pub fn tail(s: &str, n: usize) -> &str {
 
 // ── Progression
 
+const PROGRESS_PATTERN: &str = r"^(?P<label>[A-Za-z ]+):\s+(?P<pct>\d+)%";
+
+/// The pattern of the progress lines of git, or `None` (logged) if it did not compile.
+fn progress_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| match Regex::new(PROGRESS_PATTERN) {
+        Ok(re) => Some(re),
+        Err(e) => {
+            tracing::error!(error = %e, "The git progress pattern does not compile");
+            None
+        }
+    })
+    .as_ref()
+}
+
 /// `remote: Receiving objects:  45% (45/100)` → `("Receiving objects", 45.0)`.
 pub fn parse_progress_line(line: &str) -> Option<ProgressUpdate> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^(?P<label>[A-Za-z ]+):\s+(?P<pct>\d+)%").unwrap());
+    let re = progress_regex()?;
     let line = line.trim_start();
     let line = line.strip_prefix("remote: ").unwrap_or(line);
     let caps = re.captures(line)?;
@@ -746,38 +846,30 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-#[allow(dead_code)]
-fn _os(_: OsString) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn launch<'a>(cred: &'a [String], ssh: bool, proxy: &'a ProxySetting) -> Launch<'a> {
+        Launch {
+            program: Path::new("git"),
+            workdir: Some(Path::new("/repo")),
+            credential_args: cred,
+            ssh_command_defined: ssh,
+            proxy,
+        }
+    }
+
     fn inv(args: &[&str], opts: RunOpts, cred: &[String], ssh: bool) -> Invocation {
-        build_invocation(
-            Path::new("git"),
-            Some(Path::new("/repo")),
-            args,
-            &opts,
-            cred,
-            ssh,
-            &ProxySetting::System,
-        )
+        build_invocation(&launch(cred, ssh, &ProxySetting::System), args, &opts)
     }
 
     fn inv_proxy(args: &[&str], network: bool, proxy: ProxySetting) -> Invocation {
-        build_invocation(
-            Path::new("git"),
-            Some(Path::new("/repo")),
-            args,
-            &RunOpts {
-                network,
-                ..Default::default()
-            },
-            &[],
-            false,
-            &proxy,
-        )
+        let opts = RunOpts {
+            network,
+            ..Default::default()
+        };
+        build_invocation(&launch(&[], false, &proxy), args, &opts)
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Broadcast gitmini-core events to all SSE customers.
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gitmini_core::events::{ChangeKindEv, Event, EventSink, RepoChanged};
 use gitmini_core::types::RepoId;
@@ -45,10 +45,18 @@ impl BroadcastSink {
         self.tx.receiver_count()
     }
 
+    /// The set only ever gets a single `insert` or a `clone`, so a panic of another thread cannot leave it
+    /// half-edited: a poisoned lock is taken back instead of breaking every later event.
+    fn lock_known_repos(&self) -> MutexGuard<'_, BTreeSet<RepoId>> {
+        self.known_repos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A late customer has lost events: he is given a full `repo:changed` by known repository,
     /// which makes him read everything again (the contract says "all the kids after an overflow", ).
     pub fn resync_messages(&self) -> Vec<SseMessage> {
-        let repos = self.known_repos.lock().unwrap().clone();
+        let repos = self.lock_known_repos().clone();
         repos
             .into_iter()
             .map(|repo_id| {
@@ -83,7 +91,7 @@ impl EventSink for BroadcastSink {
             Event::OpProgress(_) => None,
         };
         if let Some(id) = repo_id {
-            self.known_repos.lock().unwrap().insert(id);
+            self.lock_known_repos().insert(id);
         }
         // No subscribers: the event is simply lost (no one listens).
         let _ = self.tx.send(to_message(&event));

@@ -1,5 +1,6 @@
 // Pure derivatives of `merge-dialog` from `BranchCompare` ( "Front-side derivatives", 06 "Pre-analysis").
-// For a merge, `branch = null` (HEAD): `ahead` = commits of HEAD absent from the target, `behind` = commits brought by the merge.
+// For a merge, `branch = null` (HEAD): `ahead` = commits of HEAD absent from the target, `behind` = commits brought
+// by the merge.
 import type { MergeMode } from '$lib/ipc/commands';
 import type { BranchCompare } from '$lib/ipc/types';
 
@@ -18,7 +19,10 @@ export function ffOnlyDisabled(kind: MergeKind): boolean {
   return kind === 'diverged';
 }
 
-/** Mode actually sent: a `ff-only` that has become impossible falls back on `ff` (06: "if `ff-only` was chosen, `ff` is selected"). */
+/**
+ * Mode actually sent: a `ff-only` that has become impossible falls back on `ff` (06: "if `ff-only` was chosen, `ff`
+ * is selected").
+ */
 export function effectiveMode(kind: MergeKind, chosen: MergeMode): MergeMode {
   return kind === 'diverged' && chosen === 'ff-only' ? 'ff' : chosen;
 }
@@ -35,7 +39,10 @@ export function willCreateMergeCommit(kind: MergeKind, mode: MergeMode): boolean
  * `merge-submit-btn`: analysis ready, not up to date, no changes followed, no flight write. `refused`: the dry run
  * says git would refuse the merge (unrelated histories).
  */
-export function canSubmitMerge(c: BranchCompare | null, opts: { busy: boolean; serverDirty: boolean; refused?: boolean }): boolean {
+export function canSubmitMerge(
+  c: BranchCompare | null,
+  opts: { busy: boolean; serverDirty: boolean; refused?: boolean },
+): boolean {
   if (!c || opts.busy || opts.serverDirty || opts.refused) return false;
   if (c.dirty) return false;
   return mergeKind(c) !== 'up-to-date';

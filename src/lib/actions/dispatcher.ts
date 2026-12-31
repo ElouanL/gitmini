@@ -1,8 +1,8 @@
 // Global keyboard dispatcher (03 "Keyboard"). Connected once to `window` (App.svelte).
-// - a component that processes a key itself calls `preventDefault`: the dispatcher then ignores it;
-// - Close escape, in order: context menu, palette, popover, dialog, graph search, central view (diff), drawer;
-// - an open dialogue is modal: no other global shortcut works;
-// - no single letter is global: `Mod+Z` only acts outside the entry field.
+// A component that handles a key itself calls `preventDefault`, and the dispatcher then ignores it.
+// Escape closes the first open layer, in order: context menu, palette, popover, dialog, graph search, central view
+// (diff), drawer. An open dialog is modal, so no other global shortcut works. No single letter is global: `Mod+Z` only
+// acts outside text fields.
 import { dialogStack } from '../dialogs/stack.svelte';
 import { lifecycle } from '../lifecycle.svelte';
 import { closeContextMenu } from '../menus/registry';
@@ -10,10 +10,10 @@ import { repo } from '../stores/repo.svelte';
 import { graph } from '../stores/graph.svelte';
 import { ui } from '../stores/ui.svelte';
 import { runAction } from './registry';
-import { isTextInput, listShortcuts, matchesKeys } from './shortcuts';
+import { isTextInput, listShortcuts, matchesKeys, type ShortcutDef } from './shortcuts';
 
 /** Close the first open layer (Echap). Returns `true` if something has been closed. */
-export function closeTopLayer(): boolean {
+function closeTopLayer(): boolean {
   if (ui.contextMenu) {
     closeContextMenu();
     return true;
@@ -34,7 +34,8 @@ export function closeTopLayer(): boolean {
     graph.searchOpen = false;
     return true;
   }
-  // Closes the author filter popover only: the filter stays in force and the rows stay dimmed (its "Clear filter" drops it).
+  // Closes the author filter popover only: the filter stays in force and the rows stay dimmed (its "Clear filter" drops
+  // it).
   if (graph.filterOpen) {
     graph.closeFilter();
     return true;
@@ -50,6 +51,24 @@ export function closeTopLayer(): boolean {
   return false;
 }
 
+/** `Ctrl+Tab` / `Ctrl+Shift+Tab` move through the tabs. Returns `true` if the key was one of them. */
+function cycleTabs(e: KeyboardEvent): boolean {
+  if (e.key !== 'Tab' || !e.ctrlKey || e.metaKey || e.altKey) return false;
+  e.preventDefault();
+  repo.cycle(e.shiftKey ? -1 : 1);
+  return true;
+}
+
+/** The first shortcut of the table that this key press triggers right now, if any. */
+function triggeredShortcut(e: KeyboardEvent): ShortcutDef | undefined {
+  const textTarget = isTextInput(e.target);
+  return listShortcuts().find((s) =>
+    matchesKeys(e, s.keys)
+    && !(s.when === 'outside-text' && textTarget)
+    // Open palette: only its own shortcut (closure) acts.
+    && !(ui.paletteOpen && s.commandId !== 'palette.open'));
+}
+
 export function handleGlobalKeydown(e: KeyboardEvent): void {
   if (lifecycle.updating) { e.preventDefault(); return; }
   if (e.defaultPrevented || e.isComposing) return;
@@ -60,21 +79,10 @@ export function handleGlobalKeydown(e: KeyboardEvent): void {
   }
 
   // A dialogue is modal: neither global shortcut nor palette.
-  if (dialogStack.top) return;
+  if (dialogStack.top || cycleTabs(e)) return;
 
-  if (e.key === 'Tab' && e.ctrlKey && !e.metaKey && !e.altKey) {
-    e.preventDefault();
-    repo.cycle(e.shiftKey ? -1 : 1);
-    return;
-  }
-  const textTarget = isTextInput(e.target);
-  for (const s of listShortcuts()) {
-    if (!matchesKeys(e, s.keys)) continue;
-    if (s.when === 'outside-text' && textTarget) continue;
-    // Open palette: only its own shortcut (closure) acts.
-    if (ui.paletteOpen && s.commandId !== 'palette.open') continue;
-    e.preventDefault();
-    void runAction(s.commandId);
-    return;
-  }
+  const shortcut = triggeredShortcut(e);
+  if (!shortcut) return;
+  e.preventDefault();
+  void runAction(shortcut.commandId);
 }

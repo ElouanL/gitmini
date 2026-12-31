@@ -7,7 +7,7 @@ import { isAppError } from '$lib/ipc/transport';
 import { createDebouncer, type Debouncer } from '$lib/stores/schedule';
 import type { AppError, CommitDetails } from '$lib/ipc/types';
 
-export const DETAILS_DEBOUNCE_MS = 80;
+const DETAILS_DEBOUNCE_MS = 80;
 export const DETAILS_CACHE = 32;
 
 export type DetailsState =
@@ -15,6 +15,11 @@ export type DetailsState =
   | { status: 'loading'; key: string }
   | { status: 'ready'; key: string; data: CommitDetails }
   | { status: 'error'; key: string; error: AppError };
+
+/** `NOT_FOUND { what: "oid" }`: the commit no longer exists. */
+function isOidGone(e: unknown): boolean {
+  return isAppError(e) && e.code === 'NOT_FOUND' && e.details?.what === 'oid';
+}
 
 export const detailsKey = (oid: string, against?: string | null): string => `${oid}|${against ?? ''}`;
 
@@ -34,7 +39,7 @@ export class DetailsLoader {
     this.#debounce = createDebouncer(() => this.#load(), DETAILS_DEBOUNCE_MS);
   }
 
-  /** Ask for the details of `oid` (against the first parent, or `against`). Immediately if already in cache, if not after 80 ms of calm. */
+  /** Ask for the details of `oid` (against the first parent, or `against`): at once if cached, else after a calm. */
   request(oid: string | null, against: string | null = null): void {
     if (!oid) {
       this.cancel();
@@ -72,6 +77,11 @@ export class DetailsLoader {
     this.#id++;
   }
 
+  /** A newer request, a cancel or another repository has taken over since the load of `id` started in `gen`. */
+  #superseded(id: number, gen: number): boolean {
+    return id !== this.#id || !this.#scope.session.isCurrent(gen);
+  }
+
   async #load(): Promise<void> {
     const p = this.#pending;
     const repoId = this.#scope.session.repoId;
@@ -80,15 +90,15 @@ export class DetailsLoader {
     const gen = this.#scope.session.gen;
     try {
       const data = await commands.commitDetails({ repoId, oid: p.oid, ...(p.against ? { against: p.against } : {}) });
-      if (id !== this.#id || !this.#scope.session.isCurrent(gen)) return;
+      if (this.#superseded(id, gen)) return;
       this.#cache.set(p.key, data);
       while (this.#cache.size > DETAILS_CACHE) this.#cache.delete(this.#cache.keys().next().value as string);
       this.state = { status: 'ready', key: p.key, data };
     } catch (e) {
-      if (id !== this.#id || !this.#scope.session.isCurrent(gen)) return;
+      if (this.#superseded(id, gen)) return;
       // Error displayed in the panel (with "Retrying") : never swallowed, but without toast.
       const error = this.#scope.reportError(e, { command: 'commit_details', quiet: true });
-      if (isAppError(e) && e.code === 'NOT_FOUND' && e.details?.what === 'oid') {
+      if (isOidGone(e)) {
         this.#onGone(p.oid);
         return;
       }

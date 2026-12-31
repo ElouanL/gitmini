@@ -1,19 +1,20 @@
 // A wrapper typed by common IPC command (88 of ). The desktop adds updater.ts .
 //
-// Conventions :
-// - `commands.<camelCase>` for the `snake_case` command of the contract (`stage_paths` → `commands.stagePaths`);
-// - a single argument object, CamelCase fields, exactly those of (including `repoId`);
-// - a rejection is always a `AppError` (see `toAppError`): go through `runWrite` / `handleError` to display it;
-// - the commands [L] (`remoteFetch`, `remotePull`, `remotePush`, `tagPush`, `repoClone`, `rebaseStart`, `rebaseInteractiveStart`,
-//   `rebaseContinue`, `rebaseSkip`) exigent un `opId` : `newOpId` ou, mieux, celui que `runWrite({ long: true })` fournit.
+// Conventions.
+// Each `snake_case` command of the contract is `commands.<camelCase>` (`stage_paths` → `commands.stagePaths`).
+// It takes a single argument object, with CamelCase fields exactly as in the contract (including `repoId`).
+// A rejection is always an `AppError` (see `toAppError`): go through `runWrite` / `handleError` to display it.
+// The long commands (`remoteFetch`, `remotePull`, `remotePush`, `tagPush`, `repoClone`, `rebaseStart`,
+// `rebaseInteractiveStart`, `rebaseContinue`, `rebaseSkip`) require an `opId`: `newOpId`, or better the one that
+// `runWrite({ long: true })` provides.
 import { beginActivity } from '../activity';
 import { lifecycle } from '../lifecycle.svelte';
 import { getTransport } from './transport';
 import type {
-  AppInfo, BranchCompare, CommitDetails, DiffFileReply, DiffSource, DiscardedFile, FileBlame, FileLogPage, GithubLoginPoll, GithubLoginStart,
-  GithubRepo, GithubStatus, Identity, LogFilter, LogPage, LogSearchResult, MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry,
-  RefsSnapshot, RemoteInfo, RepoInfo, StashEntry, StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus, WorktreeChanges, WorktreeInfo,
-  WriteResult,
+  AppInfo, BranchCompare, CommitDetails, DiffFileReply, DiffSource, DiscardedFile, FileBlame, FileLogPage,
+  GithubLoginPoll, GithubLoginStart, GithubRepo, GithubStatus, Identity, LogFilter, LogPage, LogSearchResult,
+  MergePreview, OpenTarget, PathsOrAll, RecentRepo, ReflogEntry, RefsSnapshot, RemoteInfo, RepoInfo, StashEntry,
+  StashFiles, StatusSnapshot, TodoItem, TodoPreview, UndoStatus, WorktreeChanges, WorktreeInfo, WriteResult,
 } from './types';
 import type { Settings } from './settings-types';
 
@@ -40,17 +41,25 @@ export interface AutoStash {
 export type SearchField = 'sha' | 'message' | 'author';
 export type PullMode = 'ff-only' | 'rebase';
 export type MergeMode = 'ff' | 'no-ff' | 'ff-only';
-/** Side kept by `resolve_paths`, with git's meaning: `ours` = HEAD (the branch rebased onto during a rebase), `theirs` = incoming. */
+/**
+ * Side kept by `resolve_paths`, with git's meaning: `ours` = HEAD (the branch rebased onto during a rebase), `theirs` =
+ * incoming.
+ */
 export type ConflictSide = 'ours' | 'theirs';
-/** Scope of `stage_all`: `all` = `git add -A` (untracked files included), `tracked` = `git add -u`. Conflicts are never touched. */
+/**
+ * Scope of `stage_all`: `all` = `git add -A` (untracked files included), `tracked` = `git add -u`. Conflicts are never
+ * touched.
+ */
 export type StageScope = 'all' | 'tracked';
 
 /**
  * Arguments of `stage_hunk`, `unstage_hunk` and `discard_hunk`. `lines` narrows the action to some lines of the hunk:
- * indexes into its `lines`, added or removed lines only; absent, the whole hunk. `contextLines` is the one the displayed
- * diff was read with (`diff_file`): the hunk indexes and the hash depend on it.
+ * indexes into its `lines`, added or removed lines only; absent, the whole hunk. `contextLines` is the one the
+ * displayed diff was read with (`diff_file`): the hunk indexes and the hash depend on it.
  */
-export interface HunkArgs { repoId: RepoId; path: string; diffHash: string; hunkIndex: number; lines?: number[]; contextLines?: number }
+export interface HunkArgs {
+  repoId: RepoId; path: string; diffHash: string; hunkIndex: number; lines?: number[]; contextLines?: number;
+}
 
 export interface CommitCreateResult { oid: Oid; status: StatusSnapshot }
 export interface BranchDeleteResult { deletedOid: Oid; refs: RefsSnapshot }
@@ -73,7 +82,9 @@ export interface DiscardRestoreResult { restored: string[]; replaced: string[]; 
 /** A pull request on GitHub. */
 export interface GithubPrRef { number: number; url: string }
 /** What the "create a pull request" form starts with. */
-export interface GithubPrDefaults { slug: string; base: string; title: string; body: string; existing: GithubPrRef | null }
+export interface GithubPrDefaults {
+  slug: string; base: string; title: string; body: string; existing: GithubPrRef | null;
+}
 export interface MergeBranchResult { result: 'fast-forward' | 'merged' | 'up-to-date'; oid: Oid }
 export interface StashSaveResult { created: StashEntry | null; list: StashEntry[] }
 export interface StashApplyResult { conflicts: string[]; list: StashEntry[] }
@@ -84,8 +95,9 @@ export interface GithubReposResult { repos: GithubRepo[]; hasMore: boolean }
 
 // ── Appel
 
-// Log of invoked commands (read only, explained by `window.__gitmini.ipc` of the build e2e: UI-07 checks that no command of
-// repository is not called when git is absent. Names only, never arguments (they can contain paths or tokens).
+// Log of invoked commands (read only, explained by `window.__gitmini.ipc` of the build e2e: UI-07 checks that no
+// command of repository is not called when git is absent. Names only, never arguments (they can contain paths or
+// tokens).
 const journal: string[] = [];
 const JOURNAL_MAX = 2000;
 
@@ -95,7 +107,9 @@ export function ipcJournal(): string[] {
 }
 
 async function call<T>(command: string, args: object = {}): Promise<T> {
-  if (lifecycle.updating) throw { code: 'BUSY', message: 'Application update in progress.', details: { reason: 'app-update' } };
+  if (lifecycle.updating) {
+    throw { code: 'BUSY', message: 'Application update in progress.', details: { reason: 'app-update' } };
+  }
   journal.push(command);
   if (journal.length > JOURNAL_MAX) journal.splice(0, JOURNAL_MAX / 4);
   const end = beginActivity(command);
@@ -121,26 +135,35 @@ export const commands = {
   openExternal: (a: { repoId?: RepoId; target: OpenTarget }) => call<null>('open_external', a),
 
   // Reading [R]
-  logPage: (a: { repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number; filter?: LogFilter }) =>
+  logPage: (a: {
+    repoId: RepoId; cursor: string | null; startRow?: number; aroundOid?: Oid; limit?: number; maxVisibleLane?: number;
+    filter?: LogFilter;
+  }) =>
     call<LogPage>('log_page', a),
   logSearch: (a: { repoId: RepoId; query: string; fields?: SearchField[]; limit?: number }) =>
     call<LogSearchResult>('log_search', a),
   commitDetails: (a: { repoId: RepoId; oid: Oid; against?: Oid }) => call<CommitDetails>('commit_details', a),
   statusGet: (a: { repoId: RepoId }) => call<StatusSnapshot>('status_get', a),
   /**
-   * The commits that changed `path`, newest first, from `rev` (absent: HEAD); `follow` (default true) goes on under the old name
-   * across renames. A page carries `nextCursor` while the history may go on; pass it back as `cursor` (`rev` and `path` are then
-   * only the first page's business). A short page can still carry one: the backend examines a bounded number of commits per call.
+   * The commits that changed `path`, newest first, from `rev` (absent: HEAD); `follow` (default true) goes on under the
+   * old name across renames. A page carries `nextCursor` while the history may go on; pass it back as `cursor` (`rev`
+   * and `path` are then only the first page's business). A short page can still carry one: the backend examines a
+   * bounded number of commits per call.
    */
   fileLog: (a: { repoId: RepoId; path: string; rev?: string; follow?: boolean; limit?: number; cursor?: string }) =>
     call<FileLogPage>('file_log', a),
-  /** The file at `rev` (absent: HEAD), one commit per run of lines. `force` blames a file beyond the `tooLarge` thresholds. */
+  /**
+   * The file at `rev` (absent: HEAD), one commit per run of lines. `force` blames a file beyond the `tooLarge`
+   * thresholds.
+   */
   fileBlame: (a: { repoId: RepoId; path: string; rev?: string; force?: boolean }) => call<FileBlame>('file_blame', a),
   /**
-   * `contextLines`: unchanged lines around each change, 1 to 100 (absent: 3). `ifNoneMatch`: `hash` of the diff already displayed;
-   * same diff → `{ unchanged: true }` (nothing transferred).
+   * `contextLines`: unchanged lines around each change, 1 to 100 (absent: 3). `ifNoneMatch`: `hash` of the diff already
+   * displayed. For the same diff the reply is `{ unchanged: true }` and nothing is transferred.
    */
-  diffFile: (a: { repoId: RepoId; path: string; source: DiffSource; force?: boolean; contextLines?: number; ifNoneMatch?: string }) =>
+  diffFile: (a: {
+    repoId: RepoId; path: string; source: DiffSource; force?: boolean; contextLines?: number; ifNoneMatch?: string;
+  }) =>
     call<DiffFileReply>('diff_file', a),
   refsList: (a: { repoId: RepoId }) => call<RefsSnapshot>('refs_list', a),
   reflogList: (a: { repoId: RepoId; ref?: string; limit?: number }) => call<ReflogEntry[]>('reflog_list', a),
@@ -170,10 +193,17 @@ export const commands = {
   stageAll: (a: { repoId: RepoId; scope: StageScope }) => call<StatusSnapshot>('stage_all', a),
   unstagePaths: (a: { repoId: RepoId; paths: PathsOrAll }) => call<StatusSnapshot>('unstage_paths', a),
   discardPaths: (a: { repoId: RepoId; paths: PathsOrAll }) => call<StatusSnapshot>('discard_paths', a),
-  resolvePaths: (a: { repoId: RepoId; paths: string[]; side: ConflictSide }) => call<StatusSnapshot>('resolve_paths', a),
-  /** Replaces conflict block `chunk` (from 0, in file order) of `path` with `side`'s lines; the file is staged once no block is left. */
-  resolveChunk: (a: { repoId: RepoId; path: string; side: ConflictSide; chunk: number }) => call<StatusSnapshot>('resolve_chunk', a),
-  /** Writes entries of `discardList` back into the worktree (`ids`: all or nothing); what they overwrite is saved first. */
+  resolvePaths: (a: { repoId: RepoId; paths: string[]; side: ConflictSide }) =>
+    call<StatusSnapshot>('resolve_paths', a),
+  /**
+   * Replaces conflict block `chunk` (from 0, in file order) of `path` with `side`'s lines; the file is staged once no
+   * block is left.
+   */
+  resolveChunk: (a: { repoId: RepoId; path: string; side: ConflictSide; chunk: number }) =>
+    call<StatusSnapshot>('resolve_chunk', a),
+  /**
+   * Writes entries of `discardList` back into the worktree (`ids`: all or nothing); what they overwrite is saved first.
+   */
   discardRestore: (a: { repoId: RepoId; ids: string[] }) => call<DiscardRestoreResult>('discard_restore', a),
   stageHunk: (a: HunkArgs) => call<StatusSnapshot>('stage_hunk', a),
   unstageHunk: (a: HunkArgs) => call<StatusSnapshot>('unstage_hunk', a),
@@ -184,7 +214,9 @@ export const commands = {
     call<Identity>('config_set_identity', a),
 
   // Branches and merges [W]
-  branchCreate: (a: { repoId: RepoId; name: string; startPoint: string | null; checkout: boolean; autoStash?: AutoStash }) =>
+  branchCreate: (a: {
+    repoId: RepoId; name: string; startPoint: string | null; checkout: boolean; autoStash?: AutoStash;
+  }) =>
     call<RefsSnapshot>('branch_create', a),
   branchCheckout: (a: { repoId: RepoId; target: CheckoutTarget; autoStash?: AutoStash }) =>
     call<RefsSnapshot>('branch_checkout', a),
@@ -192,17 +224,28 @@ export const commands = {
   branchDelete: (a: { repoId: RepoId; name: string; force: boolean }) => call<BranchDeleteResult>('branch_delete', a),
   branchReset: (a: { repoId: RepoId; oid: Oid; mode: 'soft' | 'mixed' | 'keep' | 'hard'; expectedHead: Oid }) =>
     call<WriteResult>('branch_reset', a),
-  /** `path`: absolute, new or empty. Refusals carry `details.reason` (`checked-out-elsewhere`, `not-empty`, `inside-git-dir`...). */
+  /**
+   * `path`: absolute, new or empty. Refusals carry `details.reason` (`checked-out-elsewhere`, `not-empty`,
+   * `inside-git-dir`...).
+   */
   worktreeAdd: (a: { repoId: RepoId; path: string; target: WorktreeTarget }) => call<WorktreeInfo>('worktree_add', a),
-  /** Never forced: changes are refused (`DIRTY_WORKTREE`) unless `stashChanges`; see `details.reason` for the other refusals. */
-  worktreeRemove: (a: { repoId: RepoId; path: string; stashChanges: boolean }) => call<WorktreeRemoveResult>('worktree_remove', a),
+  /**
+   * Never forced: changes are refused (`DIRTY_WORKTREE`) unless `stashChanges`; see `details.reason` for the other
+   * refusals.
+   */
+  worktreeRemove: (a: { repoId: RepoId; path: string; stashChanges: boolean }) =>
+    call<WorktreeRemoveResult>('worktree_remove', a),
   worktreePrune: (a: { repoId: RepoId }) => call<WorktreePruneResult>('worktree_prune', a),
   /** `target`: full oid of the commit to tag (absent: HEAD). A non-blank `message` makes an annotated tag. */
   tagCreate: (a: { repoId: RepoId; name: string; target?: Oid | null; message?: string | null }) =>
     call<RefsSnapshot>('tag_create', a),
   tagDelete: (a: { repoId: RepoId; name: string }) => call<TagDeleteResult>('tag_delete', a),
-  /** `delete`: removes the tag from the remote (`git push --delete`) instead of pushing it; the local tag stays. Not undoable. */
-  tagPush: (a: { repoId: RepoId; opId: OpId; remote: string; name: string; delete?: boolean }) => call<null>('tag_push', a),
+  /**
+   * `delete`: removes the tag from the remote (`git push --delete`) instead of pushing it; the local tag stays. Not
+   * undoable.
+   */
+  tagPush: (a: { repoId: RepoId; opId: OpId; remote: string; name: string; delete?: boolean }) =>
+    call<null>('tag_push', a),
   mergeBranch: (a: { repoId: RepoId; ref: string; mode: MergeMode; message?: string }) =>
     call<MergeBranchResult>('merge_branch', a),
   mergeContinue: (a: { repoId: RepoId; message: string }) => call<{ oid: Oid }>('merge_continue', a),
@@ -219,7 +262,9 @@ export const commands = {
   rebaseAbort: (a: { repoId: RepoId }) => call<WriteResult>('rebase_abort', a),
 
   // Stash [W]
-  stashSave: (a: { repoId: RepoId; message?: string; includeUntracked: boolean; keepIndex: boolean; paths?: string[] }) =>
+  stashSave: (a: {
+    repoId: RepoId; message?: string; includeUntracked: boolean; keepIndex: boolean; paths?: string[];
+  }) =>
     call<StashSaveResult>('stash_save', a),
   stashApply: (a: { repoId: RepoId; oid: Oid; index: number; restoreIndex: boolean }) =>
     call<StashApplyResult>('stash_apply', a),
@@ -241,7 +286,9 @@ export const commands = {
   /** `background`: started by the auto-fetch timer; the backend then forbids every credential prompt. */
   remoteFetch: (a: { repoId: RepoId; opId: OpId; remote: string | null; prune: boolean; background?: boolean }) =>
     call<null>('remote_fetch', a),
-  /** `branch`: a local branch HEAD is not on is only fast-forwarded in place (no checkout, no `mode`, no `autostash`). */
+  /**
+   * `branch`: a local branch HEAD is not on is only fast-forwarded in place (no checkout, no `mode`, no `autostash`).
+   */
   remotePull: (a: { repoId: RepoId; opId: OpId; mode?: PullMode; autostash?: boolean; branch?: string }) =>
     call<WriteResult>('remote_pull', a),
   remotePush: (a: {
@@ -259,10 +306,15 @@ export const commands = {
   githubRepos: (a: { page: number; perPage: number }) => call<GithubReposResult>('github_repos', a),
   githubOpenPr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('github_open_pr', a),
   gitlabOpenMr: (a: { repoId: RepoId; branch: string }) => call<{ url: string }>('gitlab_open_mr', a),
-  /** Prefill of the pull request form (default branch, tip commit message, open pull request of the branch). Needs the GitHub login. */
+  /**
+   * Prefill of the pull request form (default branch, tip commit message, open pull request of the branch). Needs the
+   * GitHub login.
+   */
   githubPrDefaults: (a: { repoId: RepoId; branch: string }) => call<GithubPrDefaults>('github_pr_defaults', a),
   /** Opens a pull request from the published `branch` into `base`, in the repository the branch was pushed to. */
-  githubCreatePr: (a: { repoId: RepoId; branch: string; base: string; title: string; body?: string | null; draft: boolean }) =>
+  githubCreatePr: (a: {
+    repoId: RepoId; branch: string; base: string; title: string; body?: string | null; draft: boolean;
+  }) =>
     call<GithubPrRef>('github_create_pr', a),
   githubOrgs: () => call<string[]>('github_orgs'),
   githubCreateRepo: (a: { owner?: string | null; name: string; private: boolean; description?: string | null }) =>
@@ -280,17 +332,24 @@ export type CommandKey = keyof Commands;
 
 /** Contract Order Name (snake_case) for each `commands` key: is used for contract testing. */
 export const COMMAND_NAMES = {
-  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate', repoRecentList: 'repo_recent_list', repoIcon: 'repo_icon',
+  appInfo: 'app_info', repoOpen: 'repo_open', repoClose: 'repo_close', repoActivate: 'repo_activate',
+  repoRecentList: 'repo_recent_list', repoIcon: 'repo_icon',
   settingsGet: 'settings_get', settingsSet: 'settings_set', openExternal: 'open_external',
   logPage: 'log_page', logSearch: 'log_search', commitDetails: 'commit_details', statusGet: 'status_get',
-  fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list', branchCompare: 'branch_compare',
+  fileLog: 'file_log', fileBlame: 'file_blame', diffFile: 'diff_file', refsList: 'refs_list', reflogList: 'reflog_list',
+  branchCompare: 'branch_compare',
   rebaseTodoPreview: 'rebase_todo_preview', stashList: 'stash_list', stashShow: 'stash_show',
-  remoteList: 'remote_list', worktreeList: 'worktree_list', worktreeChanges: 'worktree_changes', undoPeek: 'undo_peek', discardList: 'discard_list',
-  stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths', discardRestore: 'discard_restore', resolvePaths: 'resolve_paths', resolveChunk: 'resolve_chunk',
+  remoteList: 'remote_list', worktreeList: 'worktree_list', worktreeChanges: 'worktree_changes', undoPeek: 'undo_peek',
+  discardList: 'discard_list',
+  stagePaths: 'stage_paths', stageAll: 'stage_all', unstagePaths: 'unstage_paths', discardPaths: 'discard_paths',
+  discardRestore: 'discard_restore', resolvePaths: 'resolve_paths', resolveChunk: 'resolve_chunk',
   stageHunk: 'stage_hunk', unstageHunk: 'unstage_hunk', discardHunk: 'discard_hunk',
   commitCreate: 'commit_create', configSetIdentity: 'config_set_identity',
   branchCreate: 'branch_create', branchCheckout: 'branch_checkout', branchRename: 'branch_rename',
-  branchDelete: 'branch_delete', branchReset: 'branch_reset', worktreeAdd: 'worktree_add', worktreeRemove: 'worktree_remove', worktreePrune: 'worktree_prune', tagCreate: 'tag_create', tagDelete: 'tag_delete', tagPush: 'tag_push', mergePreview: 'merge_preview', mergeBranch: 'merge_branch', mergeContinue: 'merge_continue', mergeAbort: 'merge_abort',
+  branchDelete: 'branch_delete', branchReset: 'branch_reset', worktreeAdd: 'worktree_add',
+  worktreeRemove: 'worktree_remove', worktreePrune: 'worktree_prune', tagCreate: 'tag_create', tagDelete: 'tag_delete',
+  tagPush: 'tag_push', mergePreview: 'merge_preview', mergeBranch: 'merge_branch', mergeContinue: 'merge_continue',
+  mergeAbort: 'merge_abort',
   rebaseStart: 'rebase_start', rebaseInteractiveStart: 'rebase_interactive_start', rebaseContinue: 'rebase_continue',
   rebaseSkip: 'rebase_skip', rebaseAbort: 'rebase_abort',
   stashSave: 'stash_save', stashApply: 'stash_apply', stashPop: 'stash_pop', stashDrop: 'stash_drop',

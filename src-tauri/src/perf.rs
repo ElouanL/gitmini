@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -47,6 +47,12 @@ static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static IPC_STAMPED: AtomicU8 = AtomicU8::new(0);
 const IPC_STAMPS: u8 = 10;
 
+/// `EARLY` only ever gets a `push` or a `take`: a panic while it is held cannot leave it half-edited, and
+/// losing the whole trace to a poisoned lock would be worse than a missing line, so the guard is taken back.
+fn early_lines() -> MutexGuard<'static, Vec<String>> {
+    EARLY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("GITMINI_PERF_TRACE").is_some_and(|p| !p.is_empty()))
@@ -72,7 +78,7 @@ pub fn stamp(name: &str) {
     );
     match TRACE.get() {
         Some(trace) => trace.append_raw(&line),
-        None => EARLY.lock().unwrap().push(line),
+        None => early_lines().push(line),
     }
 }
 
@@ -104,7 +110,7 @@ impl PerfTrace {
             file: Mutex::new(file),
         });
         // Milestones placed before opening the file, then all the following directly.
-        let early = std::mem::take(&mut *EARLY.lock().unwrap());
+        let early = std::mem::take(&mut *early_lines());
         trace.append_raw(&early.concat());
         let _ = TRACE.set(trace.clone());
         Some(trace)
@@ -183,9 +189,8 @@ mod tests {
 
     #[test]
     fn appends_to_the_trace_file() {
-        let dir = std::env::temp_dir().join(format!("gitmini-perf-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("trace.jsonl");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
         let trace = PerfTrace {
             file: Mutex::new(
                 OpenOptions::new()
@@ -201,6 +206,5 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "{\"name\":\"a\",\"t\":1}\n{\"name\":\"b\",\"t\":2}\n"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

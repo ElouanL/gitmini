@@ -1,6 +1,6 @@
 // Background menu entries of the base: those that do not depend on any domain dialogue
-// (checkout, copies, external opening, fetch/push/pull). The others (merge, rebase, cherry-pick, stash, rename, delete...)
-// are added by their domains with `registerMenuItems`.
+// (checkout, copies, external opening, fetch/push/pull). The others (merge, rebase, cherry-pick, stash, rename,
+// delete...) are added by their domains with `registerMenuItems`.
 import { commands, type CheckoutTarget } from '../ipc/commands';
 import { openDialog } from '../dialogs/registry';
 import { fetchRemote } from '../actions/builtin';
@@ -14,7 +14,7 @@ async function checkout(_repoId: number | null, target: CheckoutTarget, _label?:
   await checkoutTarget(target);
 }
 
-export function registerBuiltinMenus(): void {
+function registerCommitMenu(): void {
   registerMenuItems('commit', [
     {
       id: 'checkout-detached',
@@ -50,7 +50,9 @@ export function registerBuiltinMenus(): void {
       },
     },
   ]);
+}
 
+function registerBranchMenu(): void {
   registerMenuItems('branch', [
     {
       id: 'checkout',
@@ -76,14 +78,18 @@ export function registerBuiltinMenus(): void {
       run: (ctx) => void copyText(ctx.target.branch.name),
     },
   ]);
+}
 
+function registerRemoteBranchMenu(): void {
   registerMenuItems('remote-branch', [
     {
       id: 'checkout',
       label: () => t('menu.remoteBranch.checkout'),
       order: 10,
       enabled: (ctx) => ctx.op.blockReason('write') === null,
-      run: (ctx) => checkout(ctx.repoId, { kind: 'remote', ref: `${ctx.target.branch.remote}/${ctx.target.branch.name}` }, t('op.checkout')),
+      run: (ctx) => checkout(
+        ctx.repoId, { kind: 'remote', ref: `${ctx.target.branch.remote}/${ctx.target.branch.name}` }, t('op.checkout'),
+      ),
     },
     {
       id: 'create-branch',
@@ -91,7 +97,9 @@ export function registerBuiltinMenus(): void {
       order: 20,
       enabled: (ctx) => ctx.op.blockReason('branch') === null,
       run: async (ctx) => {
-        await openDialog('branch-create-dialog', { startPoint: `${ctx.target.branch.remote}/${ctx.target.branch.name}` });
+        await openDialog(
+          'branch-create-dialog', { startPoint: `${ctx.target.branch.remote}/${ctx.target.branch.name}` },
+        );
       },
     },
     {
@@ -101,7 +109,9 @@ export function registerBuiltinMenus(): void {
       run: (ctx) => void copyText(`${ctx.target.branch.remote}/${ctx.target.branch.name}`),
     },
   ]);
+}
 
+function registerRemoteMenu(): void {
   registerMenuItems('remote', [
     {
       id: 'fetch',
@@ -116,7 +126,9 @@ export function registerBuiltinMenus(): void {
       run: (ctx) => void copyText(ctx.target.remote.fetchUrl),
     },
   ]);
+}
 
+function registerTagMenu(): void {
   registerMenuItems('tag', [
     {
       id: 'checkout-detached',
@@ -127,7 +139,9 @@ export function registerBuiltinMenus(): void {
     },
     { id: 'copy-name', label: () => t('menu.copyName'), order: 90, run: (ctx) => void copyText(ctx.target.tag.name) },
   ]);
+}
 
+function registerWorktreeFileMenu(): void {
   registerMenuItems('wt-file', [
     {
       id: 'open-external',
@@ -152,4 +166,13 @@ export function registerBuiltinMenus(): void {
       run: (ctx) => void copyText((ctx.target.files ?? [ctx.target.file]).map((f) => f.path).join('\n')),
     },
   ]);
+}
+
+export function registerBuiltinMenus(): void {
+  registerCommitMenu();
+  registerBranchMenu();
+  registerRemoteBranchMenu();
+  registerRemoteMenu();
+  registerTagMenu();
+  registerWorktreeFileMenu();
 }

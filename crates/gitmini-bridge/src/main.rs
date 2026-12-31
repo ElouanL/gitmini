@@ -60,47 +60,65 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<(), String> {
-    // Configuration folder: provided (reserved) or temporary (deleted on shutdown, after closing the repositories).
-    let (config_dir, temp_guard) = match cli.config_dir {
+/// Configuration folder: provided (reserved) or temporary (deleted on shutdown, after closing the repositories).
+fn prepare_config_dir(
+    provided: Option<PathBuf>,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), String> {
+    match provided {
         Some(dir) => {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("--config-dir {} : {e}", dir.display()))?;
-            (dir, None)
+            Ok((dir, None))
         }
         None => {
             let tmp = tempfile::Builder::new()
                 .prefix("gitmini-bridge-")
                 .tempdir()
                 .map_err(|e| format!("Temporary configuration folder: {e}"))?;
-            (tmp.path().to_path_buf(), Some(tmp))
+            Ok((tmp.path().to_path_buf(), Some(tmp)))
         }
-    };
-
-    let initial_path = cli.repo.map(|p| {
-        // Related to the launch folder: we make it absolute, `repo_open` is called from another context.
-        let abs = p.canonicalize().unwrap_or_else(|e| {
-            tracing::warn!(path = %p.display(), error = %e, "the repository indicated could not be found: transmitted as");
-            p.clone()
-        });
-        abs.to_string_lossy().into_owned()
-    });
-
-    let static_dir: PathBuf = cli.static_dir;
-    if !static_dir.is_dir() {
-        tracing::warn!(dir = %static_dir.display(), "missing frontend folder: only routes /__gitmini/* respond (run pnpm build or use the Vite server)");
     }
+}
 
-    // Shared with `vite.config.ts`, whose proxy sends it back: without it, only the bridge's own pages are served.
-    let proxy_token = std::env::var(security::TOKEN_ENV)
+/// Related to the launch folder: we make it absolute, `repo_open` is called from another context.
+fn absolute_repo_path(p: PathBuf) -> String {
+    let abs = p.canonicalize().unwrap_or_else(|e| {
+        tracing::warn!(
+            path = %p.display(),
+            error = %e,
+            "the repository indicated could not be found: transmitted as"
+        );
+        p.clone()
+    });
+    abs.to_string_lossy().into_owned()
+}
+
+/// Shared with `vite.config.ts`, whose proxy sends it back: without it, only the bridge's own pages are served.
+fn proxy_token_from_env() -> Option<String> {
+    let token = std::env::var(security::TOKEN_ENV)
         .ok()
         .filter(|t| !t.is_empty());
-    if proxy_token.is_none() {
+    if token.is_none() {
         tracing::info!(
             "{} not set: requests from the Vite dev server (port 1420) are refused",
             security::TOKEN_ENV
         );
     }
+    token
+}
+
+async fn run(cli: Cli) -> Result<(), String> {
+    let (config_dir, temp_guard) = prepare_config_dir(cli.config_dir)?;
+    let initial_path = cli.repo.map(absolute_repo_path);
+
+    let static_dir: PathBuf = cli.static_dir;
+    if !static_dir.is_dir() {
+        tracing::warn!(
+            dir = %static_dir.display(),
+            "missing frontend folder: only routes /__gitmini/* respond (run pnpm build or use the Vite server)"
+        );
+    }
+    let proxy_token = proxy_token_from_env();
 
     let opts = BridgeOptions {
         addr: SocketAddr::new(IpAddr::V4(cli.host), cli.port),
@@ -113,7 +131,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         .await
         .map_err(|e| format!("Unable to listen on {}:{}: {e}", cli.host, cli.port))?;
 
-    tracing::info!(config_dir = %config_dir.display(), static_dir = %static_dir.display(), initial_path = ?initial_path, "gitmini-bridge ready");
+    tracing::info!(
+        config_dir = %config_dir.display(),
+        static_dir = %static_dir.display(),
+        initial_path = ?initial_path,
+        "gitmini-bridge ready"
+    );
     // Line readable by scripts (the port may have been drawn by lot with --port 0).
     println!("gitmini-bridge listening on {}", handle.url());
     let _ = std::io::stdout().flush();

@@ -1,8 +1,9 @@
 import { activeSession, type Session } from '$lib/stores/session.svelte';
 import { captureStores } from '$lib/stores/context';
 // Cherry-pick and revert of one or more commits (09): selection analysis (merges → `mainline-dialog`), then
-// `cherry_pick` / `revert_commit`. Without merge, the operation starts immediately without confirmation (non destructive, cancelable)
-// the undo). The order of application is imposed by the backend (descent), regardless of the order of the oids sent.
+// `cherry_pick` / `revert_commit`. Without merge, the operation starts immediately without confirmation (non
+// destructive, cancelable the undo). The order of application is imposed by the backend (descent), regardless of the
+// order of the oids sent.
 import { tp } from '$i18n/index';
 import { trackActivity } from '$lib/activity';
 import { offerUndo } from '$lib/components/flows/undo/offer-undo';
@@ -11,7 +12,7 @@ import { commands } from '$lib/ipc/commands';
 import { graph } from '$lib/stores/graph.svelte';
 
 import { findLoadedRow, headBranchName } from '../branches/common';
-import { analyzeParents, type PickKind, type SelectionAnalysis } from './mainline';
+import { analyzeParents, type PickKind, type SelectionAnalysis, type SelectionEntry } from './mainline';
 
 export interface MainlineResult {
   mainline: number;
@@ -25,14 +26,18 @@ export function selectedCommitOids(): string[] {
 }
 
 /**
- * Merge commits of the selection. Reading in the lines loaded with the graph; `commit_details` only for an oid whose line
- * is not loaded. `null` if a playback fails (error already reported).
+ * Merge commits of the selection. Reading in the lines loaded with the graph; `commit_details` only for an oid whose
+ * line is not loaded (one read at a time, the first failure stops). `null` if a playback fails (error already
+ * reported).
  */
-export async function analyzeSelection(oids: readonly string[], owner: Session = activeSession.current): Promise<SelectionAnalysis | null> {
+async function analyzeSelection(
+  oids: readonly string[],
+  owner: Session = activeSession.current,
+): Promise<SelectionAnalysis | null> {
   const { reportError, repo } = captureStores(owner);
   const repoId = repo.id;
   if (repoId === null) return null;
-  const entries: { oid: string; summary: string | null; parents: string[] }[] = [];
+  const entries: SelectionEntry[] = [];
   for (const oid of oids) {
     const row = findLoadedRow(oid, owner);
     if (row) {
@@ -40,6 +45,7 @@ export async function analyzeSelection(oids: readonly string[], owner: Session =
       continue;
     }
     try {
+      // Sequential on purpose: one `commit_details` in flight at a time, and the first failure stops the rest.
       const d = await commands.commitDetails({ repoId, oid });
       entries.push({ oid, summary: d.message.split('\n')[0] ?? null, parents: d.parents });
     } catch (e) {
@@ -51,7 +57,11 @@ export async function analyzeSelection(oids: readonly string[], owner: Session =
 }
 
 /** Launches cherry-pick or revert `oids`. Returns `true` if the operation has been completed (without stopping). */
-export function runPick(kind: PickKind, oids: readonly string[], owner: Session = activeSession.current): Promise<boolean> {
+export function runPick(
+  kind: PickKind,
+  oids: readonly string[],
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { repo, runWrite, openDialog } = captureStores(owner);
   return trackActivity(`pick-${kind}`, (async () => {
     const repoId = repo.id;

@@ -13,14 +13,20 @@ use crate::types::RemoteInfo;
 
 // "Masking of the token,
 
-fn token_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"gh[opsu]_[A-Za-z0-9]+").unwrap())
+/// The token pattern, compiled once. `None` only if the constant pattern were ever rejected (the tests compile it).
+fn token_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"gh[opsu]_[A-Za-z0-9]+").ok())
+        .as_ref()
 }
 
-/// Replaces all `gh[opsu]_[A-Za-z0-9]+` with `gh*_***` (log filter).
+/// Replaces all `gh[opsu]_[A-Za-z0-9]+` with `gh*_***` (log filter). Fails closed: without a usable pattern the
+/// whole text is replaced, so a token can never get through unmasked.
 pub fn mask_tokens(s: &str) -> Cow<'_, str> {
-    token_re().replace_all(s, "gh*_***")
+    match token_re() {
+        Some(re) => re.replace_all(s, "gh*_***"),
+        None => Cow::Owned("[masked]".to_string()),
+    }
 }
 
 fn mask_value(v: &mut Value) {
@@ -47,7 +53,7 @@ pub fn mask_error(mut err: AppError) -> AppError {
     err
 }
 
-// ── URL de remote
+// ── Remote URLs
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlScheme {
@@ -102,33 +108,43 @@ impl RemoteUrl {
 /// Analysis of a URL remote: `https://`, `http://`, `ssh://`, `git@host:owner/repo.git`.
 pub fn parse_remote_url(raw: &str) -> Option<RemoteUrl> {
     let raw = raw.trim();
-    if let Some((scheme, _)) = raw.split_once("://") {
-        let url = Url::parse(raw).ok()?;
-        let scheme = match scheme.to_ascii_lowercase().as_str() {
-            "http" => UrlScheme::Http,
-            "https" => UrlScheme::Https,
-            "ssh" | "git+ssh" | "ssh+git" => UrlScheme::Ssh,
-            _ => UrlScheme::Other,
-        };
-        let host = match url.host_str() {
-            Some(h) => h.to_ascii_lowercase(),
-            // `file:///chemin` : no host, never GitHub
-            None if scheme == UrlScheme::Other => String::new(),
-            None => return None,
-        };
-        let port = if scheme == UrlScheme::Ssh {
-            None
-        } else {
-            url.port()
-        };
-        return Some(RemoteUrl {
-            scheme,
-            host,
-            port,
-            path: trim_path(url.path()),
-        });
+    match raw.split_once("://") {
+        Some((scheme, _)) => parse_scheme_url(raw, scheme),
+        None => parse_scp_url(raw),
     }
-    // scp form: [user@]host:path (not a local path, not a letter from Windows drive)
+}
+
+/// The `scheme://…` forms: `scheme` is the text before `://` in `raw`.
+fn parse_scheme_url(raw: &str, scheme: &str) -> Option<RemoteUrl> {
+    let url = Url::parse(raw).ok()?;
+    let scheme = match scheme.to_ascii_lowercase().as_str() {
+        "http" => UrlScheme::Http,
+        "https" => UrlScheme::Https,
+        "ssh" | "git+ssh" | "ssh+git" => UrlScheme::Ssh,
+        _ => UrlScheme::Other,
+    };
+    let host = match url.host_str() {
+        Some(h) => h.to_ascii_lowercase(),
+        // `file:///path`: no host, never GitHub
+        None if scheme == UrlScheme::Other => String::new(),
+        None => return None,
+    };
+    let port = if scheme == UrlScheme::Ssh {
+        None
+    } else {
+        url.port()
+    };
+    Some(RemoteUrl {
+        scheme,
+        host,
+        port,
+        path: trim_path(url.path()),
+    })
+}
+
+/// The scp form `[user@]host:path`.
+fn parse_scp_url(raw: &str) -> Option<RemoteUrl> {
+    // (not a local path, not a letter from Windows drive)
     let (head, path) = raw.split_once(':')?;
     if head.is_empty()
         || head.contains('/')

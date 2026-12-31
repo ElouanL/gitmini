@@ -16,15 +16,16 @@ export interface InflightOp {
 
 /**
  * Family of a write order, to know if an ongoing operation refuses it:
- * - `write`: commit, merge, rebase, pick, stash, checkout, pull... (refused during a state operation)
- * - `index` : stage / unstage / discard (permis) ;
- * - `fetch` : fetch (permis) ;
- * - `control`: continue / skip / drop the current operation (permit);
- * - `branch`: create a branch without checkout, add a remote... (permitted during an operation, refused only if a write is in flight).
+ * - `write`: commit, merge, rebase, pick, stash, checkout, pull... (refused during a state operation).
+ * - `index`: stage / unstage / discard (allowed).
+ * - `fetch`: fetch (allowed).
+ * - `control`: continue / skip / drop the current operation (allowed).
+ * - `branch`: create a branch without checkout, add a remote... (allowed during an operation, refused only if a
+ *   write is in flight).
  */
 export type WriteKind = 'write' | 'index' | 'fetch' | 'control' | 'branch';
 
-export class OpStore {
+class OpStore {
   constructor(readonly owner: Session) {}
   inflight = $state.raw<InflightOp | null>(null);
   state = $state.raw<RepoOpState | null>(null);

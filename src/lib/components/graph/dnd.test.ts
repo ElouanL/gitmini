@@ -185,7 +185,7 @@ describe("repository menu (graph-drop-menu)", () => {
 
   it("only \"Cancel\" is active until drag.rebase / drag.merge are recorded", async () => {
     const { getByTestId } = render(DropMenu);
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await tick();
     expect(getByTestId('graph-drop-menu-item-rebase')).toBeDisabled();
     expect(getByTestId('graph-drop-menu-item-merge')).toBeDisabled();
@@ -200,7 +200,7 @@ describe("repository menu (graph-drop-menu)", () => {
     registerAction({ id: 'drag.rebase', label: "Rebase", run: (ctx) => void seen.push(ctx.graph.dragDrop) });
     registerAction({ id: 'drag.merge', label: "Merge", run: () => undefined });
     const { getByTestId } = render(DropMenu);
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await tick();
     expect(getByTestId('graph-drop-menu-item-rebase')).toBeEnabled();
     await fireEvent.click(getByTestId('graph-drop-menu-item-rebase'));
@@ -212,7 +212,7 @@ describe("repository menu (graph-drop-menu)", () => {
 
   it("remote src to a non-current target: graph-drop-menu-empty + Cancel only", async () => {
     const { getByTestId, queryByTestId } = render(DropMenu);
-    dnd.open({ fullRef: 'refs/remotes/origin/x', kind: 'remote', name: 'origin/x' }, { ...dst, name: 'other', fullRef: 'refs/heads/other' }, 10, 10, head);
+    dnd.open({ fullRef: 'refs/remotes/origin/x', kind: 'remote', name: 'origin/x' }, { ...dst, name: 'other', fullRef: 'refs/heads/other' }, { x: 10, y: 10 }, head);
     await tick();
     expect(getByTestId('graph-drop-menu-empty').textContent).toContain('checkout');
     expect(queryByTestId('graph-drop-menu-item-rebase')).toBeNull();
@@ -223,7 +223,7 @@ describe("repository menu (graph-drop-menu)", () => {
   it("Escape cancels everything; focus starts on the first active input", async () => {
     registerAction({ id: 'drag.rebase', label: "Rebase", run: () => undefined });
     const { getByTestId } = render(DropMenu);
-    dnd.open(src, dst, 10, 10, head);
+    dnd.open(src, dst, { x: 10, y: 10 }, head);
     await tick();
     await new Promise((r) => setTimeout(r, 0));
     expect(document.activeElement).toBe(getByTestId('graph-drop-menu-item-rebase'));

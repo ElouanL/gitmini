@@ -1,5 +1,5 @@
-//! Index [W] : `stage_paths`, `stage_all`, `unstage_paths`, `discard_paths`, `resolve_paths`, `stage_hunk`, `unstage_hunk`,
-//! `discard_hunk`
+//! Index [W] : `stage_paths`, `stage_all`, `unstage_paths`, `discard_paths`, `resolve_paths`, `stage_hunk`,
+//! `unstage_hunk`, `discard_hunk`
 //! All return the new working tree state.
 use gitmini_core::AppError;
 use gitmini_core::types::StatusSnapshot;

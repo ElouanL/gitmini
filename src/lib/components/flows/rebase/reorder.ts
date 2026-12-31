@@ -8,7 +8,8 @@ export interface RowRect {
 
 /**
  * Insert location (0..n, "before line k") for a `y` pointer: the high half of a line inserts
- * before it, the lower half (including middle) after it. The rectangles are those measured at the beginning of the slide.
+ * before it, the lower half (including middle) after it. The rectangles are those measured at the beginning of the
+ * slide.
  */
 export function slotAt(rects: readonly RowRect[], y: number): number {
   let slot = 0;
@@ -19,7 +20,9 @@ export function slotAt(rects: readonly RowRect[], y: number): number {
   return slot;
 }
 
-/** Moves the `from` element to the `slot` insertion location (0..n, calculated before withdrawal). Returns a new list. */
+/**
+ * Moves the `from` element to the `slot` insertion location (0..n, calculated before withdrawal). Returns a new list.
+ */
 export function moveToSlot<T>(list: readonly T[], from: number, slot: number): T[] {
   if (from < 0 || from >= list.length) return [...list];
   const clamped = Math.max(0, Math.min(list.length, slot));

@@ -9,7 +9,7 @@ import {
 import { reportError } from '../errors/report';
 import { beginActivity } from '../activity';
 
-export const SETTINGS_DEBOUNCE_MS = 300;
+const SETTINGS_DEBOUNCE_MS = 300;
 
 export type ResolvedTheme = Exclude<ThemeSetting, 'system'>;
 
@@ -68,10 +68,13 @@ class AppStore {
 
   /**
    * Change a setting. Applyed immediately (`optimistic`, default), then written after 300 ms of calm.
-   * Returns `null` if the write has passed, otherwise the `AppError` (`INVALID_ARGUMENT { field: "value" }`: to be displayed under the
-   * field). A failure cancels the local value. `optimistic: false` (`editor.command`) only applies the value after success.
+   * Returns `null` if the write has passed, otherwise the `AppError` (`INVALID_ARGUMENT { field: "value" }`: to be
+   * displayed under the field). A failure cancels the local value. `optimistic: false` (`editor.command`) only applies
+   * the value after success.
    */
-  set<K extends SettingKey>(key: K, value: KnownSettings[K], opts: { optimistic?: boolean } = {}): Promise<AppError | null> {
+  set<K extends SettingKey>(
+    key: K, value: KnownSettings[K], opts: { optimistic?: boolean } = {},
+  ): Promise<AppError | null> {
     const optimistic = opts.optimistic ?? true;
     if (optimistic) this.#apply(key, value);
     return new Promise((resolve) => {

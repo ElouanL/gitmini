@@ -239,82 +239,90 @@ struct CheckoutPlan {
 }
 
 fn checkout_plan(repo: &gix::Repository, target: &CheckoutTarget) -> AppResult<CheckoutPlan> {
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     match target {
-        CheckoutTarget::Local { name } => {
-            validate_branch_name("name", name)?;
-            let branches = local_branches(repo)?;
-            if !branches.iter().any(|(n, _)| n == name) {
-                return Err(AppError::not_found(
-                    "ref",
-                    format!("The branch \"{name}\" no longer exists."),
-                )
-                .with_detail("name", name.clone()));
-            }
-            Ok(CheckoutPlan {
-                argv: s(&["switch", "--end-of-options", name]),
-                label: name.clone(),
-            })
-        }
+        CheckoutTarget::Local { name } => plan_local_checkout(repo, name),
         CheckoutTarget::Remote {
             ref_name,
             local_name,
-        } => {
-            let (remote, branch) = split_remote_ref(repo, ref_name)?;
-            let local = local_name.clone().unwrap_or_else(|| branch.clone());
-            validate_branch_name("localName", &local)?;
-            let branches = local_branches(repo)?;
-            if branches.iter().any(|(n, _)| *n == local) {
-                // It exists: you only switch if it already follows this remote branch.
-                if local_tracks(repo, &local, &remote, &branch) {
-                    return Ok(CheckoutPlan {
-                        argv: s(&["switch", "--end-of-options", &local]),
-                        label: local,
-                    });
-                }
-                return Err(AppError::already_exists(
-                    "branch",
-                    format!("The branch \"{local}\" already exists."),
-                )
-                .with_detail("name", local));
-            }
-            check_name_free(repo, &local, None)?;
-            Ok(CheckoutPlan {
-                argv: s(&[
-                    "switch",
-                    "-c",
-                    &local,
-                    "--track",
-                    "--end-of-options",
-                    ref_name,
-                ]),
-                label: local,
-            })
-        }
-        CheckoutTarget::Detached { oid } => {
-            let id = parse_oid(oid)?;
-            let commit = repo
-                .find_object(id)
-                .map_err(|_| {
-                    AppError::not_found("oid", format!("The commit {oid} could not be found."))
-                        .with_detail("name", oid.clone())
-                })?
-                .peel_to_commit()
-                .map_err(|_| {
-                    AppError::invalid_argument_reason(
-                        "oid",
-                        "not-a-commit",
-                        "This object is not a commit.",
-                    )
-                })?;
-            let hex = commit.id.to_string();
-            let short = hex[..7].to_string();
-            Ok(CheckoutPlan {
-                argv: s(&["switch", "--detach", "--end-of-options", &hex]),
-                label: short,
-            })
-        }
+        } => plan_remote_checkout(repo, ref_name, local_name.as_deref()),
+        CheckoutTarget::Detached { oid } => plan_detached_checkout(repo, oid),
     }
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+fn plan_local_checkout(repo: &gix::Repository, name: &str) -> AppResult<CheckoutPlan> {
+    validate_branch_name("name", name)?;
+    let branches = local_branches(repo)?;
+    if !branches.iter().any(|(n, _)| n == name) {
+        return Err(
+            AppError::not_found("ref", format!("The branch \"{name}\" no longer exists."))
+                .with_detail("name", name),
+        );
+    }
+    Ok(CheckoutPlan {
+        argv: owned(&["switch", "--end-of-options", name]),
+        label: name.to_string(),
+    })
+}
+
+fn plan_remote_checkout(
+    repo: &gix::Repository,
+    ref_name: &str,
+    local_name: Option<&str>,
+) -> AppResult<CheckoutPlan> {
+    let (remote, branch) = split_remote_ref(repo, ref_name)?;
+    let local = local_name.map_or_else(|| branch.clone(), str::to_string);
+    validate_branch_name("localName", &local)?;
+    let branches = local_branches(repo)?;
+    if branches.iter().any(|(n, _)| *n == local) {
+        // It exists: you only switch if it already follows this remote branch.
+        if local_tracks(repo, &local, &remote, &branch) {
+            return Ok(CheckoutPlan {
+                argv: owned(&["switch", "--end-of-options", &local]),
+                label: local,
+            });
+        }
+        return Err(AppError::already_exists(
+            "branch",
+            format!("The branch \"{local}\" already exists."),
+        )
+        .with_detail("name", local));
+    }
+    check_name_free(repo, &local, None)?;
+    Ok(CheckoutPlan {
+        argv: owned(&[
+            "switch",
+            "-c",
+            &local,
+            "--track",
+            "--end-of-options",
+            ref_name,
+        ]),
+        label: local,
+    })
+}
+
+fn plan_detached_checkout(repo: &gix::Repository, oid: &str) -> AppResult<CheckoutPlan> {
+    let id = parse_oid(oid)?;
+    let commit = repo
+        .find_object(id)
+        .map_err(|_| {
+            AppError::not_found("oid", format!("The commit {oid} could not be found."))
+                .with_detail("name", oid.to_string())
+        })?
+        .peel_to_commit()
+        .map_err(|_| {
+            AppError::invalid_argument_reason("oid", "not-a-commit", "This object is not a commit.")
+        })?;
+    let hex = commit.id.to_string();
+    let short = hex[..7].to_string();
+    Ok(CheckoutPlan {
+        argv: owned(&["switch", "--detach", "--end-of-options", &hex]),
+        label: short,
+    })
 }
 
 /// Launch `argv` (a `git switch …`), with the auto-stash requested under the same lock:
@@ -429,45 +437,10 @@ async fn branch_delete_locked(
     args: BranchDeleteArgs,
 ) -> AppResult<BranchDeleteResult> {
     validate_branch_name("name", &args.name)?;
-    let name = args.name.clone();
-    let force = args.force;
     let deleted = {
         let repo = repo.clone();
-        tokio::task::spawn_blocking(move || -> AppResult<gix::ObjectId> {
-            let r = fresh_repo(&repo)?;
-            if head_branch(&r).as_deref() == Some(name.as_str()) {
-                return Err(AppError::invalid_argument_reason(
-                    "name",
-                    "current-branch",
-                    "The current branch cannot be removed.",
-                ));
-            }
-            if let Some(path) = checked_out_elsewhere(&r, &name) {
-                return Err(AppError::invalid_argument_reason(
-                    "branch",
-                    "checked-out-elsewhere",
-                    format!("The branch \"{name}\" is checked out in {}.", path.display()),
-                )
-                .with_detail("path", path.to_string_lossy().into_owned()));
-            }
-            let tip = local_branches(&r)?
-                .into_iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, oid)| oid)
-                .ok_or_else(|| AppError::not_found("ref", format!("The branch \"{name}\" no longer exists.")).with_detail("name", name.clone()))?;
-            if !force {
-                let commits = unmerged_commits(&r, &name, tip)?;
-                if commits > 0 {
-                    return Err(AppError::new(
-                        ErrorCode::NotMerged,
-                        format!("The \"{name}\" branch contains {commits} commit(s) absent from its upstream (or HEAD)."),
-                    )
-                    .with_details(json!({ "name": name, "commits": commits })));
-                }
-            }
-            Ok(tip)
-        })
-        .await??
+        let (name, force) = (args.name.clone(), args.force);
+        tokio::task::spawn_blocking(move || delete_guard(&repo, &name, force)).await??
     };
 
     // undo Journal: `begin` before git, `finalize` after (checks that the ref has disappeared).
@@ -491,10 +464,7 @@ async fn branch_delete_locked(
     undo::finalize(repo);
     if let Err(e) = res {
         // Git `-d` can judge the unfused branch where gix considered it to be merged (atypical config).
-        let stderr = e
-            .detail("stderr")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
+        let stderr = e.detail("stderr").and_then(|v| v.as_str()).unwrap_or("");
         if !args.force && e.is(ErrorCode::GitFailed) && stderr.contains("not fully merged") {
             return Err(AppError::new(
                 ErrorCode::NotMerged,
@@ -509,6 +479,51 @@ async fn branch_delete_locked(
         deleted_oid: deleted.to_string(),
         refs,
     })
+}
+
+/// Guards of `branch_delete` (gix, blocking): not the current branch, not checked out in another worktree, it
+/// exists and (without `force`) it is merged. Returns the tip to remember for the undo.
+fn delete_guard(handle: &RepoHandle, name: &str, force: bool) -> AppResult<gix::ObjectId> {
+    let r = fresh_repo(handle)?;
+    if head_branch(&r).as_deref() == Some(name) {
+        return Err(AppError::invalid_argument_reason(
+            "name",
+            "current-branch",
+            "The current branch cannot be removed.",
+        ));
+    }
+    if let Some(path) = checked_out_elsewhere(&r, name) {
+        return Err(AppError::invalid_argument_reason(
+            "branch",
+            "checked-out-elsewhere",
+            format!(
+                "The branch \"{name}\" is checked out in {}.",
+                path.display()
+            ),
+        )
+        .with_detail("path", path.to_string_lossy().into_owned()));
+    }
+    let tip = local_branches(&r)?
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, oid)| oid)
+        .ok_or_else(|| {
+            AppError::not_found("ref", format!("The branch \"{name}\" no longer exists."))
+                .with_detail("name", name.to_string())
+        })?;
+    if !force {
+        let commits = unmerged_commits(&r, name, tip)?;
+        if commits > 0 {
+            return Err(AppError::new(
+                ErrorCode::NotMerged,
+                format!(
+                    "The \"{name}\" branch contains {commits} commit(s) absent from its upstream (or HEAD)."
+                ),
+            )
+            .with_details(json!({ "name": name, "commits": commits })));
+        }
+    }
+    Ok(tip)
 }
 
 /// Number of commits `name` missing from its merger reference: its upstream if it exists (and its ref

@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
@@ -23,6 +23,25 @@ use crate::watch::WatchHandle;
 use crate::write::rebase::RebaseCtx;
 
 pub const MIN_GIT: (u32, u32) = (2, 30);
+
+// A panic while one of these locks is held poisons it. The data they guard (registers, caches, flags, handles) is
+// only ever replaced or edited by single, self-contained steps, so it is never left half-written: the guard is
+// taken back instead of turning every later command (and the `Drop` of a `WriteGuard`) into a second panic.
+
+/// Locks `mutex`, taking the guard back if another thread panicked while holding it.
+pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read-locks `lock`, taking the guard back if a writer panicked (see [`lock_or_recover`]).
+pub(crate) fn read_or_recover<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Write-locks `lock`, taking the guard back if a writer panicked (see [`lock_or_recover`]).
+pub(crate) fn write_or_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
 
 //
 #[derive(Debug, Clone)]
@@ -210,17 +229,14 @@ pub struct OpRegistration {
 
 impl Drop for OpRegistration {
     fn drop(&mut self) {
-        self.registry.ops.lock().unwrap().remove(&self.op_id);
+        lock_or_recover(&self.registry.ops).remove(&self.op_id);
     }
 }
 
 impl OpRegistry {
     pub fn register(self: &Arc<Self>, op_id: &str) -> OpRegistration {
         let token = CancellationToken::new();
-        self.ops
-            .lock()
-            .unwrap()
-            .insert(op_id.to_string(), token.clone());
+        lock_or_recover(&self.ops).insert(op_id.to_string(), token.clone());
         OpRegistration {
             registry: self.clone(),
             op_id: op_id.to_string(),
@@ -230,7 +246,7 @@ impl OpRegistry {
 
     /// No effect on an unknown or finished `opId`.
     pub fn cancel(&self, op_id: &str) {
-        if let Some(t) = self.ops.lock().unwrap().get(op_id) {
+        if let Some(t) = lock_or_recover(&self.ops).get(op_id) {
             t.cancel();
         }
     }
@@ -251,13 +267,13 @@ pub struct Shared {
 
 impl Shared {
     pub fn proxy(&self) -> ProxySetting {
-        self.proxy.read().unwrap().clone()
+        read_or_recover(&self.proxy).clone()
     }
 
     /// Applies a new proxy to git and to the GitHub HTTP client (rebuilt at its next use).
     pub fn set_proxy(&self, proxy: ProxySetting) {
         self.github.set_proxy(proxy.clone());
-        *self.proxy.write().unwrap() = proxy;
+        *write_or_recover(&self.proxy) = proxy;
     }
 
     pub(crate) fn activity_guard(&self) -> AppResult<OwnedRwLockReadGuard<()>> {
@@ -333,7 +349,7 @@ impl AppState {
             .clone()
             .try_write_owned()
             .map_err(|_| AppError::busy("running", "An operation is under way."))?;
-        for handle in self.repos.read().unwrap().values() {
+        for handle in read_or_recover(&self.repos).values() {
             if handle.workdir.is_dir() {
                 handle.require_no_op()?;
             }
@@ -348,14 +364,14 @@ impl AppState {
 
     /// Memorizes a writing of recent ones in the background (the endings are forgotten in the passage).
     pub fn track_recent_write(&self, write: tokio::task::JoinHandle<()>) {
-        let mut pending = self.recent_writes.lock().unwrap();
+        let mut pending = lock_or_recover(&self.recent_writes);
         pending.retain(|w| !w.is_finished());
         pending.push(write);
     }
 
     /// Removes and renders the writings of recent ones in progress.
     pub fn take_recent_writes(&self) -> Vec<tokio::task::JoinHandle<()>> {
-        std::mem::take(&mut *self.recent_writes.lock().unwrap())
+        std::mem::take(&mut *lock_or_recover(&self.recent_writes))
     }
 
     /// True if `settings.json` was corrupted on startup (renamed `.bak`): "sticky" fact of the session,
@@ -366,12 +382,12 @@ impl AppState {
 
     /// External program launcher (navigator, editor).
     pub fn launcher(&self) -> Arc<dyn Launcher> {
-        self.launcher.lock().unwrap().clone()
+        lock_or_recover(&self.launcher).clone()
     }
 
     /// Replaces the launcher (tests: check the argv without opening anything).
     pub fn set_launcher(&self, launcher: Arc<dyn Launcher>) {
-        *self.launcher.lock().unwrap() = launcher;
+        *lock_or_recover(&self.launcher) = launcher;
     }
 
     pub fn next_repo_id(&self) -> RepoId {
@@ -379,12 +395,12 @@ impl AppState {
     }
 
     pub fn insert_repo(&self, handle: Arc<RepoHandle>) {
-        self.repos.write().unwrap().insert(handle.id, handle);
+        write_or_recover(&self.repos).insert(handle.id, handle);
     }
 
     /// Atomically share one handle (and write lock) for a canonical worktree.
     pub fn insert_repo_unique(&self, handle: Arc<RepoHandle>) -> Arc<RepoHandle> {
-        let mut repos = self.repos.write().unwrap();
+        let mut repos = write_or_recover(&self.repos);
         if let Some(existing) = repos.values().find(|repo| repo.workdir == handle.workdir) {
             return existing.clone();
         }
@@ -397,9 +413,7 @@ impl AppState {
         let wanted = workdir
             .canonicalize()
             .unwrap_or_else(|_| workdir.to_path_buf());
-        self.repos
-            .read()
-            .unwrap()
+        read_or_recover(&self.repos)
             .values()
             .find(|repo| {
                 repo.workdir
@@ -411,7 +425,7 @@ impl AppState {
     }
 
     pub fn remove_repo(&self, id: RepoId) -> Option<Arc<RepoHandle>> {
-        self.repos.write().unwrap().remove(&id)
+        write_or_recover(&self.repos).remove(&id)
     }
 
     /// `repoId` unknown → `NOT_FOUND { what: "repo" }`; repository missing folder → `NOT_FOUND { what: "workdir" }`
@@ -424,9 +438,7 @@ impl AppState {
 
     /// Like [`AppState::repo`], without checking the presence of the folder (closure, "missing" status).
     pub fn repo_unchecked(&self, id: RepoId) -> AppResult<Arc<RepoHandle>> {
-        self.repos
-            .read()
-            .unwrap()
+        read_or_recover(&self.repos)
             .get(&id)
             .cloned()
             .ok_or_else(|| AppError::not_found("repo", "Unknown repository (closed?)."))
@@ -685,7 +697,7 @@ impl RepoHandle {
     /// The 16MB gix object cache is set here for all readings (log, status, diff, stash...);
     /// `if_unset` respects an explicit caller setting and never replaces it.
     pub fn thread_repo(&self) -> gix::Repository {
-        let mut slot = self.config_fresh.lock().unwrap();
+        let mut slot = lock_or_recover(&self.config_fresh);
         let stamp = slot.stamp.refresh(&self.common_dir, &self.git_dir);
         if slot.stamp != stamp {
             let mut local = slot.fresh.as_ref().unwrap_or(&self.repo).to_thread_local();
@@ -710,13 +722,13 @@ impl RepoHandle {
 
     /// Files whose fingerprint `thread_repo` compares (tests).
     pub fn config_files(&self) -> Vec<PathBuf> {
-        let slot = self.config_fresh.lock().unwrap();
+        let slot = lock_or_recover(&self.config_fresh);
         slot.stamp.files().map(Path::to_path_buf).collect()
     }
 
     /// Number of config reloads per `thread_repo` since opening (tests).
     pub fn config_reload_count(&self) -> u32 {
-        self.config_fresh.lock().unwrap().reloads
+        lock_or_recover(&self.config_fresh).reloads
     }
 
     /// New cancellation flag for the line counts of a `commit_details`; raises the flag of the previous request:
@@ -724,7 +736,7 @@ impl RepoHandle {
     pub fn supersede_commit_stats(&self) -> Arc<AtomicBool> {
         let fresh = Arc::new(AtomicBool::new(false));
         let previous = std::mem::replace(
-            &mut *self.commit_stats_cancel.lock().unwrap(),
+            &mut *lock_or_recover(&self.commit_stats_cancel),
             fresh.clone(),
         );
         previous.store(true, Ordering::Relaxed);
@@ -745,7 +757,8 @@ impl RepoHandle {
     }
 
     /// Switches to gradient mode. On real passage (only once), emits a `repo:changed` with all the Kinds:
-    /// the front then rereads the status, including `watcherDegraded`. Returns `true` if the mode has just been activated.
+    /// the front then rereads the status, including `watcherDegraded`. Returns `true` if the mode has just been
+    /// activated.
     pub fn set_watch_degraded(&self) -> bool {
         let first = !self.watch_degraded.swap(true, Ordering::SeqCst);
         if first {
@@ -811,7 +824,7 @@ impl RepoHandle {
         {
             crate::write::rebase::release_ctx(self);
         }
-        let mut last = self.last_op_state.lock().unwrap();
+        let mut last = lock_or_recover(&self.last_op_state);
         if *last != state {
             *last = state.clone();
             drop(last);
@@ -824,7 +837,7 @@ impl RepoHandle {
 
     /// Last known operating state (without rereading the disc).
     pub fn cached_op_state(&self) -> Option<RepoOpState> {
-        self.last_op_state.lock().unwrap().clone()
+        lock_or_recover(&self.last_op_state).clone()
     }
 
     /// Called by the watcher for each lot of Kinds observed (, ). During writing, Kinds
@@ -832,7 +845,7 @@ impl RepoHandle {
     /// The verification and insertion are under lockdown of the
     /// `pending_kinds`, which `finish` also takes to close the writing: no lost Kind.
     pub fn absorb_watch_kinds(&self, kinds: &mut BTreeSet<ChangeKindEv>) -> bool {
-        let mut pending = self.pending_kinds.lock().unwrap();
+        let mut pending = lock_or_recover(&self.pending_kinds);
         if self.write_active.load(Ordering::SeqCst) {
             pending.append(kinds);
             return false;
@@ -849,7 +862,7 @@ impl RepoHandle {
     /// Fold on arrival time (`TRAILING_EVENT_GRACE`) if the `mtime` does not have a fractional part.
     pub fn is_write_echo(&self, path: &Path, kinds: &BTreeSet<ChangeKindEv>) -> bool {
         let (age, at_fs) = {
-            let last = self.last_write.lock().unwrap();
+            let last = lock_or_recover(&self.last_write);
             let Some(last) = last.as_ref() else {
                 return false;
             };
@@ -876,7 +889,7 @@ impl RepoHandle {
     /// Like [`RepoHandle::absorb_watch_kinds`], for a lot already passed through the debunk: during writing
     /// Kinds are buffered (resends `true`: nothing to emit now).
     pub fn buffer_if_writing(&self, kinds: &mut BTreeSet<ChangeKindEv>) -> bool {
-        let mut pending = self.pending_kinds.lock().unwrap();
+        let mut pending = lock_or_recover(&self.pending_kinds);
         if self.write_active.load(Ordering::SeqCst) {
             pending.append(kinds);
             true
@@ -896,10 +909,10 @@ impl RepoHandle {
             Err(_) => return Err(self.busy_running_error()),
         };
         {
-            let _pending = self.pending_kinds.lock().unwrap();
+            let _pending = lock_or_recover(&self.pending_kinds);
             self.write_active.store(true, Ordering::SeqCst);
         }
-        *self.running.lock().unwrap() = Some(RunningOp {
+        *lock_or_recover(&self.running) = Some(RunningOp {
             op_id: spec.op_id.clone(),
             kind: spec.kind.to_string(),
             label: spec.label.clone(),
@@ -917,7 +930,7 @@ impl RepoHandle {
     }
 
     fn busy_running_error(&self) -> AppError {
-        let running = self.running.lock().unwrap().clone();
+        let running = lock_or_recover(&self.running).clone();
         let mut e = AppError::busy("running", "Operation in progress.");
         if let Some(r) = running {
             e = e
@@ -936,21 +949,32 @@ impl RepoHandle {
         if let Some(state) = crate::read::opstate::read_opstate(self) {
             return Err(AppError::busy(
                 "op-in-progress",
-                format!(
-                    "Finish or drop the current {} first.",
-                    match state.kind {
-                        crate::types::OpKind::Rebase => "rebase",
-                        crate::types::OpKind::Merge => "merge",
-                        crate::types::OpKind::CherryPick => "cherry-pick",
-                        crate::types::OpKind::Revert => "revert",
-                        crate::types::OpKind::Am => "am",
-                    }
-                ),
+                format!("Finish or drop the current {} first.", op_kind_name(&state)),
             )
-            .with_detail("state", serde_json::to_value(&state).unwrap_or_default()));
+            .with_detail("state", op_state_detail(&state)));
         }
         Ok(())
     }
+}
+
+/// Name of the operation in progress, as shown in the `BUSY` message.
+fn op_kind_name(state: &RepoOpState) -> &'static str {
+    match state.kind {
+        crate::types::OpKind::Rebase => "rebase",
+        crate::types::OpKind::Merge => "merge",
+        crate::types::OpKind::CherryPick => "cherry-pick",
+        crate::types::OpKind::Revert => "revert",
+        crate::types::OpKind::Am => "am",
+    }
+}
+
+/// `state` as the `state` detail of a `BUSY` error. Plain data: a serialization failure is not expected, and is
+/// logged (the detail is then `null`) rather than hidden.
+fn op_state_detail(state: &RepoOpState) -> serde_json::Value {
+    serde_json::to_value(state).unwrap_or_else(|e| {
+        tracing::warn!("op state not serialized for the BUSY details: {e}");
+        serde_json::Value::Null
+    })
 }
 
 /// Parameters of a writing.
@@ -1031,13 +1055,13 @@ impl WriteGuard {
         } else {
             None
         };
-        *h.running.lock().unwrap() = None;
+        *lock_or_recover(&h.running) = None;
         // Atomic closure against watcher (`absorb_watch_kinds`): declared Kinds + buffer.
         let kinds = {
-            let mut pending = h.pending_kinds.lock().unwrap();
+            let mut pending = lock_or_recover(&h.pending_kinds);
             let mut kinds = std::mem::take(&mut self.declared);
             kinds.extend(std::mem::take(&mut *pending));
-            *h.last_write.lock().unwrap() = Some(LastWrite {
+            *lock_or_recover(&h.last_write) = Some(LastWrite {
                 at: Instant::now(),
                 at_fs: std::time::SystemTime::now(),
                 kinds: kinds.clone(),

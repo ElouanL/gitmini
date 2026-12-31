@@ -14,7 +14,10 @@ import { remoteRemoveMessage, remoteTrackingCount } from './remote-logic';
  * Remove a remote after `confirm-dialog[data-action=remote-remove]` whose text includes the removed tracking branches
  * (: no red danger, no recovery from gitmini). `git remote remove` also removes the relevant `branch.*.remote/merge`.
  */
-export async function removeRemote(remote: Pick<RemoteInfo, 'name'>, owner: Session = activeSession.current): Promise<boolean> {
+export async function removeRemote(
+  remote: Pick<RemoteInfo, 'name'>,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { refs, runWrite, session } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;
@@ -35,7 +38,10 @@ export async function removeRemote(remote: Pick<RemoteInfo, 'name'>, owner: Sess
   return true;
 }
 
-/** `github_open_pr`: the backend opens `…/compare/<branche>?expand=1` by the path of `open_external` (no writing, no lock). */
+/**
+ * `github_open_pr`: the backend opens `…/compare/<branche>?expand=1` by the path of `open_external` (no writing, no
+ * lock).
+ */
 export async function openPullRequest(branch: string, owner: Session = activeSession.current): Promise<boolean> {
   const { reportError, session } = captureStores(owner);
   const repoId = session.repoId;
@@ -51,7 +57,10 @@ export async function openPullRequest(branch: string, owner: Session = activeSes
   }
 }
 
-/** `gitlab_open_mr`: the backend opens `…/-/merge_requests/new?merge_request[source_branch]=<branche>` by the path of `open_external`. */
+/**
+ * `gitlab_open_mr`: the backend opens `…/-/merge_requests/new?merge_request[source_branch]=<branche>` by the path of
+ * `open_external`.
+ */
 export async function openMergeRequest(branch: string, owner: Session = activeSession.current): Promise<boolean> {
   const { reportError, session } = captureStores(owner);
   const repoId = session.repoId;

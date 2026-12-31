@@ -15,8 +15,7 @@ export { tid, waitForTestId } from '../../support/ui';
 
 import type { GithubMock } from '../../support/github-mock/index.mjs';
 import { currentSession } from './app';
-import { firstMock, readOpenedUrls } from './session';
-import { readTraceFile } from '../../perf/lib/index.mjs';
+import { firstMock } from './session';
 
 /**
  * The GitHub mock started with the `setup` of the current session (journal: `currentMock.calls`). It runs in the worker:
@@ -24,15 +23,4 @@ import { readTraceFile } from '../../perf/lib/index.mjs';
  */
 export function currentMock(): GithubMock {
   return firstMock(currentSession());
-}
-
-/** URLs added to `GITMINI_OPEN_URL_LOG` by `open_external` / `github_open_pr` (GH-01, GH-06), in order. */
-export function openedUrls(): string[] {
-  return readOpenedUrls(currentSession());
-}
-
-/** Tolerant parse of a `GITMINI_PERF_TRACE` file (JSON lines): marks and frame durations. */
-export function readPerfTrace(file: string): { marks: { name: string; t: number }[]; frames: { dt: number; t: number }[] } {
-  const trace = readTraceFile(file);
-  return { marks: trace.marks, frames: trace.frames };
 }

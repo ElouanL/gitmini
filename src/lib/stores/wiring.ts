@@ -1,15 +1,16 @@
-// Connect backend events to stores (03 "Refreshment"). Any refresh is targeted:
+// Connect backend events to stores (03 "Refreshment"). Any refresh is targeted.
 //
-//   Kind refs/head → refs_list, then visible page of the graph (roundOid, retained selection); remote_list if refs;
-//   worktree_list (what is checked out where), then worktree_changes (focus, 15 s: nothing watches the other worktrees)
-//   kind index/worktree → status_get
-//   Kind stash → stash_list, then visible page of the graph
-//   all → undo_peek (falls 50 ms)
+// A `refs` or `head` event reloads `refs_list` and then the visible page of the graph (roundOid, retained selection),
+// plus `remote_list` for `refs`, and `worktree_list` (what is checked out where) followed by `worktree_changes`
+// (also on window focus and every 15 s, because nothing watches the other worktrees).
+// An `index` or `worktree` event reloads `status_get`. A `stash` event reloads `stash_list` and then the visible page
+// of the graph. Every event schedules `undo_peek` (debounced by 50 ms).
 //
-// Only one flight request per type: an event received during the request restarts once at the end (coalescence).
+// Only one request per type is in flight: an event received during the request restarts it once at the end
+// (coalescence).
 import { onEvent } from '../ipc/events';
 import { lifecycle } from '../lifecycle.svelte';
-import type { RepoChanged } from '../ipc/types';
+import type { ChangeKindEv, RepoChanged } from '../ipc/types';
 import { captureStores } from './context';
 import { repo } from './repo.svelte';
 import { activeSession, type Session } from './session.svelte';
@@ -22,27 +23,40 @@ function findSession(repoId: number): Session | undefined {
     ?? (activeSession.current.repoId === repoId ? activeSession.current : undefined);
 }
 
+/**
+ * Reload the refs, remotes, worktrees and stashes that `refs` / `head` / `stash` events invalidate, then the visible
+ * graph page.
+ */
+function reloadRefState(owner: Session, kinds: ReadonlySet<ChangeKindEv>): void {
+  const { graph, refs } = captureStores(owner);
+  const gen = owner.gen;
+  const refsChanged = kinds.has('refs') || kinds.has('head');
+  const stashChanged = kinds.has('stash');
+  if (!refsChanged && !stashChanged) return;
+  const reloads: Promise<void>[] = [];
+  if (refsChanged) reloads.push(refs.reloadRefs());
+  if (kinds.has('refs')) void refs.reloadRemotes();
+  // Another worktree appearing, going, being locked or moving onto a branch is reported as `refs`.
+  if (refsChanged) void refs.reloadWorktrees();
+  if (stashChanged) reloads.push(refs.reloadStashes());
+  void Promise.all(reloads)
+    .then(() => {
+      if (owner.isCurrent(gen)) void graph.refreshVisible();
+    })
+    .catch((e) => console.error("[gitmini] graph refresh after a refs change failed", e));
+}
+
+/** Kinds of event after which the file status may have changed. */
+const STATUS_KINDS: readonly ChangeKindEv[] = ['index', 'worktree', 'head', 'refs'];
+
 export function handleRepoChanged(ev: RepoChanged): void {
   if (lifecycle.updating) return;
   const owner = findSession(ev.repoId);
   if (!owner || owner.missing) return;
-  const { graph, refs, status, undo } = captureStores(owner);
-  const gen = owner.gen;
+  const { status, undo } = captureStores(owner);
   const kinds = new Set(ev.kinds);
-  const refsChanged = kinds.has('refs') || kinds.has('head');
-  const stashChanged = kinds.has('stash');
-  if (refsChanged || stashChanged) {
-    const reloads: Promise<void>[] = [];
-    if (refsChanged) reloads.push(refs.reloadRefs());
-    if (kinds.has('refs')) void refs.reloadRemotes();
-    // Another worktree appearing, going, being locked or moving onto a branch is reported as `refs`.
-    if (refsChanged) void refs.reloadWorktrees();
-    if (stashChanged) reloads.push(refs.reloadStashes());
-    void Promise.all(reloads).then(() => {
-      if (owner.isCurrent(gen)) void graph.refreshVisible();
-    });
-  }
-  if (kinds.has('index') || kinds.has('worktree') || kinds.has('head') || kinds.has('refs')) void status.refresh();
+  reloadRefState(owner, kinds);
+  if (STATUS_KINDS.some((kind) => kinds.has(kind))) void status.refresh();
   undo.peekSoon();
 }
 

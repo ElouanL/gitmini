@@ -21,7 +21,9 @@ export const FALLBACK_PALETTE: Palette = {
   accent: '#2f6fde',
 };
 
-export function readPalette(el: Element | null = typeof document !== 'undefined' ? document.documentElement : null): Palette {
+export function readPalette(
+  el: Element | null = typeof document !== 'undefined' ? document.documentElement : null,
+): Palette {
   if (!el || typeof getComputedStyle !== 'function') return FALLBACK_PALETTE;
   const cs = getComputedStyle(el);
   const v = (name: string, fallback: string): string => cs.getPropertyValue(name).trim() || fallback;

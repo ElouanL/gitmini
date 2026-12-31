@@ -1,6 +1,7 @@
-// The labels of a line that do not fit, stacked one under the other over the list while the pointer rests on the "+n" badge.
-// The element is created once with the view (`hidden` toggles it): opening it is not a scroll mutation, and it is closed as soon
-// as the list scrolls. It reuses the pool's pills, so every label keeps its `data-ref`, its menu, its double click and its drag.
+// The labels of a row that do not fit, stacked one under the other over the list while the pointer rests on the
+// "+n" badge. The element is created once with the view (`hidden` toggles it): opening it is not a scroll mutation,
+// and it is closed as soon as the list scrolls. It reuses the pool's pills, so every label keeps its `data-ref`, its
+// menu, its double click and its drag.
 import type { Pill } from '../model/labels';
 import { bindPill, makePill, type PillEl } from './pool';
 

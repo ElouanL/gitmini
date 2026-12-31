@@ -1,9 +1,9 @@
 // Pure logic of the stash (08): wording, proposed branch name, consolidation of files. Tested (stash-text.test.ts).
-import type { FileChange, StashEntry, StashFiles } from '$lib/ipc/types';
+import type { StashEntry, StashFiles } from '$lib/ipc/types';
 
 export type StashPart = 'worktree' | 'index' | 'untracked';
 
-export const STASH_PARTS: readonly StashPart[] = ['worktree', 'index', 'untracked'];
+const STASH_PARTS: readonly StashPart[] = ['worktree', 'index', 'untracked'];
 
 /** `stash@{2}`. */
 export function stashRef(index: number): string {
@@ -51,16 +51,14 @@ export function branchNameProblem(name: string): 'empty' | null {
   return name.trim() === '' ? 'empty' : null;
 }
 
-export function filesOf(files: StashFiles, part: StashPart): FileChange[] {
-  return files[part];
-}
-
 /** Parts not empty, in display order (Modified, Indexed, Not followed). */
 export function nonEmptyParts(files: StashFiles): StashPart[] {
   return STASH_PARTS.filter((p) => files[p].length > 0);
 }
 
 /** Paths of the stash path (menu `wt-file`): submodules and non-UTF-8 paths are read only (08, ). */
-export function stashablePaths(files: { path: string; submodule?: boolean | null; nonUtf8?: boolean | null }[]): string[] {
+export function stashablePaths(
+  files: { path: string; submodule?: boolean | null; nonUtf8?: boolean | null }[],
+): string[] {
   return files.filter((f) => !f.submodule && !f.nonUtf8).map((f) => f.path);
 }

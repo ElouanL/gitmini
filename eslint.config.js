@@ -19,15 +19,26 @@ const noIpcOutsideIpc = [
 ];
 
 export default ts.config(
-  { ignores: ['dist/**', 'node_modules/**', 'target/**', 'crates/**', 'src-tauri/**', 'tests/**', '.svelte-kit/**', 'src/lib/ipc/types.ts'] },
+  {
+    ignores: [
+      'dist/**', 'node_modules/**', 'target/**', 'crates/**', 'src-tauri/**', 'tests/**', '.svelte-kit/**',
+      'src/lib/ipc/types.ts',
+    ],
+  },
   js.configs.recommended,
   ...ts.configs.recommended,
   ...svelte.configs.recommended,
   {
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
     rules: {
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
-      '@typescript-eslint/consistent-type-imports': ['error', { prefer: 'type-imports', fixStyle: 'inline-type-imports' }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' },
+      ],
+      '@typescript-eslint/consistent-type-imports': [
+        'error',
+        { prefer: 'type-imports', fixStyle: 'inline-type-imports' },
+      ],
       // `{@html}` is forbidden in src/: XSS to a WebView that speaks to a privileged backend.
       'svelte/no-at-html-tags': 'error',
       'no-restricted-imports': ['error', { patterns: [noTauriPlugins, ...noIpcOutsideIpc] }],
@@ -37,25 +48,40 @@ export default ts.config(
         { name: 'EventSource', message: "Events: only in src/lib/ipc/transport.ts." },
         { name: 'XMLHttpRequest', message: "Network calls: only in src/lib/ipc/transport.ts." },
         { name: 'WebSocket', message: "No direct connection: go through src/lib/ipc." },
-        { name: 'open', message: "window.open prohibits: any opening of the URL or file passes through open_external (01 §1)." },
+        {
+          name: 'open',
+          message: "window.open prohibits: any opening of the URL or file passes through open_external (01 §1).",
+        },
       ],
       'no-restricted-properties': [
         'error',
         { object: 'window', property: 'open', message: 'window.open interdit : utiliser open_external (01 §1).' },
         { object: 'globalThis', property: 'open', message: 'window.open interdit : utiliser open_external (01 §1).' },
-        { object: 'location', property: 'assign', message: "Forbidden navigation: the interface never leaves its page (open_external)." },
-        { object: 'location', property: 'replace', message: "Forbidden navigation: the interface never leaves its page (open_external)." },
+        {
+          object: 'location',
+          property: 'assign',
+          message: "Forbidden navigation: the interface never leaves its page (open_external).",
+        },
+        {
+          object: 'location',
+          property: 'replace',
+          message: "Forbidden navigation: the interface never leaves its page (open_external).",
+        },
       ],
       // Drag & drop : Pointer Events only, never the API HTML5 (WebDriver does not drive it).
       'no-restricted-syntax': [
         'error',
         { selector: "Identifier[name='dataTransfer']", message: "HTML5 Drag and Drop prohibited: use Pointer Events." },
         {
-          selector: "AssignmentExpression[left.type='MemberExpression'][left.property.name='href'][left.object.name='location']",
+          selector:
+            "AssignmentExpression[left.type='MemberExpression'][left.property.name='href']" +
+            "[left.object.name='location']",
           message: "Forbidden navigation: the interface never leaves its page (open_external).",
         },
         {
-          selector: "AssignmentExpression[left.type='MemberExpression'][left.property.name='location'][left.object.name='window']",
+          selector:
+            "AssignmentExpression[left.type='MemberExpression'][left.property.name='location']" +
+            "[left.object.name='window']",
           message: "Forbidden navigation: the interface never leaves its page (open_external).",
         },
       ],
@@ -63,7 +89,9 @@ export default ts.config(
   },
   {
     files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
-    languageOptions: { parserOptions: { projectService: false, extraFileExtensions: ['.svelte'], parser: ts.parser, svelteConfig } },
+    languageOptions: {
+      parserOptions: { projectService: false, extraFileExtensions: ['.svelte'], parser: ts.parser, svelteConfig },
+    },
   },
   {
     // Only the ipc folder touches the backend.

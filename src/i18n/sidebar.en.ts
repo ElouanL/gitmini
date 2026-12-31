@@ -17,7 +17,8 @@ export default {
   'sidebar.worktree.lockedTitle': 'Locked',
   'sidebar.worktree.lockedReason': 'Locked: {reason}',
   'sidebar.worktree.missing': 'missing',
-  'sidebar.worktree.missingTitle': 'This folder, or the .git file in it, is gone. "git worktree prune" drops the entry.',
+  'sidebar.worktree.missingTitle':
+    'This folder, or the .git file in it, is gone. "git worktree prune" drops the entry.',
   'sidebar.worktree.op.rebase': 'rebasing',
   'sidebar.worktree.op.merge': 'merging',
   'sidebar.worktree.op.cherry-pick': 'cherry-picking',

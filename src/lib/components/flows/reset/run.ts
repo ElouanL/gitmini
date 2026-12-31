@@ -1,10 +1,10 @@
-// Reset of the current branch on a commit: `reset-dialog` (mode choice), then `branch_reset`. `soft`, `mixed` and `keep`
-// offer the undo; `hard` is not undoable (the dialog says so).
+// Reset of the current branch on a commit: `reset-dialog` (mode choice), then `branch_reset`. `soft`, `mixed` and
+// `keep` offer the undo; `hard` is not undoable (the dialog says so).
 import { t } from '$i18n/index';
 import { trackActivity } from '$lib/activity';
 import { offerUndo } from '$lib/components/flows/undo/offer-undo';
 import { commands } from '$lib/ipc/commands';
-import type { FileStatus } from '$lib/ipc/types';
+import type { FileStatus, UndoKind } from '$lib/ipc/types';
 import { captureStores } from '$lib/stores/context';
 import { activeSession, type Session } from '$lib/stores/session.svelte';
 import { shortOid } from '$lib/format';
@@ -42,7 +42,8 @@ export function runReset(oid: string, owner: Session = activeSession.current): P
       { command: 'branch_reset', data: { oid, mode } },
     );
     if (!res.ok) return false;
-    await offerUndo(t('reset.done', { branch, sha: shortOid(oid) }), ['reset-soft', 'reset-mixed', 'reset-keep'], owner);
+    const effects: UndoKind[] = ['reset-soft', 'reset-mixed', 'reset-keep'];
+    await offerUndo(t('reset.done', { branch, sha: shortOid(oid) }), effects, owner);
     return true;
   })());
 }

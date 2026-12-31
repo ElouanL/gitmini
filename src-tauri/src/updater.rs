@@ -1,6 +1,6 @@
 //! Desktop-only updater. Downloads and restart authority stay outside the WebView.
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -105,7 +105,12 @@ pub fn channel<R: Runtime>(app: &AppHandle<R>) -> String {
     let beta = app
         .try_state::<std::sync::Arc<gitmini_core::AppState>>()
         .is_some_and(|state| {
-            state.settings.lock().unwrap().get("updates.channel") == Some(&Value::from("beta"))
+            // The settings are replaced by whole steps: a panic elsewhere cannot leave them half-written.
+            let settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            settings.get("updates.channel") == Some(&Value::from("beta"))
         });
     if beta { "beta" } else { "stable" }.into()
 }
@@ -141,11 +146,10 @@ pub fn verify_package(bytes: &[u8], signature: &str, key: &str) -> Result<(), Up
 
 impl UpdateState {
     pub fn new(config: Option<&Value>, development: bool, e2e: bool, appimage: bool) -> Self {
+        // No `pubkey` key: the empty key, which the checks below report as an unconfigured or invalid updater.
         let pubkey = config
             .and_then(|c| c["pubkey"].as_str())
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+            .map_or_else(String::new, |key| key.trim().to_owned());
         let endpoints = config.and_then(|c| c["endpoints"].as_array());
         let empty_endpoints = endpoints.is_none_or(Vec::is_empty);
         let reason = if e2e {
@@ -194,12 +198,18 @@ impl UpdateState {
         }
     }
 
+    /// The status is a plain record of independent fields that the UI re-reads on every command: if an edit
+    /// panicked, the next command must still be able to read and correct it, so a poisoned lock is taken back.
+    fn lock_status(&self) -> MutexGuard<'_, UpdateStatus> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn snapshot(&self) -> UpdateStatus {
-        self.status.lock().unwrap().clone()
+        self.lock_status().clone()
     }
 
     pub fn change(&self, edit: impl FnOnce(&mut UpdateStatus)) -> UpdateStatus {
-        let mut status = self.status.lock().unwrap();
+        let mut status = self.lock_status();
         edit(&mut status);
         status.clone()
     }
@@ -207,13 +217,13 @@ impl UpdateState {
     pub fn require_enabled(&self) -> Result<(), UpdateError> {
         let status = self.snapshot();
         if status.enabled {
-            Ok(())
-        } else {
-            Err(UpdateError::new(
-                "UNAVAILABLE",
-                status.reason.unwrap_or_default(),
-            ))
+            return Ok(());
         }
+        // A disabled updater always carries its reason (`new`): the empty message is only a fallback.
+        Err(UpdateError::new(
+            "UNAVAILABLE",
+            status.reason.unwrap_or_default(),
+        ))
     }
 
     pub fn fail(&self, error: UpdateError) -> UpdateError {
@@ -246,18 +256,19 @@ pub fn cleanup<R: Runtime>(app: &AppHandle<R>) {
     crate::logging::flush();
 }
 
-pub fn builder<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::UpdaterBuilder {
+pub fn builder<R: Runtime>(
+    app: &AppHandle<R>,
+) -> tauri_plugin_updater::Result<tauri_plugin_updater::UpdaterBuilder> {
     let builder = app.updater_builder().timeout(Duration::from_secs(30));
     // Beta reads its own manifest. Downgrades stay forbidden: going back to Stable waits for the next stable release.
     let builder = match beta_endpoint(&channel(app), option_env!("GITMINI_UPDATER_BETA_ENDPOINT")) {
-        Some(url) => builder.endpoints(vec![url]).expect("https endpoint"),
+        Some(url) => builder.endpoints(vec![url])?,
         None => builder,
     };
     // same proxy as git and the GitHub API (`network.proxy.*`)
     let proxy = app
         .try_state::<std::sync::Arc<gitmini_core::AppState>>()
-        .map(|state| state.shared.proxy())
-        .unwrap_or_default();
+        .map_or(ProxySetting::System, |state| state.shared.proxy());
     let builder = match proxy {
         ProxySetting::System => builder,
         ProxySetting::None => builder.no_proxy(),
@@ -272,7 +283,7 @@ pub fn builder<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::UpdaterB
         // resources intact so the UI can recover; Windows releases handles on process exit.
         .on_before_exit(crate::logging::flush)
         .restart_after_install(true);
-    builder
+    Ok(builder)
 }
 
 pub fn cache_package(bytes: &[u8]) -> Result<NamedTempFile, UpdateError> {

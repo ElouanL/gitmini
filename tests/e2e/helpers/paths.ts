@@ -61,7 +61,7 @@ export function tauriDriverBinary(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /** Resolve drivers with the harness PATH before a scenario replaces the application's PATH. */
-export function resolveExecutable(name: string, env: NodeJS.ProcessEnv = process.env): string {
+function resolveExecutable(name: string, env: NodeJS.ProcessEnv = process.env): string {
   if (isAbsolute(name) || name.includes('/') || name.includes('\\')) return resolve(name);
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     const candidate = resolve(dir, name);

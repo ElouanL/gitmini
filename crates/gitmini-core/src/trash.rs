@@ -1,18 +1,19 @@
 //! Trash of discarded work: the journal behind `discard_list` and `discard_restore`.
 //!
 //! Every command that throws away the content of a worktree file (`discard_paths`, `discard_hunk`, `resolve_paths`,
-//! `rebase_skip`, `sequencer_skip`, and `discard_restore` when it overwrites a file) first stores that content as a blob
-//! (`write::index::backup_files`, or `write::index::backup_index_blobs` for content that only the index holds). The
-//! blob is unreachable, so on its own only `git fsck --lost-found` can find it again. This module keeps what is needed to
-//! find it by name: the path, the blob and when it happened, one JSON object per line in
+//! `rebase_skip`, `sequencer_skip`, and `discard_restore` when it overwrites a file) first stores that content as a
+//! blob (`write::index::backup_files`, or `write::index::backup_index_blobs` for content that only the index holds).
+//! The blob is unreachable, so on its own only `git fsck --lost-found` can find it again. This module keeps what is
+//! needed to find it by name: the path, the blob and when it happened, one JSON object per line in
 //! `<git_dir>/gitmini/discarded.jsonl`, oldest first.
 //!
-//! - The journal belongs to the worktree (`git_dir` is per worktree), is written under the write lock, and never fails a
-//!   command: the blob is the safety net, the journal is the index to it.
-//! - It is bounded: at most [`MAX_ENTRIES`] entries, none older than [`MAX_AGE_SECS`]. A larger batch (a "discard all"
-//!   over thousands of files) keeps its last entries here; the others stay recoverable with `git fsck --lost-found`.
-//! - Blobs are plain unreachable objects: `git gc` removes them once they are older than `gc.pruneExpire` (two weeks by
-//!   default). The journal does not outlive them: [`discard_list`] only returns entries whose blob still exists.
+//! - The journal belongs to the worktree (`git_dir` is per worktree), is written under the write lock, and never
+//!   fails a command: the blob is the safety net, the journal is the index to it.
+//! - It is bounded: at most [`MAX_ENTRIES`] entries, none older than [`MAX_AGE_SECS`]. A larger batch (a "discard
+//!   all" over thousands of files) keeps its last entries here; the others stay recoverable with
+//!   `git fsck --lost-found`.
+//! - Blobs are plain unreachable objects: `git gc` removes them once they are older than `gc.pruneExpire` (two weeks
+//!   by default). The journal does not outlive them: [`discard_list`] only returns entries whose blob still exists.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -83,8 +84,13 @@ pub struct DiscardListArgs {
     pub repo_id: RepoId,
 }
 
+/// The folder holding the journal.
+fn journal_dir(git_dir: &Path) -> PathBuf {
+    git_dir.join("gitmini")
+}
+
 pub fn journal_path(git_dir: &Path) -> PathBuf {
-    git_dir.join("gitmini").join("discarded.jsonl")
+    journal_dir(git_dir).join("discarded.jsonl")
 }
 
 /// Current time in epoch seconds.
@@ -143,8 +149,8 @@ fn append(git_dir: &Path, new: Vec<DiscardedFile>, now: i64) -> std::io::Result<
 /// Replaces the journal with `out`, atomically.
 fn replace(git_dir: &Path, out: &[u8]) -> std::io::Result<()> {
     let path = journal_path(git_dir);
-    let dir = path.parent().expect("the journal is inside a folder");
-    std::fs::create_dir_all(dir)?;
+    let dir = journal_dir(git_dir);
+    std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!("discarded.jsonl.{}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(out)?;

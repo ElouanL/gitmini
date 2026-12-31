@@ -32,4 +32,6 @@ const key = readFileSync(`${keyPath}.pub`, 'utf8').trim();
 console.log(`Private key saved to ${keyPath}. Back it up securely; do not commit it.`);
 console.log('Set the GitHub Actions variable GITMINI_UPDATER_PUBKEY to:');
 console.log(key);
-console.log('Store the private key and its password in TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.');
+console.log(
+  'Store the private key and its password in TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.',
+);

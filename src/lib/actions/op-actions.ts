@@ -23,33 +23,47 @@ async function finished(kind: RepoOpState['kind'], owner: Session = activeSessio
   if (op.state === null) await undo.toastUndoable(t(`banner.done.${kind}`));
 }
 
-export async function opContinue(ctx: ActionContext): Promise<void> {
+/** Runs the write that moves the operation on. Returns `true` if it succeeded (`am` has nothing to continue). */
+async function continueWrite(ctx: ActionContext, st: RepoOpState, repoId: number): Promise<boolean> {
   const owner = ctx.session;
   const { runWrite } = captureStores(owner);
-  const st = state(ctx);
-  const repoId = ctx.repoId;
-  if (!st || repoId === null) return;
   switch (st.kind) {
     case 'rebase': {
-      const r = await runWrite(t('banner.continue'), ({ opId }) => commands.rebaseContinue({ repoId, opId: opId! }), { long: true, command: 'rebase_continue' });
-      if (r.ok) await finished('rebase', owner);
-      return;
+      const r = await runWrite(
+        t('banner.continue'),
+        ({ opId }) => commands.rebaseContinue({ repoId, opId: opId! }),
+        { long: true, command: 'rebase_continue' },
+      );
+      return r.ok;
     }
     case 'merge': {
       const message = getMergeMessage(st, ctx.repo.head?.branch ?? null, owner);
-      const r = await runWrite(t('banner.continue.merge'), () => commands.mergeContinue({ repoId, message }), { command: 'merge_continue' });
-      if (r.ok) await finished('merge', owner);
-      return;
+      const r = await runWrite(
+        t('banner.continue.merge'),
+        () => commands.mergeContinue({ repoId, message }),
+        { command: 'merge_continue' },
+      );
+      return r.ok;
     }
     case 'cherry-pick':
     case 'revert': {
-      const r = await runWrite(t('banner.continue'), () => commands.sequencerContinue({ repoId }), { command: 'sequencer_continue' });
-      if (r.ok) await finished(st.kind, owner);
-      return;
+      const r = await runWrite(
+        t('banner.continue'),
+        () => commands.sequencerContinue({ repoId }),
+        { command: 'sequencer_continue' },
+      );
+      return r.ok;
     }
     case 'am':
-      return;
+      return false;
   }
+}
+
+async function opContinue(ctx: ActionContext): Promise<void> {
+  const st = state(ctx);
+  const repoId = ctx.repoId;
+  if (!st || repoId === null) return;
+  if (await continueWrite(ctx, st, repoId)) await finished(st.kind, ctx.session);
 }
 
 export function abortMessage(st: RepoOpState): string {
@@ -69,7 +83,7 @@ export function abortMessage(st: RepoOpState): string {
   }
 }
 
-export async function opAbort(ctx: ActionContext): Promise<void> {
+async function opAbort(ctx: ActionContext): Promise<void> {
   const owner = ctx.session;
   const { runWrite } = captureStores(owner);
   const st = state(ctx);

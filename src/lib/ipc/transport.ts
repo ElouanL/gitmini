@@ -1,8 +1,8 @@
 // Transport IPC: single file (with commands.ts, events.ts and dialog.ts) that speaks outside the WebView.
 //
-// - in the Tauri app (`window.__TAURI_INTERNALS__` present): `invoke` / `listen` from @tauri-apps/api;
-// - if not (normal navigator, dev): bridge HTTP `POST /__gitmini/invoke/<command>` + SSE `GET /__gitmini/events`;
-// - in test or `?mock=1`: transport injected by `setTransport`.
+// In the Tauri app (`window.__TAURI_INTERNALS__` present) it uses `invoke` / `listen` from @tauri-apps/api.
+// Otherwise (normal browser, dev) it goes through the HTTP bridge: `POST /__gitmini/invoke/<command>` and the
+// SSE stream `GET /__gitmini/events`. In tests or with `?mock=1`, the transport is injected by `setTransport`.
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { emit as tauriEmit, listen as tauriListen } from '@tauri-apps/api/event';
 import type { AppError, ErrorCode } from './types';
@@ -36,6 +36,15 @@ export function isAppError(x: unknown): x is AppError {
   return typeof o.code === 'string' && ERROR_CODES.has(o.code) && typeof o.message === 'string';
 }
 
+/** `JSON.parse`, or `undefined` for a text that is not JSON. */
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Normalizes any rejection in `AppError`. An error that is not in the catalogue (panic JS, HTTP bridge unattainable...)
  * becomes `GIT_FAILED`: the catalog is closed and the error is never swallowed.
@@ -43,12 +52,8 @@ export function isAppError(x: unknown): x is AppError {
 export function toAppError(e: unknown): AppError {
   if (isAppError(e)) return e;
   if (typeof e === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(e);
-      if (isAppError(parsed)) return parsed;
-    } catch {
-      /* no JSON */
-    }
+    const parsed = tryParseJson(e);
+    if (isAppError(parsed)) return parsed;
     return { code: 'GIT_FAILED', message: e, details: {} };
   }
   if (e instanceof Error) return { code: 'GIT_FAILED', message: e.message, details: {} };
@@ -57,7 +62,7 @@ export function toAppError(e: unknown): AppError {
 
 // ── Transport Tauri
 
-export const tauriTransport: Transport = {
+const tauriTransport: Transport = {
   kind: 'tauri',
   async invoke(command, args) {
     try {
@@ -93,7 +98,9 @@ export const httpTransport: Transport = {
         body: JSON.stringify(args ?? {}),
       });
     } catch (e) {
-      throw { code: 'NETWORK', message: `Unreachable development bridge (${String(e)})`, details: {} } satisfies AppError;
+      throw {
+        code: 'NETWORK', message: `Unreachable development bridge (${String(e)})`, details: {},
+      } satisfies AppError;
     }
     const text = await res.text();
     let body: unknown = null;
@@ -106,7 +113,9 @@ export const httpTransport: Transport = {
     }
     if (res.ok) return body;
     if (isAppError(body)) throw body;
-    throw { code: 'GIT_FAILED', message: `Development bridge : HTTP ${res.status}`, details: { body } } satisfies AppError;
+    throw {
+      code: 'GIT_FAILED', message: `Development bridge : HTTP ${res.status}`, details: { body },
+    } satisfies AppError;
   },
   listen(event, handler) {
     const es = sharedEventSource();

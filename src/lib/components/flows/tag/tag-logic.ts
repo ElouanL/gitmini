@@ -7,7 +7,9 @@ import { normalizeBranchInput, validateBranchName, type BranchNameProblem } from
 /** A tag name follows the same ref-format rules as a branch name: spaces typed become `-`. */
 export const normalizeTagInput = normalizeBranchInput;
 
-/** `null` if the name is accepted, otherwise the first rule it breaks. An empty name is `empty` (nothing to display). */
+/**
+ * `null` if the name is accepted, otherwise the first rule it breaks. An empty name is `empty` (nothing to display).
+ */
 export const validateTagName = (name: string): BranchNameProblem | null => validateBranchName(name);
 
 /** Message of a local problem. `null` for an empty name. */
@@ -26,7 +28,8 @@ export function tagConflict(name: string, tags: readonly Pick<TagInfo, 'name'>[]
 }
 
 export function conflictMessage(name: string, conflict: TagConflict): string {
-  return conflict.kind === 'exists' ? t('tags.name.exists', { name }) : t('tags.name.blockedBy', { name, blockedBy: conflict.blockedBy });
+  if (conflict.kind === 'exists') return t('tags.name.exists', { name });
+  return t('tags.name.blockedBy', { name, blockedBy: conflict.blockedBy });
 }
 
 /** Message for the backend's `ALREADY_EXISTS { what: "tag" }`. */
@@ -37,7 +40,9 @@ export function existsErrorMessage(name: string, details: Record<string, unknown
 
 export type PushPlan = { kind: 'none' } | { kind: 'single'; remote: string } | { kind: 'choose'; remote: string };
 
-/** Where a tag goes: nowhere without a remote, straight to the only one, otherwise the user chooses (`origin` first). */
+/**
+ * Where a tag goes: nowhere without a remote, straight to the only one, otherwise the user chooses (`origin` first).
+ */
 export function planTagPush(remotes: readonly Pick<RemoteInfo, 'name'>[]): PushPlan {
   if (remotes.length === 0) return { kind: 'none' };
   if (remotes.length === 1) return { kind: 'single', remote: remotes[0]!.name };

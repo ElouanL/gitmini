@@ -5,8 +5,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  artifactNames, compareVersions, configuration, shouldWriteBeta, publicKey, replaceSignature, resignAll, verifySignature, validateManifest,
+  artifactNames, compareVersions, configuration, shouldWriteBeta, publicKey, releaseVersion, replaceSignature, resignAll,
+  verifySignature, validateManifest,
 } from './updater-release.mjs';
+
+// What `validateManifest` expects of a release built from tag v0.1.0 of test/gitmini.
+const expected = (pubkey) => ({ version: '0.1.0', pubkey, repo: 'test/gitmini', tag: 'v0.1.0' });
 
 function signer() {
   const pair = generateKeyPairSync('ed25519');
@@ -65,7 +69,7 @@ test('manifest validates every signed platform and rejects missing, mismatched o
       platforms[target] = { url: 'https://github.com/test/gitmini/releases/download/v0.1.0/' + name, signature };
     }
     const manifest = { version: '0.1.0', platforms };
-    const check = (m) => validateManifest(m, dir, '0.1.0', key.pubkey, 'test/gitmini', 'v0.1.0');
+    const check = (m) => validateManifest(m, dir, expected(key.pubkey));
     check(manifest);
     const { 'linux-x86_64': _linux, ...withoutLinux } = platforms;
     check({ ...manifest, platforms: withoutLinux });
@@ -106,7 +110,7 @@ test('manifest verifies installer-specific entries produced by tauri-action, inc
       if (installer !== 'deb') platforms[target] = platform;
     }
     const manifest = { version: '0.1.0', platforms };
-    const check = (m) => validateManifest(m, dir, '0.1.0', key.pubkey, 'test/gitmini', 'v0.1.0');
+    const check = (m) => validateManifest(m, dir, expected(key.pubkey));
     check(manifest);
     assert.throws(() => check({ ...manifest, platforms: { ...platforms,
       'darwin-aarch64-app': platforms['linux-x86_64-appimage'] } }), /Unexpected artifact type/);
@@ -150,10 +154,10 @@ test('re-signing an Authenticode-signed installer updates every manifest entry f
     }
     writeFileSync(join(dir, name), signed);
     writeFileSync(join(dir, name + '.sig'), signature + '\n');
-    validateManifest(manifest, dir, '0.1.0', key.pubkey, 'test/gitmini', 'v0.1.0');
+    validateManifest(manifest, dir, expected(key.pubkey));
     // A stale signature (computed before Authenticode signing) is rejected.
     manifest.platforms['windows-x86_64'].signature = unsigned;
-    assert.throws(() => validateManifest(manifest, dir, '0.1.0', key.pubkey, 'test/gitmini', 'v0.1.0'), /differs from the asset/);
+    assert.throws(() => validateManifest(manifest, dir, expected(key.pubkey)), /differs from the asset/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -186,7 +190,7 @@ test('re-signing replaces every throwaway build signature with the release key, 
       writeFileSync(join(dir, file + '.sig'), signature);
       manifest.platforms[target] = { url: url(file), signature };
     }
-    const check = () => validateManifest(manifest, dir, '0.1.0', release.pubkey, 'test/gitmini', 'v0.1.0');
+    const check = () => validateManifest(manifest, dir, expected(release.pubkey));
     // As built: the manifest is coherent but signed with a key the application does not trust.
     assert.throws(check, /different public key/);
     const names = artifactNames(manifest);
@@ -222,4 +226,25 @@ test('the beta channel manifest only moves forward', () => {
   assert.equal(compareVersions('1.0.0-beta.2', '1.0.0-beta.11'), -1);
   assert.equal(compareVersions('1.0.0-1', '1.0.0-a'), -1);
   assert.throws(() => compareVersions('1.0', '1.0.0'), /Invalid version/);
+});
+
+test('the release version comes from the workspace and must match package.json and be semver', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gitmini-updater-version-'));
+  const write = (cargoVersion, npmVersion) => {
+    writeFileSync(join(dir, 'Cargo.toml'),
+      `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "${cargoVersion}"\n\n[workspace.dependencies]\nversion = "9.9.9"\n`);
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'gitmini', version: npmVersion }));
+  };
+  try {
+    write('0.4.0', '0.4.0');
+    assert.equal(releaseVersion(dir), '0.4.0');
+    write('0.4.0-beta.1', '0.4.0-beta.1');
+    assert.equal(releaseVersion(dir), '0.4.0-beta.1');
+    write('0.4.0', '0.3.0');
+    assert.throws(() => releaseVersion(dir), /versions must match/);
+    write('0.4', '0.4');
+    assert.throws(() => releaseVersion(dir), /semver workspace version/);
+    writeFileSync(join(dir, 'Cargo.toml'), '[package]\nversion = "0.4.0"\n');
+    assert.throws(() => releaseVersion(dir), /semver workspace version/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -235,7 +235,7 @@
   // Selected lines: the actions of the hunk header and the keys act on them.
   function pick(hunkIndex: number, line: number, mods: PickMods): void {
     if (!diff || !canHunk) return;
-    lineSel = pickLine(lineSel, diff.hunks, hunkIndex, line, mods);
+    lineSel = pickLine(lineSel, diff.hunks, { hunk: hunkIndex, line }, mods);
     focusedHunk = hunkIndex;
   }
 

@@ -46,11 +46,12 @@ pub fn identity_missing(git: &gix::Repository, author_needed: bool) -> bool {
             .filter(|v| !v.is_empty())
     };
     let resolved = |role: &str| {
-        let upper = role.to_ascii_uppercase();
-        let name = env(&format!("GIT_{upper}_NAME"))
+        // `GIT_<ROLE>_<FIELD>`, e.g. `GIT_AUTHOR_NAME`.
+        let var = |field: &str| env(&format!("GIT_{}_{field}", role.to_ascii_uppercase()));
+        let name = var("NAME")
             .or_else(|| cfg(&format!("{role}.name")))
             .or_else(|| cfg("user.name"));
-        let email = env(&format!("GIT_{upper}_EMAIL"))
+        let email = var("EMAIL")
             .or_else(|| cfg(&format!("{role}.email")))
             .or_else(|| cfg("user.email"))
             .or_else(|| if config_only { None } else { env("EMAIL") });

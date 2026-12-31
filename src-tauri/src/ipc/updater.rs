@@ -50,7 +50,7 @@ pub async fn app_update_check<R: Runtime>(
     });
     let result = async {
         let update = updater::builder(&app)
-            .build()
+            .and_then(|builder| builder.build())
             .map_err(|e| UpdateError::plugin(e, "CHECK"))?
             .check()
             .await
@@ -192,20 +192,22 @@ pub async fn app_update_install<R: Runtime>(
         }
         return Err(state.fail(error));
     }
-    // Windows' installer exits the app itself. On other platforms the new binary needs a relaunch.
-    #[cfg(not(windows))]
-    {
-        tauri::async_runtime::spawn_blocking(move || {
-            updater::cleanup(&app);
-            app.restart();
-        })
-        .await
-        .map_err(|e| state.fail(UpdateError::new("INSTALL", e.to_string())))?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        let _ = app;
-        Ok(())
-    }
+    relaunch(app, &state).await
+}
+
+/// Windows' installer exits the app itself. On other platforms the new binary needs a relaunch.
+#[cfg(not(windows))]
+async fn relaunch<R: Runtime>(app: AppHandle<R>, state: &UpdateState) -> Result<(), UpdateError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::cleanup(&app);
+        app.restart();
+    })
+    .await
+    .map_err(|e| state.fail(UpdateError::new("INSTALL", e.to_string())))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn relaunch<R: Runtime>(_app: AppHandle<R>, _state: &UpdateState) -> Result<(), UpdateError> {
+    Ok(())
 }

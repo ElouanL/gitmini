@@ -137,7 +137,9 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/git-${{ matrix.git }}
-          key: git-${{ matrix.git }}-${{ steps.git-ref.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-git-from-source.sh') }}
+          key: >-
+            git-${{ matrix.git }}-${{ steps.git-ref.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}-${{
+            hashFiles('scripts/install-git-from-source.sh') }}
       - name: Compiler git ${{ matrix.git }}
         env:
           GIT_SHA: ${{ steps.git-ref.outputs.sha }}
@@ -489,19 +491,27 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS);
             const failed = Object.entries(needs).filter(([, v]) => v.result === 'failure').map(([k]) => k);
             const url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const date = new Date().toISOString().slice(0, 10);
+            const names = failed.map((j) => `\`${j}\``).join(', ');
             const body = [
-              `Nightly run on ${new Date().toISOString().slice(0, 10)} failed: ${failed.map((j) => `\`${j}\``).join(', ')}.`,
+              `Nightly run on ${date} failed: ${names}.`,
               '',
               `Run: ${url}`,
               '',
-              'Artifacts (screenshots, logs, repository archive, video, perf-results) are attached to the run for 14 days.',
+              'Artifacts (screenshots, logs, repository archive, video, perf-results) '
+                + 'are attached to the run for 14 days.',
             ].join('\n');
             try {
               await github.rest.issues.getLabel({ owner, repo, name: label });
             } catch {
-              await github.rest.issues.createLabel({ owner, repo, name: label, color: 'b60205', description: 'Job failure nightly' });
+              await github.rest.issues.createLabel({
+                owner, repo, name: label, color: 'b60205', description: 'Job failure nightly',
+              });
             }
-            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, labels: label, state: 'open', per_page: 10 });
+            const open = await github.paginate(
+              github.rest.issues.listForRepo,
+              { owner, repo, labels: label, state: 'open', per_page: 10 },
+            );
             if (open.length > 0) {
               await github.rest.issues.createComment({ owner, repo, issue_number: open[0].number, body });
             } else {

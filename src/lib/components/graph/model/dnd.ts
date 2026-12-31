@@ -1,10 +1,11 @@
-// Branch slider ref → ref : state machine PURE (Pointer Events, never HTML5 DnD) and input calculation
-// The effects (phantom, pointer capture, auto scrolling) are in `dnd-controller.ts`.
+// Branch drag and drop, ref to ref: a PURE state machine (Pointer Events, never HTML5 DnD) and the input
+// calculations. The effects (ghost, pointer capture, auto scrolling) live in `dnd-controller.ts`.
 
 /** Moving threshold (px) before a support becomes a drag. */
 export const DRAG_THRESHOLD = 4;
 /** Distance to the edge of the graph (px) under which the automatic scrolling starts. */
 export const EDGE_ZONE = 40;
+/** Fastest automatic scroll speed (px per frame), reached right at the edge. */
 export const MAX_AUTOSCROLL = 24;
 
 export interface DragRef {
@@ -52,7 +53,11 @@ export interface DropOptions {
  * repository menu entries: "Rebase `src` on `dst`" if `src` is local; "Merge `src` in `dst`" if `dst` is
  * local ET is the current branch. In HEAD removed only the rebase input can appeal.
  */
-export function dropOptions(src: DragRef, dst: DragRef, head: { branch: string | null; detached: boolean }): DropOptions {
+export function dropOptions(
+  src: DragRef,
+  dst: DragRef,
+  head: { branch: string | null; detached: boolean },
+): DropOptions {
   const rebase = src.kind === "local";
   const merge = dst.kind === "local" && !head.detached && head.branch !== null && head.branch === dst.name;
   return { rebase, merge, none: !rebase && !merge };
@@ -61,7 +66,9 @@ export function dropOptions(src: DragRef, dst: DragRef, head: { branch: string |
 /** Automatic scroll speed (px/frame, negative up) when the pointer is near a edge, proportional. */
 export function autoScrollSpeed(y: number, top: number, bottom: number): number {
   if (y < top + EDGE_ZONE) return -Math.ceil((MAX_AUTOSCROLL * Math.min(EDGE_ZONE, top + EDGE_ZONE - y)) / EDGE_ZONE);
-  if (y > bottom - EDGE_ZONE) return Math.ceil((MAX_AUTOSCROLL * Math.min(EDGE_ZONE, y - (bottom - EDGE_ZONE))) / EDGE_ZONE);
+  if (y > bottom - EDGE_ZONE) {
+    return Math.ceil((MAX_AUTOSCROLL * Math.min(EDGE_ZONE, y - (bottom - EDGE_ZONE))) / EDGE_ZONE);
+  }
   return 0;
 }
 
@@ -75,13 +82,21 @@ export type DragState =
 
 export const IDLE: DragState = { phase: 'idle' };
 
-export function press(s: DragState, src: DragRef, pointerId: number, x: number, y: number, allowed: boolean): DragState {
+/** A pointer and where it is, in client coordinates. */
+export interface PointerPoint {
+  pointerId: number;
+  x: number;
+  y: number;
+}
+
+export function press(s: DragState, src: DragRef, at: PointerPoint, allowed: boolean): DragState {
   if (!allowed || s.phase === 'pressed' || s.phase === 'dragging') return s;
-  return { phase: 'pressed', src, pointerId, x0: x, y0: y };
+  return { phase: 'pressed', src, pointerId: at.pointerId, x0: at.x, y0: at.y };
 }
 
 /** `targetAt`: target under pointer (already solved by controller), `null` off target. */
-export function move(s: DragState, pointerId: number, x: number, y: number, targetAt: DragRef | null): DragState {
+export function move(s: DragState, at: PointerPoint, targetAt: DragRef | null): DragState {
+  const { pointerId, x, y } = at;
   if (s.phase === 'pressed' && s.pointerId === pointerId) {
     if (!exceedsThreshold(x - s.x0, y - s.y0)) return s;
     return { phase: 'dragging', src: s.src, pointerId, x, y, target: isValidTarget(s.src, targetAt) ? targetAt : null };
@@ -92,11 +107,11 @@ export function move(s: DragState, pointerId: number, x: number, y: number, targ
   return s;
 }
 
-/** Release: a support without drag is just a click (return to `idle`); a repository without target cancels without effect. */
-export function release(s: DragState, pointerId: number, x: number, y: number, targetAt: DragRef | null): DragState {
-  if (s.phase === 'pressed' && s.pointerId === pointerId) return IDLE;
-  if (s.phase === 'dragging' && s.pointerId === pointerId) {
-    return isValidTarget(s.src, targetAt) ? { phase: 'dropped', src: s.src, dst: targetAt, x, y } : IDLE;
+/** Release: a press without a drag is just a click (back to `idle`); a drop without a target has no effect. */
+export function release(s: DragState, at: PointerPoint, targetAt: DragRef | null): DragState {
+  if (s.phase === 'pressed' && s.pointerId === at.pointerId) return IDLE;
+  if (s.phase === 'dragging' && s.pointerId === at.pointerId) {
+    return isValidTarget(s.src, targetAt) ? { phase: 'dropped', src: s.src, dst: targetAt, x: at.x, y: at.y } : IDLE;
   }
   return s;
 }

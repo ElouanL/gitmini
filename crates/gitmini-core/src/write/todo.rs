@@ -87,6 +87,13 @@ struct Group {
 }
 
 impl Group {
+    fn new(head: usize) -> Self {
+        Self {
+            head,
+            members: Vec::new(),
+        }
+    }
+
     /// Group final message: the DERNIER member, absent if empty.
     fn final_message<'a>(&self, items: &'a [TodoItem]) -> Option<&'a str> {
         let last = *self.members.last()?;
@@ -110,86 +117,107 @@ fn amend_exec(quoted: &str) -> String {
     )
 }
 
-/// Translates the list into todo (one line per item, complete oids, selected order) according to the table of
+/// Translates the list into todo (one line per item, complete oids, selected order).
 ///
 /// `dir` is the temporary folder `$TMP/gitmini-<opId>/`: it is not affected, only cited in the `exec`.
 /// The list must have passed [`validate`]; a list starting with a `squash` is tolerated (the first item
 /// no `drop` is then treated as a `pick`).
 pub fn build(items: &[TodoItem], dir: &Path) -> TodoPlan {
-    let mut groups: Vec<Group> = Vec::new();
-    // Group index of each item (None for drop).
-    let mut group_of: Vec<Option<usize>> = vec![None; items.len()];
-    for (idx, item) in items.iter().enumerate() {
-        match item.action {
-            TodoAction::Drop => {}
-            TodoAction::Pick | TodoAction::Reword => {
-                groups.push(Group {
-                    head: idx,
-                    members: Vec::new(),
-                });
-                group_of[idx] = Some(groups.len() - 1);
-            }
-            TodoAction::Squash | TodoAction::Fixup => match groups.last_mut() {
-                Some(g) => {
-                    g.members.push(idx);
-                    group_of[idx] = Some(groups.len() - 1);
-                }
-                None => {
-                    groups.push(Group {
-                        head: idx,
-                        members: Vec::new(),
-                    });
-                    group_of[idx] = Some(groups.len() - 1);
-                }
-            },
-        }
-    }
-
+    let (groups, group_of) = group_items(items);
     let dir = dir.to_string_lossy().replace('\\', "/");
-    let dir = dir.trim_end_matches('/');
-    let mut todo = String::new();
-    let mut messages: Vec<MessageFile> = Vec::new();
-    let mut exec_for = |content: &str, todo: &mut String| {
-        let name = format!("msg-{}", messages.len() + 1);
-        todo.push_str(&amend_exec(&sh_quote(&format!("{dir}/{name}"))));
-        messages.push(MessageFile {
-            name,
-            content: content.to_string(),
-        });
+    let mut out = TodoWriter {
+        dir: dir.trim_end_matches('/').to_string(),
+        todo: String::new(),
+        messages: Vec::new(),
     };
 
     for (idx, item) in items.iter().enumerate() {
         let oid = &item.oid;
         let Some(gi) = group_of[idx] else {
-            todo.push_str(&format!("drop {oid}\n"));
+            out.line("drop", oid);
             continue;
         };
         let group = &groups[gi];
         let final_message = group.final_message(items);
         if group.head == idx {
-            todo.push_str(&format!("pick {oid}\n"));
+            out.line("pick", oid);
             // A final group message replaces the top word: one `exec`, after the last member.
             if item.action == TodoAction::Reword
                 && final_message.is_none()
                 && let Some(m) = item.message.as_deref()
             {
-                exec_for(m, &mut todo);
+                out.exec_for(m);
             }
         } else {
-            let verb = match (final_message.is_some(), item.action) {
-                (true, _) => "fixup",
-                (false, TodoAction::Squash) => "squash",
-                (false, _) => "fixup",
-            };
-            todo.push_str(&format!("{verb} {oid}\n"));
+            out.line(member_verb(final_message.is_some(), item.action), oid);
             if let Some(m) = final_message
                 && group.members.last() == Some(&idx)
             {
-                exec_for(m, &mut todo);
+                out.exec_for(m);
             }
         }
     }
-    TodoPlan { todo, messages }
+    TodoPlan {
+        todo: out.todo,
+        messages: out.messages,
+    }
+}
+
+/// Splits the items into groups, and gives the group of each item (`None` for a `drop`).
+fn group_items(items: &[TodoItem]) -> (Vec<Group>, Vec<Option<usize>>) {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group_of: Vec<Option<usize>> = vec![None; items.len()];
+    for (idx, item) in items.iter().enumerate() {
+        match item.action {
+            TodoAction::Drop => continue,
+            TodoAction::Pick | TodoAction::Reword => groups.push(Group::new(idx)),
+            TodoAction::Squash | TodoAction::Fixup => match groups.last_mut() {
+                Some(g) => g.members.push(idx),
+                None => groups.push(Group::new(idx)),
+            },
+        }
+        group_of[idx] = Some(groups.len() - 1);
+    }
+    (groups, group_of)
+}
+
+/// The word of a `squash`/`fixup` line: with a final group message the members are all `fixup` (the message is
+/// set by the group's `exec`), without one each keeps its own word.
+fn member_verb(group_has_final_message: bool, action: TodoAction) -> &'static str {
+    match (group_has_final_message, action) {
+        (true, _) => "fixup",
+        (false, TodoAction::Squash) => "squash",
+        (false, _) => "fixup",
+    }
+}
+
+/// The todo text and the message files being produced.
+struct TodoWriter {
+    /// The temporary folder, with `/` separators and no trailing one.
+    dir: String,
+    todo: String,
+    messages: Vec<MessageFile>,
+}
+
+impl TodoWriter {
+    /// One line: `<verb> <oid>`.
+    fn line(&mut self, verb: &str, oid: &str) {
+        self.todo.push_str(verb);
+        self.todo.push(' ');
+        self.todo.push_str(oid);
+        self.todo.push('\n');
+    }
+
+    /// An `exec` line that sets `content` as the message of the commit just played, with its message file.
+    fn exec_for(&mut self, content: &str) {
+        let name = format!("msg-{}", self.messages.len() + 1);
+        let quoted = sh_quote(&format!("{}/{name}", self.dir));
+        self.todo.push_str(&amend_exec(&quoted));
+        self.messages.push(MessageFile {
+            name,
+            content: content.to_string(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -213,9 +241,16 @@ mod tests {
         PathBuf::from("/tmp/gitmini-op-1")
     }
 
+    /// The todo and the message files, with the oids and the `exec` lines abbreviated (the exact text of an `exec`
+    /// is pinned by `amend_exec_runs_the_commit_msg_hook_then_amends`; a line that is not the expected one stays
+    /// visible in the snapshot).
     fn render(items: &[TodoItem]) -> String {
         let plan = build(items, &dir());
         let mut out = plan.todo.clone();
+        for n in 1..=2 {
+            let quoted = sh_quote(&format!("{}/msg-{n}", dir().display()));
+            out = out.replace(&amend_exec(&quoted), &format!("<exec msg-{n}>\n"));
+        }
         for m in &plan.messages {
             out.push_str(&format!("--- {} ---\n{}\n", m.name, m.content));
         }
@@ -224,6 +259,15 @@ mod tests {
             .replace(&oid(3), "<3>")
             .replace(&oid(4), "<4>")
             .replace(&oid(5), "<5>")
+    }
+
+    #[test]
+    fn amend_exec_runs_the_commit_msg_hook_then_amends() {
+        assert_eq!(
+            amend_exec("'/work/msg-1'"),
+            "exec h=\"$(git rev-parse --git-path hooks/commit-msg)\" && { test ! -x \"$h\" || \"$h\" '/work/msg-1'; } \
+             && git commit --amend --only --no-verify --cleanup=whitespace -F '/work/msg-1'\n"
+        );
     }
 
     #[test]
@@ -249,7 +293,7 @@ mod tests {
         insta::assert_snapshot!(s, @r#"
         pick <1>
         pick <2>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-1'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-1'
+        <exec msg-1>
         --- msg-1 ---
         C: renamed
 
@@ -275,10 +319,10 @@ mod tests {
         pick <1>
         fixup <2>
         fixup <3>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-1'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-1'
+        <exec msg-1>
         pick <4>
         pick <5>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-2'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-2'
+        <exec msg-2>
         --- msg-1 ---
         A: adds a.txt
 
@@ -339,7 +383,7 @@ mod tests {
         insta::assert_snapshot!(s, @r#"
         pick <1>
         fixup <2>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-1'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-1'
+        <exec msg-1>
         --- msg-1 ---
         final
         "#);
@@ -353,7 +397,7 @@ mod tests {
         ]);
         insta::assert_snapshot!(s, @r#"
         pick <1>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-1'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-1'
+        <exec msg-1>
         squash <2>
         --- msg-1 ---
         head
@@ -372,7 +416,7 @@ mod tests {
         pick <1>
         drop <2>
         fixup <3>
-        exec h="$(git rev-parse --git-path hooks/commit-msg)" && { test ! -x "$h" || "$h" '/tmp/gitmini-op-1/msg-1'; } && git commit --amend --only --no-verify --cleanup=whitespace -F '/tmp/gitmini-op-1/msg-1'
+        <exec msg-1>
         drop <4>
         --- msg-1 ---
         fin

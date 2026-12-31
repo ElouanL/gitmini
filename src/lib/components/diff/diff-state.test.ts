@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { eventAffectsDiff, hunkActionsAllowed, sameDiff } from './diff-state';
-import { fileDiff, hunk } from '../wt/__tests__/helpers';
+import { diffChangeGone, eventAffectsDiff, hunkActionsAllowed, sameDiff } from './diff-state';
+import { file, fileDiff, hunk } from '../wt/__tests__/helpers';
 
 describe('sameDiff', () => {
   const a = fileDiff({ hash: 'h', hunks: [hunk([['add', 'x', null, 1]])], stats: { added: 1, removed: 0 } });
@@ -76,5 +76,27 @@ describe('hunkActionsAllowed', () => {
     expect(hunkActionsAllowed(text, 'unstaged', true)).toBe(false);
     expect(hunkActionsAllowed({ ...text, hunks: [] }, 'unstaged', false)).toBe(false);
     expect(hunkActionsAllowed(null, 'unstaged', false)).toBe(false);
+  });
+});
+
+describe('diffChangeGone', () => {
+  it("a worktree diff is gone when its file left the status or lost that side's change", () => {
+    expect(diffChangeGone({ kind: 'staged' }, undefined)).toBe(true);
+    expect(diffChangeGone({ kind: 'unstaged' }, undefined)).toBe(true);
+    expect(diffChangeGone({ kind: 'staged' }, file('a', { unstaged: 'modified' }))).toBe(true);
+    expect(diffChangeGone({ kind: 'unstaged' }, file('a', { staged: 'modified' }))).toBe(true);
+    expect(diffChangeGone({ kind: 'conflict', view: 'markers' }, file('a', { staged: 'modified' }))).toBe(true);
+  });
+
+  it('it stays while that side still has a change', () => {
+    expect(diffChangeGone({ kind: 'staged' }, file('a', { staged: 'added' }))).toBe(false);
+    expect(diffChangeGone({ kind: 'unstaged' }, file('a', { unstaged: 'modified' }))).toBe(false);
+    expect(diffChangeGone({ kind: 'conflict', view: 'markers' }, file('a', { conflict: 'both-modified' }))).toBe(false);
+  });
+
+  it('a commit, a range or a stash does not depend on the status', () => {
+    expect(diffChangeGone({ kind: 'commit', oid: 'a'.repeat(40), parent: null }, undefined)).toBe(false);
+    expect(diffChangeGone({ kind: 'range', from: 'a', to: 'b' }, undefined)).toBe(false);
+    expect(diffChangeGone({ kind: 'stash', oid: 'a'.repeat(40), part: 'index' }, undefined)).toBe(false);
   });
 });

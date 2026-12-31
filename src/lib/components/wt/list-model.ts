@@ -1,6 +1,6 @@
 // `wt-panel` List Template (05 "Status"): `StatusSnapshot` partition in conflict / no staged / staged,
 // line labels, scripts allowed. Pure functions, tested.
-import type { ChangeKind, ConflictKind, FileStatus } from '$lib/ipc/types';
+import type { ChangeKind, FileStatus } from '$lib/ipc/types';
 
 export type ListSide = 'conflict' | 'unstaged' | 'staged';
 
@@ -29,7 +29,7 @@ export function partition(files: readonly FileStatus[]): Partitioned {
 
 /** Submodule or path no UTF-8: read only, no script is proposed (, ). */
 export function isReadonly(f: FileStatus): boolean {
-  return f.submodule === true || f.nonUtf8 === true;
+  return Boolean(f.submodule || f.nonUtf8);
 }
 
 /** Can stage, unstage or cancel this file from the IU? (Never a conflict: we mark it as solved). */
@@ -42,13 +42,16 @@ export function resolvable(files: readonly FileStatus[]): FileStatus[] {
   return files.filter((f) => f.conflict !== null && f.conflict !== undefined && !isReadonly(f));
 }
 
-/** The menu entries "Take ours / theirs" apply to exactly these files: all conflicted, and at least one with a side to take. */
+/** The menu entries "Take ours / theirs" apply to exactly these files: all conflicted, one at least with a side. */
 export function offersSides(files: readonly FileStatus[]): boolean {
-  return files.length > 0 && resolvable(files).length === files.length && files.some((f) => f.conflict !== 'both-deleted');
+  const allResolvable = resolvable(files).length === files.length;
+  return files.length > 0 && allResolvable && files.some((f) => f.conflict !== 'both-deleted');
 }
 
 export function changeOf(f: FileStatus, side: ListSide): ChangeKind | null {
-  return side === 'staged' ? f.staged : side === 'unstaged' ? f.unstaged : null;
+  if (side === 'staged') return f.staged;
+  if (side === 'unstaged') return f.unstaged;
+  return null;
 }
 
 export const CHANGE_LETTER: Record<ChangeKind, string> = {
@@ -99,13 +102,4 @@ export function stageableTracked(files: readonly FileStatus[]): FileStatus[] {
 
 export function unstageable(files: readonly FileStatus[]): FileStatus[] {
   return files.filter((f) => f.staged !== null && f.staged !== undefined && isWritable(f));
-}
-
-export function conflictIsDeletedOrAdded(kind: ConflictKind | null | undefined): boolean {
-  return kind !== null && kind !== undefined && /^(added|deleted)-by-/.test(kind);
-}
-
-/** `wt-conflict-list[data-kind]`: `RepoOpState.kind`, or `none` without operation (application conflict of stash). */
-export function conflictListKind(opKind: string | null | undefined): string {
-  return opKind ?? 'none';
 }

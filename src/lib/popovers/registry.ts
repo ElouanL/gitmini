@@ -3,10 +3,6 @@
 // The component receives `{ close }` in props, plus those given at the opening.
 import { toLazy, type Loadable, type LazyComponent } from '../lazy.svelte';
 
-export interface PopoverProps {
-  close: () => void;
-}
-
 const popovers = new Map<string, LazyComponent>();
 
 export function registerPopover(id: string, source: Loadable): () => void {

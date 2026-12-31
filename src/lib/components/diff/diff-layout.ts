@@ -9,7 +9,8 @@ export const LINE_HEIGHT = 20;
 export const HEADER_HEIGHT = 26;
 /** A longer line is truncated with the display ("... (N characters)"; the backend patch uses the full text. */
 export const MAX_LINE_CHARS = 2000;
-export const TAB_COLUMNS = 4;
+const TAB_COLUMNS = 4;
+const BYTES_PER_UNIT = 1024;
 
 export interface HunkRow {
   type: 'hunk';
@@ -43,7 +44,7 @@ export function isConflictMarker(text: string): boolean {
   return MARKER_RE.test(text);
 }
 
-/** Text to display for a line of the diff. The `\r` of a CRLF is kept by the backend (accurate patch) but never displayed. */
+/** Text to display for a line of the diff. The `\r` of a CRLF is kept by the backend (exact patch), never displayed. */
 export function displayLine(text: string): { text: string; truncatedFrom: number | null; crlf: boolean } {
   const crlf = text.endsWith('\r');
   const body = crlf ? text.slice(0, -1) : text;
@@ -56,6 +57,7 @@ export function displayLine(text: string): { text: string; truncatedFrom: number
 }
 
 export function buildRows(hunks: readonly Hunk[], opts: { markers?: boolean } = {}): DiffRow[] {
+  const markers = opts.markers ?? false;
   const rows: DiffRow[] = [];
   hunks.forEach((h, hunkIndex) => {
     rows.push({ type: 'hunk', hunkIndex, header: h.header });
@@ -71,7 +73,7 @@ export function buildRows(hunks: readonly Hunk[], opts: { markers?: boolean } = 
         text: l.kind === 'noeol' ? l.text : d.text,
         truncatedFrom: l.kind === 'noeol' ? null : d.truncatedFrom,
         crlf: l.kind === 'noeol' ? false : d.crlf,
-        marker: opts.markers === true && l.kind !== 'noeol' && isConflictMarker(d.text),
+        marker: markers && l.kind !== 'noeol' && isConflictMarker(d.text),
       });
     });
   });
@@ -100,8 +102,8 @@ export interface DiffLayout {
   /** Rank of each Hunk's header line. */
   hunkRows: number[];
   /**
-   * Changed character ranges of row `index` (a removed line and its added counterpart), for intra-line highlighting;
-   * `null` for any other row. Worked out per block of changes the first time one of its rows is asked for, so a
+   * Changed character ranges of row `index` (a removed line and its added counterpart), for intra-line highlighting,
+   * and `null` for any other row. Worked out per block of changes the first time one of its rows is asked for, so a
    * virtualized diff only pays for the rows that get drawn.
    */
   marks(index: number): readonly Range[] | null;
@@ -145,7 +147,8 @@ export function layoutDiff(diff: Pick<FileDiff, 'hunks'>, opts: { markers?: bool
   rows.forEach((r, i) => {
     if (r.type === 'hunk') hunkRows.push(i);
   });
-  return { rows, tops, total, maxCols: maxColumns(rows), virtual: rows.length >= DIFF_VIRTUALIZE_THRESHOLD, hunkRows, marks: markerOf(rows) };
+  const virtual = rows.length >= DIFF_VIRTUALIZE_THRESHOLD;
+  return { rows, tops, total, maxCols: maxColumns(rows), virtual, hunkRows, marks: markerOf(rows) };
 }
 
 /** First line number of `<<<<<<<` marker (for `open_external { line }`), if the diff is the `markers` view. */
@@ -161,19 +164,20 @@ export function firstConflictLine(diff: Pick<FileDiff, 'hunks'>): number | null 
 /** `100644 → 100755` (octal mode), `null` if no known mode change. */
 export function modeChange(diff: Pick<FileDiff, 'oldMode' | 'newMode'>): string | null {
   const { oldMode, newMode } = diff;
-  if (oldMode === null || oldMode === undefined || newMode === null || newMode === undefined || oldMode === newMode) return null;
+  if (oldMode === null || oldMode === undefined || newMode === null || newMode === undefined) return null;
+  if (oldMode === newMode) return null;
   const oct = (m: number) => m.toString(8).padStart(6, '0');
   return `${oct(oldMode)} → ${oct(newMode)}`;
 }
 
 /** "12.4 Kb", "6.0 Mb": binary placeholder/large file sizes. */
 export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} o`;
+  if (n < BYTES_PER_UNIT) return `${n} o`;
   const units = ['KiB', 'MiB', 'GiB'];
-  let v = n / 1024;
+  let v = n / BYTES_PER_UNIT;
   let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024;
+  while (v >= BYTES_PER_UNIT && u < units.length - 1) {
+    v /= BYTES_PER_UNIT;
     u++;
   }
   return `${v.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${units[u]}`;

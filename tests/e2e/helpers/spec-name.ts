@@ -10,7 +10,7 @@ const SPEC_RE = /^([a-z]+-\d{2})\.([a-z0-9][a-z0-9-]*)\.e2e\.ts$/;
 const PERF_RE = /^perf[a-z0-9-]*\.e2e\.ts$/;
 
 /** Set-up of the conf perf (the single file `perf.e2e.ts` changes with `restartApp`). */
-export const PERF_DEFAULT_FIXTURE = 'perf-100k';
+const PERF_DEFAULT_FIXTURE = 'perf-100k';
 
 export function parseSpec(file: string, mode: Mode = 'tauri'): SpecInfo {
   const name = basename(file);
@@ -31,7 +31,7 @@ export function setupFileFor(spec: SpecInfo): string | null {
 }
 
 /** Scenarios not executed under Windows (: "Linux"). A spec can also carry `@linux-only` in its comments. */
-export const LINUX_ONLY_IDS: readonly string[] = ['GRAPH-04', 'UI-07', 'ROB-08'];
+const LINUX_ONLY_IDS: readonly string[] = ['GRAPH-04', 'UI-07', 'ROB-08'];
 
 export function isLinuxOnly(file: string): boolean {
   let id: string;

@@ -5,7 +5,8 @@ export interface UpdateError { code: string; message: string }
 export interface UpdateStatus {
   enabled: boolean;
   reason: string | null;
-  phase: 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error';
+  phase:
+    | 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error';
   version: string | null;
   notes: string | null;
   error: UpdateError | null;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { label } from '../test-utils';
-import { layoutLabels, remoteShortName } from './labels';
+import { layoutLabels } from './labels';
 
 describe("labels of refs", () => {
   it("local branch + remote of the same name merged: hand origin", () => {
@@ -52,9 +52,5 @@ describe("labels of refs", () => {
     const l = layoutLabels([label('v1', 'tag'), label('origin/HEAD', 'remote')]);
     expect(l.shown).toHaveLength(1);
     expect(l.shown[0]!.parts[0]!.branch).toBe(false);
-  });
-
-  it('remoteShortName', () => {
-    expect(remoteShortName('refs/remotes/origin/main')).toBe('origin/main');
   });
 });

@@ -103,7 +103,8 @@ pub(crate) async fn backup_before_skip(
         paths.truncate(20);
         return Err(AppError::new(
             ErrorCode::DirtyWorktree,
-            "These files have names that cannot be saved to Recovery: commit, stash or discard their changes before skipping.",
+            "These files have names that cannot be saved to Recovery: commit, stash or discard \
+             their changes before skipping.",
         )
         .with_details(json!({ "paths": paths })));
     }
@@ -196,101 +197,152 @@ pub(crate) fn with_backed_up(err: AppError, backed_up: u32) -> AppError {
 
 pub(crate) fn skip_plan(repo: &RepoHandle, mode: SkipMode) -> AppResult<SkipPlan> {
     let git = &repo.thread_repo();
-    let mut plan = SkipPlan::default();
     let Some(index) = crate::read::opstate::open_index(git) else {
-        return Ok(plan);
+        return Ok(SkipPlan::default());
     };
-    let mut worktree: BTreeSet<String> = BTreeSet::new();
+    let mut scan = SkipScan::new(repo, git, mode)?;
 
     // a. Conflicted files: markers or a resolution in progress (as `resolve_paths` saves them).
     for p in crate::read::opstate::unmerged_paths(&index) {
         if std::fs::symlink_metadata(repo.workdir.join(&p)).is_ok() {
-            worktree.insert(p);
+            scan.worktree.insert(p);
         }
     }
-    // Tracked, non-conflicted paths whose worktree differs from the index.
-    let unstaged: BTreeSet<String> = super::pick::unstaged_changes(git)?.into_iter().collect();
-
-    // c. Staged versions that are neither HEAD's nor the stopped commit's.
-    let head = git
-        .head_tree_id_or_empty()
-        .ok()
-        .and_then(|t| git.index_from_tree(&t).ok());
-    // At an `edit` stop the commit is already made: a version equal to it is only a copy while that commit stays in
-    // HEAD's history, and a skip after `git reset HEAD~` (splitting the commit) would drop it from the branch.
-    let edit_stop =
-        mode == SkipMode::Hard && repo.git_dir.join("rebase-merge").join("amend").exists();
-    let commit = if edit_stop {
-        None
-    } else {
-        stopped_commit_tree(git, &repo.git_dir, mode).and_then(|t| git.index_from_tree(&t).ok())
-    };
-    let same_in = |tree: &Option<gix::index::File>, path: &gix::bstr::BStr, id: &gix::oid| {
-        tree.as_ref()
-            .and_then(|t| t.entry_by_path(path))
-            .is_some_and(|e| e.id == id)
-    };
-    let mut unsaveable: BTreeSet<String> = BTreeSet::new();
     for e in index.entries() {
-        if e.mode == Mode::COMMIT {
-            continue;
+        if e.mode != Mode::COMMIT {
+            scan.visit(e, e.path(&index));
         }
-        let path = e.path(&index);
+    }
+    Ok(scan.finish())
+}
+
+/// What `skip_plan` collects while it walks the index entries.
+struct SkipScan<'a> {
+    workdir: &'a Path,
+    mode: SkipMode,
+    /// Tracked, non-conflicted paths whose worktree differs from the index.
+    unstaged: BTreeSet<String>,
+    /// HEAD's tree, as an index: a staged version equal to its own is in HEAD already.
+    head: Option<gix::index::File>,
+    /// The stopped commit's tree (its parent's for a revert), as an index; `None` at an `edit` stop.
+    commit: Option<gix::index::File>,
+    plan: SkipPlan,
+    worktree: BTreeSet<String>,
+    unsaveable: BTreeSet<String>,
+}
+
+impl<'a> SkipScan<'a> {
+    fn new(repo: &'a RepoHandle, git: &gix::Repository, mode: SkipMode) -> AppResult<Self> {
+        let unstaged: BTreeSet<String> = super::pick::unstaged_changes(git)?.into_iter().collect();
+        // c. Staged versions that are neither HEAD's nor the stopped commit's.
+        let head = git
+            .head_tree_id_or_empty()
+            .ok()
+            .and_then(|t| git.index_from_tree(&t).ok());
+        // At an `edit` stop the commit is already made: a version equal to it is only a copy while that commit stays
+        // in HEAD's history, and a skip after `git reset HEAD~` (splitting the commit) would drop it from the branch.
+        let edit_stop =
+            mode == SkipMode::Hard && repo.git_dir.join("rebase-merge").join("amend").exists();
+        let commit = if edit_stop {
+            None
+        } else {
+            stopped_commit_tree(git, &repo.git_dir, mode).and_then(|t| git.index_from_tree(&t).ok())
+        };
+        Ok(Self {
+            workdir: &repo.workdir,
+            mode,
+            unstaged,
+            head,
+            commit,
+            plan: SkipPlan::default(),
+            worktree: BTreeSet::new(),
+            unsaveable: BTreeSet::new(),
+        })
+    }
+
+    /// Whether `tree` holds `id` for `path`: that version is a copy, not something to save.
+    fn same_in(tree: Option<&gix::index::File>, path: &gix::bstr::BStr, id: &gix::oid) -> bool {
+        tree.and_then(|t| t.entry_by_path(path))
+            .is_some_and(|e| e.id == id)
+    }
+
+    /// Sorts one index entry: saved from the worktree, saved from the index, refused (`mixed`), or left alone.
+    fn visit(&mut self, e: &gix::index::Entry, path: &gix::bstr::BStr) {
         let Ok(p) = path.to_str() else {
-            // Lost by the reset: a conflict, a staged version that is not a copy, or (`reset --hard`) an edit or a
-            // file added with `git add -N`. `unstaged_changes` names it lossily, as `to_str_lossy` does here.
-            let lossy = path.to_str_lossy().into_owned();
-            let lost = e.stage_raw() != 0
-                || e.flags.contains(Flags::INTENT_TO_ADD) && mode == SkipMode::Hard
-                || !e.flags.contains(Flags::INTENT_TO_ADD)
-                    && !same_in(&head, path, &e.id)
-                    && !same_in(&commit, path, &e.id)
-                || mode == SkipMode::Hard && unstaged.contains(&lossy);
-            if lost {
-                unsaveable.insert(lossy);
-            }
-            continue;
+            self.visit_unnameable(e, path);
+            return;
         };
         if e.stage_raw() != 0 {
-            continue;
+            return;
         }
         if e.flags.contains(Flags::INTENT_TO_ADD) {
             // `git add -N`: only the file on disk has content, and `reset --hard` deletes it (`reset --merge` refuses).
-            if mode == SkipMode::Hard && std::fs::symlink_metadata(repo.workdir.join(p)).is_ok() {
-                worktree.insert(p.to_string());
+            if self.mode == SkipMode::Hard
+                && std::fs::symlink_metadata(self.workdir.join(p)).is_ok()
+            {
+                self.worktree.insert(p.to_string());
             }
-            continue;
+            return;
         }
-        if same_in(&head, path, &e.id) {
-            continue;
+        if Self::same_in(self.head.as_ref(), path, &e.id) {
+            return;
         }
         // Staged and edited: `reset --merge` stops with "Could not reset index file", whoever staged it.
-        if mode == SkipMode::Merge && unstaged.contains(p) {
-            plan.mixed.push(p.to_string());
-            continue;
+        if self.mode == SkipMode::Merge && self.unstaged.contains(p) {
+            self.plan.mixed.push(p.to_string());
+            return;
         }
-        if same_in(&commit, path, &e.id) {
-            continue;
+        if Self::same_in(self.commit.as_ref(), path, &e.id) {
+            return;
         }
-        if unstaged.contains(p) {
+        if self.unstaged.contains(p) {
             // The worktree holds something else (saved below) or nothing: only the index has this version.
-            plan.index_only.push(IndexBlob {
+            self.plan.index_only.push(IndexBlob {
                 path: p.to_string(),
                 oid: e.id,
                 kind: kind_of(e.mode),
             });
         } else {
-            worktree.insert(p.to_string());
+            self.worktree.insert(p.to_string());
         }
     }
 
-    // b. `reset --hard` also throws away every unstaged edit.
-    if mode == SkipMode::Hard {
-        worktree.extend(unstaged);
+    /// A non-UTF-8 path cannot be saved: it is recorded (by its lossy name) when the skip would lose its changes.
+    fn visit_unnameable(&mut self, e: &gix::index::Entry, path: &gix::bstr::BStr) {
+        // `unstaged_changes` names it lossily, as `to_str_lossy` does here.
+        let lossy = path.to_str_lossy().into_owned();
+        let hard = self.mode == SkipMode::Hard;
+        let intent = e.flags.contains(Flags::INTENT_TO_ADD);
+        // Lost by the reset: a conflict, a staged version that is not a copy, or (`reset --hard`) an edit or a file
+        // added with `git add -N`.
+        let lost = e.stage_raw() != 0
+            || intent && hard
+            || !intent
+                && !Self::same_in(self.head.as_ref(), path, &e.id)
+                && !Self::same_in(self.commit.as_ref(), path, &e.id)
+            || hard && self.unstaged.contains(&lossy);
+        if lost {
+            self.unsaveable.insert(lossy);
+        }
     }
-    plan.worktree = worktree.into_iter().collect();
-    plan.unsaveable = unsaveable.into_iter().collect();
-    Ok(plan)
+
+    fn finish(self) -> SkipPlan {
+        let Self {
+            mode,
+            unstaged,
+            mut plan,
+            mut worktree,
+            unsaveable,
+            ..
+        } = self;
+        // b. `reset --hard` also throws away every unstaged edit.
+        if mode == SkipMode::Hard {
+            worktree.extend(unstaged);
+        }
+        plan.worktree = worktree.into_iter().collect();
+        plan.unsaveable = unsaveable.into_iter().collect();
+        plan
+    }
 }
 
 /// The tree whose versions the stop staged on its own: the stopped commit's, or its parent's for a revert. `None` at

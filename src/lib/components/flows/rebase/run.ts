@@ -41,7 +41,8 @@ export function startRebase(run: RebaseRun, owner: Session = activeSession.curre
     const stashesBefore = refs.stashes.length;
     const res = await runWrite(
       t('rebase.op.start'),
-      ({ opId }) => commands.rebaseStart({ repoId, opId: opId!, onto: run.target, branch: run.branch, autostash: run.autostash }),
+      ({ opId }) =>
+        commands.rebaseStart({ repoId, opId: opId!, onto: run.target, branch: run.branch, autostash: run.autostash }),
       {
         long: true,
         command: 'rebase_start',

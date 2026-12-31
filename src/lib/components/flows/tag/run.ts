@@ -23,7 +23,10 @@ export interface CreateTagInput {
   message: string;
 }
 
-/** `{ ok: true }` once created; otherwise `fieldError` is the text to show under the name field (`null`: already reported). */
+/**
+ * `{ ok: true }` once created; otherwise `fieldError` is the text to show under the name field (`null`: already
+ * reported).
+ */
 export type CreateTagOutcome = { ok: true } | { ok: false; fieldError: string | null };
 
 /** Label of the tagged commit in the dialog: `abc1234 summary`, or `HEAD (main)` when the tag goes on HEAD. */
@@ -36,13 +39,6 @@ export function tagTargetLabel(target: string | null, owner: Session = activeSes
   }
   const row = findLoadedRow(target, owner);
   return row ? `${shortOid(target)} ${row.summary}` : shortOid(target);
-}
-
-/** Why a tag cannot be created now (no commit yet, or a write in flight); `null` if it can. */
-export function createTagBlockReason(owner: Session = activeSession.current): string | null {
-  const { op, repo } = captureStores(owner);
-  if (repo.head?.unborn) return t('tags.create.noCommit');
-  return op.blockReason('branch');
 }
 
 /** Opens `tag-create-dialog` on `target` (`null` = HEAD). */
@@ -60,7 +56,8 @@ export function createTag(input: CreateTagInput, owner: Session = activeSession.
     const flow: { identity: AppError | null } = { identity: null };
     const res = await runWrite(
       t('tags.op.create'),
-      () => commands.tagCreate({ repoId, name: input.name, target: input.target, message: input.message.trim() || null }),
+      () =>
+        commands.tagCreate({ repoId, name: input.name, target: input.target, message: input.message.trim() || null }),
       {
         command: 'tag_create',
         data: { create: { name: input.name, target: input.target } },
@@ -81,14 +78,16 @@ export function createTag(input: CreateTagInput, owner: Session = activeSession.
       },
     );
     if (!res.ok) {
-      if (flow.identity && (await openDialog<boolean>('identity-dialog', { error: flow.identity, command: 'tag_create' }))) {
+      const identity = flow.identity;
+      if (identity && (await openDialog<boolean>('identity-dialog', { error: identity, command: 'tag_create' }))) {
         return createTag(input, owner);
       }
       return { ok: false, fieldError };
     }
     refs.apply(res.value);
     const created = res.value.tags.find((tag) => tag.name === input.name);
-    toast.success(t('tags.create.done', { name: input.name, sha: shortOid(created?.targetOid ?? input.target ?? repo.head?.oid ?? '') }));
+    const sha = shortOid(created?.targetOid ?? input.target ?? repo.head?.oid ?? '');
+    toast.success(t('tags.create.done', { name: input.name, sha }));
     return { ok: true };
   })());
 }
@@ -120,7 +119,7 @@ function gone(e: AppError, name: string, owner: Session): boolean {
 }
 
 /** `tag_push` [L] to a known remote: progress and cancel show in the toolbar. */
-export function pushTagTo(name: string, remote: string, owner: Session = activeSession.current): Promise<boolean> {
+function pushTagTo(name: string, remote: string, owner: Session = activeSession.current): Promise<boolean> {
   const { runWrite, session } = captureStores(owner);
   return trackActivity('tag-push', (async () => {
     const repoId = session.repoId;
@@ -148,8 +147,8 @@ export function pushTagTo(name: string, remote: string, owner: Session = activeS
 }
 
 /**
- * Pushes a tag: straight to the only remote, or after `tag-push-dialog` when there are several; with none, offers to add
- * one (as `push` does for a branch).
+ * Pushes a tag: straight to the only remote, or after `tag-push-dialog` when there are several; with none, offers to
+ * add one (as `push` does for a branch).
  */
 export async function pushTag(name: string, owner: Session = activeSession.current): Promise<boolean> {
   const { refs, openDialog } = captureStores(owner);
@@ -164,10 +163,14 @@ export async function pushTag(name: string, owner: Session = activeSession.curre
 }
 
 /**
- * `tag_push` with `delete` [L]: removes the tag from `remote`; the local tag stays. Nothing is recorded for the undo (the
- * confirmation said so), and no local ref changes, so the answer carries nothing to apply.
+ * `tag_push` with `delete` [L]: removes the tag from `remote`; the local tag stays. Nothing is recorded for the undo
+ * (the confirmation said so), and no local ref changes, so the answer carries nothing to apply.
  */
-export function deleteRemoteTagOn(name: string, remote: string, owner: Session = activeSession.current): Promise<boolean> {
+function deleteRemoteTagOn(
+  name: string,
+  remote: string,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { runWrite, session } = captureStores(owner);
   return trackActivity('tag-remote-delete', (async () => {
     const repoId = session.repoId;
@@ -193,8 +196,8 @@ export function deleteRemoteTagOn(name: string, remote: string, owner: Session =
 }
 
 /**
- * Deletes a tag on a remote after `tag-remote-delete-dialog`, which names the remote and the tag, asks which remote when
- * there are several, and warns that nothing can bring the tag back. With no remote there is nothing to delete on.
+ * Deletes a tag on a remote after `tag-remote-delete-dialog`, which names the remote and the tag, asks which remote
+ * when there are several, and warns that nothing can bring the tag back. With no remote there is nothing to delete on.
  */
 export async function deleteRemoteTag(name: string, owner: Session = activeSession.current): Promise<boolean> {
   const { refs, openDialog } = captureStores(owner);

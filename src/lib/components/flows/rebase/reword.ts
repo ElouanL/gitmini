@@ -1,7 +1,7 @@
-// "Edit message…" of one commit of HEAD's first-parent history: an interactive rebase covering `parent..HEAD` where only
-// the target is `reword` (with the new message) and every other commit a `pick`. Execution stays with `git rebase` (the
-// backend translates the reword into `pick` + `exec git commit --amend --only`: the commit-msg hook runs, pre-commit
-// does not). Pure logic.
+// "Edit message…" of one commit of HEAD's first-parent history: an interactive rebase covering `parent..HEAD` where
+// only the target is `reword` (with the new message) and every other commit a `pick`. Execution stays with
+// `git rebase` (the backend translates the reword into `pick` + `exec git commit --amend --only`: the commit-msg
+// hook runs, pre-commit does not). Pure logic.
 import { t } from '$i18n/index';
 import type { ActionContext } from '$lib/actions/registry';
 import { splitMessage } from '$lib/components/commit-form/commit-logic';
@@ -22,10 +22,15 @@ export type RewordCheck =
   | { ok: false; reason: RewordReason };
 
 /**
- * Can `oid` be reworded? Walks HEAD's first parents in the loaded graph lines only (no IPC): a missing line gives `unknown`,
- * the backend decides. The target and every commit above it up to HEAD must not be merges (unsupported by the rebase).
+ * Can `oid` be reworded? Walks HEAD's first parents in the loaded graph lines only (no IPC): a missing line gives
+ * `unknown`, the backend decides. The target and every commit above it up to HEAD must not be merges (unsupported by
+ * the rebase).
  */
-export function checkRewordTarget(oid: string, rows: ReadonlyMap<string, ParentsRow>, headOid: string | null): RewordCheck {
+export function checkRewordTarget(
+  oid: string,
+  rows: ReadonlyMap<string, ParentsRow>,
+  headOid: string | null,
+): RewordCheck {
   if (!headOid) return { ok: false, reason: 'unknown' };
   let cur: string | null = headOid;
   let later = 0;
@@ -66,12 +71,18 @@ export function rewordMessage(summary: string, body: string, separator = '\n\n')
 }
 
 /**
- * Todo sent to `rebase_interactive_start`: every commit of the preview as `pick`, the target as `reword` with `message`.
- * `'stale'` if the target is not in the preview (HEAD moved since the analysis).
+ * Todo sent to `rebase_interactive_start`: every commit of the preview as `pick`, the target as `reword` with
+ * `message`. `'stale'` if the target is not in the preview (HEAD moved since the analysis).
  */
-export function buildRewordTodo(preview: readonly Pick<TodoPreviewItem, 'oid'>[], oid: string, message: string): TodoItem[] | 'stale' {
+export function buildRewordTodo(
+  preview: readonly Pick<TodoPreviewItem, 'oid'>[],
+  oid: string,
+  message: string,
+): TodoItem[] | 'stale' {
   if (!preview.some((i) => i.oid === oid)) return 'stale';
-  return preview.map((i): TodoItem => (i.oid === oid ? { oid: i.oid, action: 'reword', message } : { oid: i.oid, action: 'pick' }));
+  return preview.map(
+    (i): TodoItem => (i.oid === oid ? { oid: i.oid, action: 'reword', message } : { oid: i.oid, action: 'pick' }),
+  );
 }
 
 /** Targeted commit: the one of the `commit` context menu, otherwise the single selected commit of the graph. */
@@ -81,8 +92,8 @@ export function rewordTargetOid(ctx: ActionContext): string | null {
 }
 
 /**
- * The target can be reworded as far as the loaded lines tell (a line not loaded leaves it to the backend): one commit, HEAD
- * on a branch, commit on HEAD's first-parent history without merge up to HEAD.
+ * The target can be reworded as far as the loaded lines tell (a line not loaded leaves it to the backend): one
+ * commit, HEAD on a branch, commit on HEAD's first-parent history without merge up to HEAD.
  */
 export function rewordEligible(ctx: ActionContext): boolean {
   if (ctx.repoId === null || !headOnBranch(ctx.session)) return false;
@@ -92,7 +103,10 @@ export function rewordEligible(ctx: ActionContext): boolean {
   return check.ok || check.reason === 'unknown';
 }
 
-/** Tooltip of the disabled `commit.reword` action when the target is eligible (an operation blocks writes), `null` otherwise. */
+/**
+ * Tooltip of the disabled `commit.reword` action when the target is eligible (an operation blocks writes), `null`
+ * otherwise.
+ */
 export function rewordDisabledReason(ctx: ActionContext): string | null {
   if (ctx.repoId === null) return t('action.noRepo');
   return rewordEligible(ctx) ? ctx.op.blockReason('write') : null;

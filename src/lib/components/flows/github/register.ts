@@ -1,7 +1,8 @@
-// Domain "GitHub" (10): Device Flow connection (`github-login-dialog`), account menu (`github-menu`), authentication required
-// (`auth-required-dialog`, opened by `handleError` on `AUTH_REQUIRED`), publication of the open repository (`github-publish-dialog`, `github.publish`). The repositories selector (`GithubRepoPicker`) is a component
-// shared by `remote-add-dialog` and `clone-dialog` (flows/remotes). The `github.login` action of the base opens `github-login-dialog`.
-// Everything is sluggish loading (initial JS budget, `pnpm size`).
+// Domain "GitHub" (10): Device Flow connection (`github-login-dialog`), account menu (`github-menu`), authentication
+// required (`auth-required-dialog`, opened by `handleError` on `AUTH_REQUIRED`), publication of the open repository
+// (`github-publish-dialog`, `github.publish`). The repositories selector (`GithubRepoPicker`) is a component shared
+// by `remote-add-dialog` and `clone-dialog` (flows/remotes). The `github.login` action of the base opens
+// `github-login-dialog`. Everything is sluggish loading (initial JS budget, `pnpm size`).
 import { registerAction } from '$lib/actions/registry';
 import { openDialog, registerDialog } from '$lib/dialogs/registry';
 import { registerMenuItems } from '$lib/menus/registry';
@@ -23,19 +24,17 @@ if (featureFlags.githubLogin) {
     },
   });
 
-  // Pull request of a published branch. Without GitHub login in the build, only the browser entry (`open-pr`, flows/remotes) exists.
+  // Pull request of a published branch. Without GitHub login in the build, only the browser entry (`open-pr`,
+  // flows/remotes) exists.
   registerDialog('github-pr-dialog', () => import('./GithubPrDialog.svelte'));
   registerAction({
     id: 'github.createPr',
     label: () => t('github.pr.action'),
-    disabledReason: (ctx) =>
-      ctx.repoId === null
-        ? t('action.noRepo')
-        : ctx.repo.head?.branch
-          ? githubRemoteFor(ctx.refs.currentBranch, ctx.refs.remotes) === null
-            ? t('github.pr.noGithubRemote')
-            : null
-          : t('toolbar.detachedNoSync'),
+    disabledReason: (ctx) => {
+      if (ctx.repoId === null) return t('action.noRepo');
+      if (!ctx.repo.head?.branch) return t('toolbar.detachedNoSync');
+      return githubRemoteFor(ctx.refs.currentBranch, ctx.refs.remotes) === null ? t('github.pr.noGithubRemote') : null;
+    },
     run: async (ctx) => {
       const branch = ctx.repo.head?.branch;
       if (branch) await (await import('./pr')).createPullRequest(branch, ctx.session);

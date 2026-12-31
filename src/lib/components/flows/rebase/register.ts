@@ -1,5 +1,5 @@
-// Domaine « rebase » (07) : `rebase-confirm-dialog` (rebase simple), `rebase-todo-panel` (rebase interactif, vue centrale),
-// `squash-dialog` (action `rebase.squash`, menu entry `squash`: squash consecutive selected commits),
+// Domaine « rebase » (07) : `rebase-confirm-dialog` (rebase simple), `rebase-todo-panel` (rebase interactif, vue
+// centrale), `squash-dialog` (action `rebase.squash`, menu entry `squash`: squash consecutive selected commits),
 // `reword-dialog` (action `commit.reword`, menu entry `reword`: edit the message of one commit of HEAD's history),
 // menu entries `rebase-onto` / `interactive-rebase` / `interactive-rebase-onto`, and operations banner actions
 // `op.continue` / `op.skip` / `op.abort` for rebase, merge, cherry-pick and revert (see banner-actions.ts).
@@ -24,8 +24,8 @@ registerCenterView('rebase-todo-panel', () => import('./RebaseTodoPanel.svelte')
 registerActions(bannerActions);
 
 // Slide-and-drop graph: `graph-drop-menu-item-rebase` calls `runAction('drag.rebase')`, the graph having set
-// `graph.dragDrop = { src, dst }` during action. "Rebase `src` on `dst`": `branch_compare { branch: src, target: dst }`,
-// then `rebase-confirm-dialog` (same dialog as menus).
+// `graph.dragDrop = { src, dst }` during action. "Rebase `src` on `dst`": the branch comparison
+// `branch_compare { branch: src, target: dst }`, then `rebase-confirm-dialog` (same dialog as menus).
 registerAction({
   id: 'drag.rebase',
   label: () => t('rebase.drag.label'),
@@ -38,7 +38,8 @@ registerAction({
   },
 });
 
-// "Squash N commits": `multi-commit-squash-btn` calls it without target (graph selection), the `squash` menu entry with it.
+// "Squash N commits": `multi-commit-squash-btn` calls it without target (graph selection), the `squash` menu entry
+// with it.
 registerAction({
   id: 'rebase.squash',
   label: (ctx) => tp('rebase.menu.squash', squashTargetOids(ctx).length),
@@ -49,8 +50,9 @@ registerAction({
   },
 });
 
-// "Edit message…": the `reword` menu entry, the palette (single selected commit) and the button of `commit-details-panel`.
-// `enabled` false = target not eligible (hidden from the palette and the panel); `disabledReason` = an operation blocks writes.
+// "Edit message…": the `reword` menu entry, the palette (single selected commit) and the button of
+// `commit-details-panel`. A false `enabled` means the target is not eligible (hidden from the palette and the
+// panel), `disabledReason` that an operation blocks writes.
 registerAction({
   id: 'commit.reword',
   label: () => t('reword.action'),
@@ -69,7 +71,8 @@ registerMenuItems('commit', [
     id: 'reword',
     label: () => t('reword.menu'),
     order: 49,
-    // One single commit of HEAD's first-parent history without merge up to HEAD (a line not loaded leaves it to the backend).
+    // One single commit of HEAD's first-parent history without merge up to HEAD (a line not loaded leaves it to the
+    // backend).
     visible: rewordEligible,
     enabled: (ctx) => ctx.op.blockReason('write') === null,
     run: async (ctx) => {
@@ -109,7 +112,8 @@ registerMenuItems('commit', [
     id: 'squash',
     label: (ctx) => tp('rebase.menu.squash', ctx.target.oids.length),
     order: 52,
-    // Consecutive commits of HEAD without merge (masked when certainly invalid; a line not loaded leaves it to the backend).
+    // Consecutive commits of HEAD without merge (masked when certainly invalid; a line not loaded leaves it to the
+    // backend).
     visible: (ctx) => {
       if (ctx.target.oids.length < 2 || !headOnBranch(ctx.session)) return false;
       const check = checkSquashSelection(ctx.target.oids, loadedRowIndex(ctx.session), repo.head?.oid ?? null);
@@ -143,23 +147,26 @@ registerMenuItems('branch', [
   },
 ]);
 
+/** `origin/feature`: the name a remote branch goes by in a rebase. */
+const remoteName = (b: { remote: string; name: string }): string => `${b.remote}/${b.name}`;
+
 registerMenuItems('remote-branch', [
   {
     id: 'rebase-onto',
-    label: (ctx) => t('rebase.menu.rebaseOntoBranch', { head: head(), name: `${ctx.target.branch.remote}/${ctx.target.branch.name}` }),
+    label: (ctx) => t('rebase.menu.rebaseOntoBranch', { head: head(), name: remoteName(ctx.target.branch) }),
     order: 31,
     visible: () => headOnBranch(),
     enabled: (ctx) => ctx.op.blockReason('write') === null,
     run: async (ctx) => {
-      await openDialog('rebase-confirm-dialog', { branch: null, target: `${ctx.target.branch.remote}/${ctx.target.branch.name}` });
+      await openDialog('rebase-confirm-dialog', { branch: null, target: remoteName(ctx.target.branch) });
     },
   },
   {
     id: 'interactive-rebase-onto',
-    label: (ctx) => t('rebase.menu.interactiveOnto', { head: head(), name: `${ctx.target.branch.remote}/${ctx.target.branch.name}` }),
+    label: (ctx) => t('rebase.menu.interactiveOnto', { head: head(), name: remoteName(ctx.target.branch) }),
     order: 32,
     visible: () => headOnBranch(),
     enabled: (ctx) => ctx.op.blockReason('write') === null,
-    run: (ctx) => openInteractiveRebase(`${ctx.target.branch.remote}/${ctx.target.branch.name}`, ctx.session),
+    run: (ctx) => openInteractiveRebase(remoteName(ctx.target.branch), ctx.session),
   },
 ]);

@@ -66,8 +66,8 @@ fn cleanup(dest: &Path, created_root: Option<&Path>) {
     }
 }
 
-pub async fn repo_clone(state: &AppState, args: RepoCloneArgs) -> AppResult<RepoInfo> {
-    let _activity = state.shared.activity_guard()?;
+/// The URL to clone, the destination and its parent folder, checked.
+fn checked_target(args: &RepoCloneArgs) -> AppResult<(String, PathBuf, PathBuf)> {
     let url = args.url.trim().to_string();
     if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
         return Err(AppError::invalid_argument("url", "Invalid URL."));
@@ -83,16 +83,13 @@ pub async fn repo_clone(state: &AppState, args: RepoCloneArgs) -> AppResult<Repo
             "The destination must be an absolute path.",
         ));
     }
+    Ok((url, dest, parent))
+}
 
-    // Only one clone at a time.
-    let _clone = state
-        .clone_lock
-        .try_lock()
-        .map_err(|_| AppError::busy("clone", "A clone is already in progress."))?;
-
-    // `dest` absent or empty folder, otherwise ALREADY_EXISTS.
-    let occupied = match std::fs::metadata(&dest) {
-        Ok(m) if m.is_dir() => !dir_is_empty(&dest)?,
+/// `dest` absent or empty folder, otherwise ALREADY_EXISTS.
+fn ensure_destination_free(dest: &Path) -> AppResult<()> {
+    let occupied = match std::fs::metadata(dest) {
+        Ok(m) if m.is_dir() => !dir_is_empty(dest)?,
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
@@ -104,6 +101,20 @@ pub async fn repo_clone(state: &AppState, args: RepoCloneArgs) -> AppResult<Repo
         )
         .with_detail("path", dest.to_string_lossy().into_owned()));
     }
+    Ok(())
+}
+
+pub async fn repo_clone(state: &AppState, args: RepoCloneArgs) -> AppResult<RepoInfo> {
+    let _activity = state.shared.activity_guard()?;
+    let (url, dest, parent) = checked_target(&args)?;
+
+    // Only one clone at a time.
+    let _clone = state
+        .clone_lock
+        .try_lock()
+        .map_err(|_| AppError::busy("clone", "A clone is already in progress."))?;
+
+    ensure_destination_free(&dest)?;
     let created_root = first_missing(&dest);
     std::fs::create_dir_all(&parent)?;
 

@@ -5,8 +5,8 @@ export const hex = (n: number): string => n.toString(16).padStart(40, '0');
 
 export function row(n: number, over: Partial<GraphRow> = {}): GraphRow {
   return {
-    oid: hex(n), parents: [hex(n + 1)], summary: `commit ${n}`, author: 0, time: 1_700_000_000 - n * 60, refs: [], lane: 0, color: 0,
-    kind: 'commit', stashIndex: null, shallow: false, edges: [0, 0, 0, 0, 0, 0, 0, 1], ...over,
+    oid: hex(n), parents: [hex(n + 1)], summary: `commit ${n}`, author: 0, time: 1_700_000_000 - n * 60, refs: [],
+    lane: 0, color: 0, kind: 'commit', stashIndex: null, shallow: false, edges: [0, 0, 0, 0, 0, 0, 0, 1], ...over,
   };
 }
 
@@ -19,7 +19,19 @@ export function page(start: number, count: number, over: Partial<LogPage> = {}):
   };
 }
 
+function fullRefOf(name: string, kind: RefLabel['kind']): string {
+  switch (kind) {
+    case 'local':
+      return `refs/heads/${name}`;
+    case 'remote':
+      return `refs/remotes/${name}`;
+    case 'tag':
+      return `refs/tags/${name}`;
+    default:
+      return 'HEAD';
+  }
+}
+
 export const label = (name: string, kind: RefLabel['kind'], isHead = false): RefLabel => ({
-  name, kind, isHead,
-  fullRef: kind === "local" ? `refs/heads/${name}` : kind === 'remote' ? `refs/remotes/${name}` : kind === 'tag' ? `refs/tags/${name}` : 'HEAD',
+  name, kind, isHead, fullRef: fullRefOf(name, kind),
 });

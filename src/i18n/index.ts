@@ -4,7 +4,7 @@ export type Messages = Record<string, string>;
 const dict: Messages = {};
 
 /** Adding strings (last written wins). A duplicate is reported in development. */
-export function registerMessages(messages: Messages, source = 'runtime'): void {
+function registerMessages(messages: Messages, source = 'runtime'): void {
   for (const [k, v] of Object.entries(messages)) {
     if (import.meta.env.DEV && k in dict && dict[k] !== v) {
       console.warn(`[i18n] key "${k}" redefined by ${source}`);

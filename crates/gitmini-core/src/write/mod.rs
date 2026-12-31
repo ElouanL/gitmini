@@ -47,6 +47,15 @@ impl PathsOrAll {
 use crate::error::{AppError, ErrorCode};
 use crate::state::RepoHandle;
 
+/// `value` as an entry of `details`. Serialising a plain enum or struct cannot fail; should it ever, the entry is
+/// `null` and the failure is logged.
+pub(crate) fn detail_value<T: Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "a detail of an error could not be serialised");
+        serde_json::Value::Null
+    })
+}
+
 /// State Rule of , to be applied to the error of a command that **starts or moves forward** an operation
 /// state (`rebase_*` except abort, `merge_branch`, `cherry_pick`, `revert_commit`, `sequencer_continue`,
 /// `sequencer_skip`, `remote_pull` in rebase mode: if a state is present after failure, the error becomes
@@ -62,7 +71,7 @@ pub fn finish_state_rule(repo: &RepoHandle, err: AppError) -> AppError {
                 ErrorCode::Conflict,
                 "The operation stopped: resolve conflicts or give up.",
             )
-            .with_detail("state", serde_json::to_value(&state).unwrap_or_default());
+            .with_detail("state", detail_value(&state));
             if let Some(s) = stderr {
                 e = e.with_detail("stderr", s);
             }

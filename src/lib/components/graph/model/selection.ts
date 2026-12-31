@@ -27,7 +27,7 @@ export interface Picked {
   cursorRow: number;
 }
 
-/** Commits between two rows (including terminals), from `from` to `to`, without WIP or stash; unloaded lines are ignored. */
+/** Commits between two rows (both ends included), from `from` to `to`, without WIP or stash; unloaded rows skipped. */
 export function commitsBetween(from: number, to: number, getRow: RowGetter): RowInfo[] {
   const step = from <= to ? 1 : -1;
   const out: RowInfo[] = [];
@@ -44,62 +44,85 @@ function single(row: RowInfo): Selection {
   return { kind: 'commits', oids: [row.oid], anchor: row.oid };
 }
 
-/** Click on a line. `anchorRow`: row of the current anchor of the beaches (`null` if unknown). */
-export function pick(cur: Selection, row: RowInfo, mods: Mods, anchorRow: number | null, getRow: RowGetter): Picked {
+/** The anchor of ranges and the way to read the rows: what a click or a key press needs besides the selection. */
+export interface PickContext {
+  /** Row of the current anchor of ranges (`null` if unknown). */
+  anchorRow: number | null;
+  getRow: RowGetter;
+}
+
+type CommitsSelection = Extract<Selection, { kind: 'commits' }>;
+
+/** `Shift`+click: the range from the anchor row to `row`; `null` when the anchor is not part of it (not loaded). */
+function pickRange(cur: CommitsSelection, row: RowInfo, anchorRow: number, getRow: RowGetter): Picked | null {
+  const range = commitsBetween(anchorRow, row.index, getRow);
+  // The anchor must be part of the range (outside the loaded pages it is not: fall back on a plain click).
+  if (range[0]?.oid !== cur.anchor) return null;
+  const selection: Selection = { kind: 'commits', oids: range.map((r) => r.oid), anchor: cur.anchor };
+  return { selection, anchorRow, cursorRow: row.index };
+}
+
+/** `Mod`+click on a commit: adds it to the selection, or removes it when it is already part of it. */
+function pickToggle(cur: CommitsSelection, row: RowInfo, anchorRow: number | null): Picked {
+  const here = row.index;
+  if (!cur.oids.includes(row.oid)) {
+    const added: Selection = { kind: 'commits', oids: [...cur.oids, row.oid], anchor: row.oid };
+    return { selection: added, anchorRow: here, cursorRow: here };
+  }
+  const oids = cur.oids.filter((o) => o !== row.oid);
+  if (oids.length === 0) return { selection: { kind: 'none' }, anchorRow: here, cursorRow: here };
+  const anchor = cur.anchor === row.oid ? oids[0]! : cur.anchor;
+  const keepAnchorRow = anchor === cur.anchor && anchorRow !== null;
+  return { selection: { kind: 'commits', oids, anchor }, anchorRow: keepAnchorRow ? anchorRow : here, cursorRow: here };
+}
+
+/** Click on a row. */
+export function pick(cur: Selection, row: RowInfo, mods: Mods, ctx: PickContext): Picked {
   const plain: Picked = { selection: single(row), anchorRow: row.index, cursorRow: row.index };
   if (row.kind !== 'commit' || cur.kind !== 'commits') return plain;
-
-  if (mods.shift && anchorRow !== null) {
-    const range = commitsBetween(anchorRow, row.index, getRow);
-    const first = range[0];
-    // The anchor must be part of the beach (if not outside the loaded pages: you fall back on a simple click).
-    if (first && first.oid === cur.anchor) {
-      return { selection: { kind: 'commits', oids: range.map((r) => r.oid), anchor: cur.anchor }, anchorRow, cursorRow: row.index };
-    }
-    return plain;
-  }
-
-  if (mods.mod) {
-    if (cur.oids.includes(row.oid)) {
-      const oids = cur.oids.filter((o) => o !== row.oid);
-      if (oids.length === 0) return { selection: { kind: 'none' }, anchorRow: row.index, cursorRow: row.index };
-      const anchor = cur.anchor === row.oid ? oids[0]! : cur.anchor;
-      return { selection: { kind: 'commits', oids, anchor }, anchorRow: anchor === cur.anchor && anchorRow !== null ? anchorRow : row.index, cursorRow: row.index };
-    }
-    return { selection: { kind: 'commits', oids: [...cur.oids, row.oid], anchor: row.oid }, anchorRow: row.index, cursorRow: row.index };
-  }
+  if (mods.shift && ctx.anchorRow !== null) return pickRange(cur, row, ctx.anchorRow, ctx.getRow) ?? plain;
+  if (mods.mod) return pickToggle(cur, row, ctx.anchorRow);
   return plain;
 }
 
 export type NavKey = 'ArrowUp' | 'ArrowDown' | 'PageUp' | 'PageDown' | 'Home' | 'End';
 
-export const NAV_KEYS: ReadonlySet<string> = new Set<NavKey>(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+export const NAV_KEYS: ReadonlySet<string> = new Set<NavKey>(
+  ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'],
+);
 
-/**
- * Rang to which a navigation key is applied. `cursor`: cursor row (`null` = nothing selected: ↑/ю aim then `fallback`,
- * `rowCount`: number of lines in the log (known or estimated); `End` is the last line.
- */
-export function navTarget(key: NavKey, cursor: number | null, o: { rowCount: number; wip: boolean; fallback: number; step: number }): number {
-  const min = o.wip ? -1 : 0;
-  const max = Math.max(min, o.rowCount - 1);
-  const clamp = (n: number) => Math.min(max, Math.max(min, n));
+/** Rows a key moves the cursor by (the arrows of a cursor-less selection land on `fallback` without moving). */
+function navDelta(key: Exclude<NavKey, 'Home' | 'End'>, cursor: number | null, step: number): number {
   switch (key) {
-    case 'Home':
-      return min;
-    case 'End':
-      return max;
     case 'ArrowDown':
-      return cursor === null ? clamp(o.fallback) : clamp(cursor + 1);
+      return cursor === null ? 0 : 1;
     case 'ArrowUp':
-      return cursor === null ? clamp(o.fallback) : clamp(cursor - 1);
+      return cursor === null ? 0 : -1;
     case 'PageDown':
-      return clamp((cursor ?? o.fallback) + o.step);
+      return step;
     case 'PageUp':
-      return clamp((cursor ?? o.fallback) - o.step);
+      return -step;
   }
 }
 
-/** Apply a keyboard shift: `extend` (Shift) extends the range from anchor when the target is a commit. */
-export function navigate(cur: Selection, target: RowInfo, extend: boolean, anchorRow: number | null, getRow: RowGetter): Picked {
-  return pick(cur, target, { mod: false, shift: extend }, anchorRow, getRow);
+/**
+ * Row a navigation key leads to. `cursor`: cursor row (`null` = nothing selected: the arrows then aim at
+ * `fallback`); `rowCount`: number of rows in the log (known or estimated); `End` is the last row.
+ */
+export function navTarget(
+  key: NavKey,
+  cursor: number | null,
+  o: { rowCount: number; wip: boolean; fallback: number; step: number },
+): number {
+  const min = o.wip ? -1 : 0;
+  const max = Math.max(min, o.rowCount - 1);
+  if (key === 'Home') return min;
+  if (key === 'End') return max;
+  const target = (cursor ?? o.fallback) + navDelta(key, cursor, o.step);
+  return Math.min(max, Math.max(min, target));
+}
+
+/** Applies a keyboard move: `extend` (Shift) extends the range from the anchor when the target is a commit. */
+export function navigate(cur: Selection, target: RowInfo, extend: boolean, ctx: PickContext): Picked {
+  return pick(cur, target, { mod: false, shift: extend }, ctx);
 }

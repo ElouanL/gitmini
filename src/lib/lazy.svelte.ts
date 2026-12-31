@@ -1,11 +1,9 @@
-// Components loaded on demand (budget: JS initial < 150 Ko gzippedd, ).
-// accept an ordinary component OR a lazy load; the component is only downloaded at the first opening
-// (separate chunk):
-//
-//   registerDialog('branch-create-dialog',  => import('./BranchCreateDialog.svelte'));
-//   registerRightPanel('stash-detail-panel', lazy( => import('./StashDetailPanel.svelte')));   // forme explicite
-//
-// To load is a without parameter that returns `import(...)` (a Svelte component always has at least one parameter).
+// Components loaded on demand (budget: initial JS < 150 KB gzipped).
+// The registries accept an ordinary component OR a lazy loader; a lazily loaded component is only downloaded at its
+// first opening (separate chunk). A dialog is registered with a loader such as
+// `() => import('./BranchCreateDialog.svelte')`, and a panel with the explicit form
+// `lazy(() => import('./StashDetailPanel.svelte'))`. A loader is a function without parameter that returns
+// `import(...)` (a Svelte component always has at least one parameter).
 import { untrack, type Component } from 'svelte';
 import { beginActivity } from './activity';
 

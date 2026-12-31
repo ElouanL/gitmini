@@ -1,8 +1,8 @@
-// Auto-fetch: while the window is visible, fetch the open repository every `fetch.auto` minutes and offer a "Pull" toast
-// when the current branch's upstream moved; a fetch that fell due while the window was hidden runs as soon as it is back.
-// One timer for every tab, like the updater. Besides a hidden window it waits only for what a fetch would collide with
-// (another write, an operation in progress); the backend forbids credential prompts
-// (`background: true`), and a failure is told once per streak with a toast instead of a sign-in dialog.
+// Auto-fetch: while the window is visible, fetch the open repository every `fetch.auto` minutes and offer a "Pull"
+// toast when the current branch's upstream moved; a fetch that fell due while the window was hidden runs as soon as it
+// is back. One timer for every tab, like the updater. Besides a hidden window it waits only for what a fetch would
+// collide with (another write, an operation in progress); the backend forbids credential prompts (`background: true`),
+// and a failure is told once per streak with a toast instead of a sign-in dialog.
 //
 // It reuses the foreground fetch (`remote_fetch` through `runWrite`): the toolbar shows "Fetch" while it runs, other
 // writes are disabled for that time and the cancel button works. Only the active tab is fetched, the first time
@@ -23,10 +23,13 @@ import {
   FetchSchedule, fetchIntervalMs, pullableNews, upstreamView, type ScheduleEntry, type UpstreamView,
 } from './auto-fetch-logic';
 
-/** How often the schedule is looked at. The fetch itself starts at the first tick after it is due and no write is running. */
+/**
+ * How often the schedule is looked at. The fetch itself starts at the first tick after it is due and no write is
+ * running.
+ */
 export const TICK_MS = 5000;
 /** The toast waits longer than an ordinary one: it asks for a decision. */
-export const PULL_TOAST_MS = 15_000;
+const PULL_TOAST_MS = 15_000;
 export const PULL_ACTION_TESTID = 'toast-pull-btn';
 export const FETCH_RETRY_TESTID = 'toast-autofetch-retry-btn';
 
@@ -38,6 +41,12 @@ export interface AutoFetchState {
   /** Clock used for the schedule: real time plus the test offset. */
   now: number;
   entries: (ScheduleEntry & { dueAt: number | null })[];
+}
+
+/** The app is up and not busy opening, restoring or updating, and its window is visible. */
+function appReadyToFetch(): boolean {
+  if (!app.ready || app.gitError || repo.opening || repo.restoring || lifecycle.updating) return false;
+  return document.visibilityState === 'visible';
 }
 
 class AutoFetch {
@@ -77,8 +86,8 @@ class AutoFetch {
   }
 
   /**
-   * The user fetched or pulled by hand: the next automatic fetch is a full interval away, and the toolbar's "Last fetch" is now.
-   * (`doFetch` and `pullRun` call this once their command succeeded.)
+   * The user fetched or pulled by hand: the next automatic fetch is a full interval away, and the toolbar's "Last
+   * fetch" is now. (`doFetch` and `pullRun` call this once their command succeeded.)
    */
   noteFetched(owner: Session): void {
     if (owner.repoId !== null) this.#fetched(owner, owner.repoId, this.now());
@@ -121,7 +130,9 @@ class AutoFetch {
       intervalMs: interval,
       fetching: this.#fetching,
       now: this.now(),
-      entries: this.#schedule.entries().map((e) => ({ ...e, dueAt: interval === null ? null : this.#schedule.dueAt(e.repoId, interval) })),
+      entries: this.#schedule.entries().map((e) => ({
+        ...e, dueAt: interval === null ? null : this.#schedule.dueAt(e.repoId, interval),
+      })),
     };
   }
 
@@ -135,11 +146,12 @@ class AutoFetch {
     }
   }
 
-  /** Someone may look at the result, and nothing a fetch would collide with: no other write, no merge, rebase... in progress. */
+  /**
+   * Someone may look at the result, and nothing a fetch would collide with: no other write, no merge, rebase... in
+   * progress.
+   */
   #canFetch(owner: Session): boolean {
-    if (!app.ready || app.gitError || repo.opening || repo.restoring || lifecycle.updating) return false;
-    if (document.visibilityState !== 'visible') return false;
-    if (owner.closed || owner.missing) return false;
+    if (!appReadyToFetch() || owner.closed || owner.missing) return false;
     const { op, refs } = captureStores(owner);
     if (op.busy || op.state !== null) return false;
     return refs.remotes.length > 0;
@@ -175,12 +187,14 @@ class AutoFetch {
   }
 
   /**
-   * First failure of a streak: say so once, with the error and a manual Fetch (which opens the sign-in dialog if needed).
-   * The toast stays until it is closed or a fetch of that repository succeeds.
+   * First failure of a streak: say so once, with the error and a manual Fetch (which opens the sign-in dialog if
+   * needed). The toast stays until it is closed or a fetch of that repository succeeds.
    */
   #reportFailure(owner: Session, repoId: number, message: string): void {
     const id = toast.error(message, {
-      title: repo.tabs.length > 1 ? t('autoFetch.failed.titleRepo', { repo: owner.info?.name ?? '' }) : t('autoFetch.failed.title'),
+      title: repo.tabs.length > 1
+        ? t('autoFetch.failed.titleRepo', { repo: owner.info?.name ?? '' })
+        : t('autoFetch.failed.title'),
       actions: [{
         testid: FETCH_RETRY_TESTID,
         label: t('op.fetch'),
@@ -194,7 +208,9 @@ class AutoFetch {
     const previous = this.#toasts.get(repoId);
     if (previous !== undefined) toast.dismiss(previous);
     const id = toast.info(tp('autoFetch.toast.message', news.behind, { branch: news.branch, ref: news.ref }), {
-      title: repo.tabs.length > 1 ? t('autoFetch.toast.titleRepo', { repo: owner.info?.name ?? '', ref: news.ref }) : t('autoFetch.toast.title', { ref: news.ref }),
+      title: repo.tabs.length > 1
+        ? t('autoFetch.toast.titleRepo', { repo: owner.info?.name ?? '', ref: news.ref })
+        : t('autoFetch.toast.title', { ref: news.ref }),
       timeoutMs: PULL_TOAST_MS,
       actions: [{
         testid: PULL_ACTION_TESTID,

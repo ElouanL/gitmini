@@ -26,7 +26,8 @@ registerAction({
 registerMenuItems('branch', [
   {
     id: 'merge',
-    label: (ctx) => t('merge.menu.merge', { name: ctx.target.branch.name, head: headBranchName(ctx.session) ?? 'HEAD' }),
+    label: (ctx) =>
+      t('merge.menu.merge', { name: ctx.target.branch.name, head: headBranchName(ctx.session) ?? 'HEAD' }),
     order: 30,
     visible: (ctx) => !ctx.target.branch.isHead && headOnBranch(ctx.session),
     enabled: (ctx) => ctx.op.blockReason('write') === null,
@@ -39,7 +40,11 @@ registerMenuItems('branch', [
 registerMenuItems('remote-branch', [
   {
     id: 'merge',
-    label: (ctx) => t('merge.menu.merge', { name: `${ctx.target.branch.remote}/${ctx.target.branch.name}`, head: headBranchName(ctx.session) ?? 'HEAD' }),
+    label: (ctx) =>
+      t('merge.menu.merge', {
+        name: `${ctx.target.branch.remote}/${ctx.target.branch.name}`,
+        head: headBranchName(ctx.session) ?? 'HEAD',
+      }),
     order: 30,
     visible: () => headOnBranch(),
     enabled: (ctx) => ctx.op.blockReason('write') === null,

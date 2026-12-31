@@ -12,7 +12,8 @@ export default {
   'trash.error': 'Could not read the discarded files.',
   'trash.empty': 'Nothing discarded yet.',
   'trash.emptyHint':
-    'Files you discard, replace while resolving a conflict, or lose by skipping a commit are kept here so you can bring them back.',
+    'Files you discard, replace while resolving a conflict, or lose by skipping a commit are kept here ' +
+    'so you can bring them back.',
   'trash.retention': 'Contents are kept as Git objects. Git may clean them up after about two weeks.',
 
   'trash.restore': 'Restore',

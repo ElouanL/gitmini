@@ -310,25 +310,33 @@ struct RemovePlan {
     detached: Option<String>,
 }
 
+/// A tab open on the worktree has a write lock of its own (`begin_write` takes the one of the repository it is asked
+/// on): take it as well, or that tab could commit or rebase while the folder is being emptied.
+fn lock_open_tab(
+    repo: &Arc<RepoHandle>,
+    state: &AppState,
+    path: &str,
+) -> AppResult<Option<tokio::sync::OwnedMutexGuard<()>>> {
+    match state.repo_for_workdir(Path::new(path)) {
+        Some(tab) if !Arc::ptr_eq(&tab, repo) => Ok(Some(
+            tab.write_lock.clone().try_lock_owned().map_err(|_| {
+                AppError::busy(
+                    "running",
+                    format!("A write is running in {path}: wait for it to end."),
+                )
+                .with_detail("path", path.to_string())
+            })?,
+        )),
+        _ => Ok(None),
+    }
+}
+
 async fn worktree_remove_locked(
     repo: &Arc<RepoHandle>,
     state: &AppState,
     args: WorktreeRemoveArgs,
 ) -> AppResult<WorktreeRemoveResult> {
-    // A tab open on that worktree has a write lock of its own (`begin_write` takes the one of the repository it is
-    // asked on): hold it as well, or that tab could commit or rebase while the folder is being emptied.
-    let _tab_lock = match state.repo_for_workdir(Path::new(&args.path)) {
-        Some(tab) if !Arc::ptr_eq(&tab, repo) => {
-            Some(tab.write_lock.clone().try_lock_owned().map_err(|_| {
-                AppError::busy(
-                    "running",
-                    format!("A write is running in {}: wait for it to end.", args.path),
-                )
-                .with_detail("path", args.path.clone())
-            })?)
-        }
-        _ => None,
-    };
+    let _tab_lock = lock_open_tab(repo, state, &args.path)?;
     let plan = {
         let repo = repo.clone();
         let (path, id) = (args.path.clone(), state.next_repo_id());
@@ -344,20 +352,7 @@ async fn worktree_remove_locked(
         if !args.stash_changes {
             return Err(dirty_error(&plan));
         }
-        let message = format!("Worktree {} removed", folder_name(&path));
-        let before = stash_oid(repo).await;
-        run(
-            repo,
-            &["stash", "push", "--include-untracked", "-m", &message],
-            RunOpts {
-                cwd: Some(path.clone()),
-                command: Some("worktree_remove"),
-                ..Default::default()
-            },
-        )
-        .await?;
-        // `stash push` succeeds without saving anything when what differs is not stashable (a submodule's own state).
-        stashed = stash_oid(repo).await != before;
+        stashed = stash_changes(repo, &path).await?;
     }
     let removed = run(
         repo,
@@ -376,6 +371,31 @@ async fn worktree_remove_locked(
     }
 }
 
+/// Saves the changes of the worktree at `path` (untracked files included) to a stash. Returns whether the stash
+/// received something.
+async fn stash_changes(repo: &Arc<RepoHandle>, path: &Path) -> AppResult<bool> {
+    let message = format!("Worktree {} removed", folder_name(path));
+    let before = stash_oid(repo).await;
+    run(
+        repo,
+        &["stash", "push", "--include-untracked", "-m", &message],
+        RunOpts {
+            cwd: Some(path.to_path_buf()),
+            command: Some("worktree_remove"),
+            ..Default::default()
+        },
+    )
+    .await?;
+    // `stash push` succeeds without saving anything when what differs is not stashable (a submodule's own state).
+    Ok(stash_oid(repo).await != before)
+}
+
+/// A refusal to remove `wt`: `INVALID_ARGUMENT { field: "path", reason }`.
+fn refusal(wt: &RawWorktree, reason: &str, message: String) -> AppError {
+    AppError::invalid_argument_reason("path", reason, message)
+        .with_detail("path", wt.path.to_string_lossy().into_owned())
+}
+
 fn remove_plan(h: &Arc<RepoHandle>, path: &str, id: RepoId) -> AppResult<RemovePlan> {
     let repo = fresh_repo(h)?;
     let raws = raw_worktrees(h, &repo);
@@ -386,88 +406,18 @@ fn remove_plan(h: &Arc<RepoHandle>, path: &str, id: RepoId) -> AppResult<RemoveP
         )
         .with_detail("path", path.to_string())
     })?;
-    let refuse = |reason: &str, message: String| {
-        AppError::invalid_argument_reason("path", reason, message)
-            .with_detail("path", wt.path.to_string_lossy().into_owned())
-    };
-    if wt.is_main {
-        return Err(refuse(
-            "main",
-            "The main worktree cannot be removed.".to_string(),
-        ));
-    }
-    if canon(&wt.git_dir) == canon(&h.git_dir) {
-        return Err(refuse(
-            "current",
-            "This is the worktree that is open: open another one to remove it.".to_string(),
-        ));
-    }
-    if let Some(reason) = &wt.locked {
-        let mut e = refuse(
-            "locked",
-            format!("{} is locked: unlock it first.", wt.path.display()),
-        );
-        if !reason.is_empty() {
-            e = e.with_detail("lockReason", reason.clone());
-        }
-        return Err(e);
-    }
-    if wt.gone {
-        return Err(refuse(
-            "missing",
-            format!(
-                "{} is not a working tree any more (its folder or its .git file is gone): prune it instead.",
-                wt.path.display()
-            ),
-        ));
-    }
-    // Git deletes the folder recursively: a worktree nested inside it (under an ignored folder, say) goes with it,
-    // changes included, while this one can look clean.
-    let target = canon(&wt.path);
-    if let Some(inner) = raws.iter().find(|o| {
-        o.git_dir != wt.git_dir && {
-            let there = canon(&o.path);
-            there != target && there.starts_with(&target)
-        }
-    }) {
-        return Err(refuse(
-            "contains-worktree",
-            format!(
-                "{} holds another worktree ({}): remove that one first.",
-                wt.path.display(),
-                inner.path.display()
-            ),
-        )
-        .with_detail("inner", inner.path.to_string_lossy().into_owned()));
-    }
-    // A bisect is not among the operations the status knows, and its state goes with `worktrees/<id>`.
-    if wt.git_dir.join("BISECT_LOG").exists() {
-        return Err(refuse(
-            "operation",
-            "A bisect is in progress there: reset it first.".to_string(),
-        )
-        .with_detail("op", "bisect"));
-    }
-    if let Some(d) =
-        crate::read::opstate::detect_kind(&crate::read::opstate::GitDirFiles::read(&wt.git_dir))
-            .filter(|d| !d.stale)
-    {
-        return Err(refuse(
-            "operation",
-            format!(
-                "A {:?} is in progress there: finish or abort it first.",
-                d.kind
-            ),
-        )
-        .with_detail("op", serde_json::to_value(d.kind).unwrap_or_default()));
-    }
+    check_removable(h, &wt)?;
+    check_no_inner_worktree(&wt, &raws)?;
+    check_no_operation(&wt)?;
     let changes = changes_of(h, id, &wt)?;
     // Without `--force` git refuses a worktree with submodules, and it says so only after the stash was made.
     if has_submodules(h, id, &wt) {
-        return Err(refuse(
+        return Err(refusal(
+            &wt,
             "submodules",
             format!(
-                "{} has submodules, which git cannot remove a worktree with: remove the folder yourself once its work is safe.",
+                "{} has submodules, which git cannot remove a worktree with: \
+                 remove the folder yourself once its work is safe.",
                 wt.path.display()
             ),
         ));
@@ -484,7 +434,100 @@ fn remove_plan(h: &Arc<RepoHandle>, path: &str, id: RepoId) -> AppResult<RemoveP
     })
 }
 
-/// Initialised submodules have a `modules` folder in the worktree's git folder, uninitialised ones a gitlink in its index.
+/// The refusals that depend on what the worktree is: the main one, the one that is open, a locked one, a gone one.
+fn check_removable(h: &RepoHandle, wt: &RawWorktree) -> AppResult<()> {
+    if wt.is_main {
+        return Err(refusal(
+            wt,
+            "main",
+            "The main worktree cannot be removed.".to_string(),
+        ));
+    }
+    if canon(&wt.git_dir) == canon(&h.git_dir) {
+        return Err(refusal(
+            wt,
+            "current",
+            "This is the worktree that is open: open another one to remove it.".to_string(),
+        ));
+    }
+    if let Some(reason) = &wt.locked {
+        let mut e = refusal(
+            wt,
+            "locked",
+            format!("{} is locked: unlock it first.", wt.path.display()),
+        );
+        if !reason.is_empty() {
+            e = e.with_detail("lockReason", reason.clone());
+        }
+        return Err(e);
+    }
+    if wt.gone {
+        return Err(refusal(
+            wt,
+            "missing",
+            format!(
+                "{} is not a working tree any more (its folder or its .git file is gone): prune it instead.",
+                wt.path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Git deletes the folder recursively: a worktree nested inside it (under an ignored folder, say) goes with it,
+/// changes included, while this one can look clean.
+fn check_no_inner_worktree(wt: &RawWorktree, raws: &[RawWorktree]) -> AppResult<()> {
+    let target = canon(&wt.path);
+    let Some(inner) = raws.iter().find(|o| {
+        o.git_dir != wt.git_dir && {
+            let there = canon(&o.path);
+            there != target && there.starts_with(&target)
+        }
+    }) else {
+        return Ok(());
+    };
+    Err(refusal(
+        wt,
+        "contains-worktree",
+        format!(
+            "{} holds another worktree ({}): remove that one first.",
+            wt.path.display(),
+            inner.path.display()
+        ),
+    )
+    .with_detail("inner", inner.path.to_string_lossy().into_owned()))
+}
+
+/// An operation in progress in the worktree (a bisect, or one the status knows) is lost with `worktrees/<id>`.
+fn check_no_operation(wt: &RawWorktree) -> AppResult<()> {
+    // A bisect is not among the operations the status knows, and its state goes with `worktrees/<id>`.
+    if wt.git_dir.join("BISECT_LOG").exists() {
+        return Err(refusal(
+            wt,
+            "operation",
+            "A bisect is in progress there: reset it first.".to_string(),
+        )
+        .with_detail("op", "bisect"));
+    }
+    let Some(d) =
+        crate::read::opstate::detect_kind(&crate::read::opstate::GitDirFiles::read(&wt.git_dir))
+            .filter(|d| !d.stale)
+    else {
+        return Ok(());
+    };
+    Err(refusal(
+        wt,
+        "operation",
+        format!(
+            "A {:?} is in progress there: finish or abort it first.",
+            d.kind
+        ),
+    )
+    .with_detail("op", super::detail_value(&d.kind)))
+}
+
+/// Initialised submodules have a `modules` folder in the worktree's git folder, uninitialised ones a gitlink in its
+/// index.
 fn has_submodules(h: &Arc<RepoHandle>, id: RepoId, wt: &RawWorktree) -> bool {
     if wt.git_dir.join("modules").is_dir() {
         return true;
@@ -517,7 +560,8 @@ fn dirty_error(plan: &RemovePlan) -> AppError {
     }))
 }
 
-/// A detached HEAD that no branch, tag or remote branch contains would be unreachable once its `worktrees/<id>` is gone.
+/// A detached HEAD that no branch, tag or remote branch contains would be unreachable once its `worktrees/<id>` is
+/// gone.
 async fn ensure_reachable(repo: &Arc<RepoHandle>, at: &Path, oid: &str) -> AppResult<()> {
     let out = run(
         repo,
@@ -545,7 +589,8 @@ async fn ensure_reachable(repo: &Arc<RepoHandle>, at: &Path, oid: &str) -> AppRe
         "path",
         "unreachable-head",
         format!(
-            "{} stands on a detached commit ({}) that no branch or tag holds, and deleting its entry would lose it: keep it first (git branch <name> {}).",
+            "{} stands on a detached commit ({}) that no branch or tag holds, and deleting its entry would lose it: \
+             keep it first (git branch <name> {}).",
             at.display(),
             &oid[..oid.len().min(7)],
             &oid[..oid.len().min(7)]

@@ -20,11 +20,28 @@ type IndexCommand = 'stage_paths' | 'unstage_paths' | 'discard_paths';
 /** File missing between status and action, or no longer in conflict: toast (sicle) + status rereading. */
 function refreshOnNotFound(e: AppError, owner: Session = activeSession.current): boolean {
   const { status } = captureStores(owner);
-  if (e.code === 'NOT_FOUND' || (e.code === 'INVALID_ARGUMENT' && e.details?.reason === 'not-conflicted')) void status.refresh();
+  const notConflicted = e.code === 'INVALID_ARGUMENT' && e.details?.reason === 'not-conflicted';
+  if (e.code === 'NOT_FOUND' || notConflicted) void status.refresh();
   return false;
 }
 
-async function indexWrite(label: string, command: IndexCommand, paths: string[] | 'all', owner: Session = activeSession.current): Promise<boolean> {
+function runIndexCommand(command: IndexCommand, args: Parameters<typeof commands.stagePaths>[0]) {
+  switch (command) {
+    case 'stage_paths':
+      return commands.stagePaths(args);
+    case 'unstage_paths':
+      return commands.unstagePaths(args);
+    case 'discard_paths':
+      return commands.discardPaths(args);
+  }
+}
+
+async function indexWrite(
+  label: string,
+  command: IndexCommand,
+  paths: string[] | 'all',
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { runWrite, session, status, wt } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;
@@ -34,13 +51,7 @@ async function indexWrite(label: string, command: IndexCommand, paths: string[] 
     const res = await runWrite(
       label,
       async () => {
-        const args = { repoId, paths };
-        const snap =
-          command === 'stage_paths'
-            ? await commands.stagePaths(args)
-            : command === 'unstage_paths'
-              ? await commands.unstagePaths(args)
-              : await commands.discardPaths(args);
+        const snap = await runIndexCommand(command, { repoId, paths });
         status.apply(snap);
         return snap;
       },
@@ -84,7 +95,7 @@ export function unstagePaths(paths: string[] | 'all'): Promise<boolean> {
   return indexWrite(t('wt.op.unstage'), 'unstage_paths', paths);
 }
 
-/** "mark as resolved": `stage_paths { paths: [path] }` for all `ConflictKind` (the current state of the worktree is staged). */
+/** "Mark as resolved": `stage_paths { paths: [path] }` for every `ConflictKind` (the worktree state is staged). */
 export async function resolveConflict(path: string, owner: Session = activeSession.current): Promise<boolean> {
   const { ui } = captureStores(owner);
   const ok = await indexWrite(t('wt.op.resolve'), 'stage_paths', [path], owner);
@@ -94,10 +105,14 @@ export async function resolveConflict(path: string, owner: Session = activeSessi
 }
 
 /**
- * "Take ours / theirs": `resolve_paths { paths, side }` checks out that side's version of each conflicted file and stages it
- * (a file that side deleted is removed). The previous content is saved by the backend, like a discard.
+ * "Take ours / theirs": `resolve_paths { paths, side }` checks out that side's version of each conflicted file and
+ * stages it (a file that side deleted is removed). The previous content is saved by the backend, like a discard.
  */
-export async function resolveWithSide(paths: string[], side: ConflictSide, owner: Session = activeSession.current): Promise<boolean> {
+export async function resolveWithSide(
+  paths: string[],
+  side: ConflictSide,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { runWrite, session, status, ui, wt } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null || paths.length === 0) return false;
@@ -121,11 +136,17 @@ export async function resolveWithSide(paths: string[], side: ConflictSide, owner
 }
 
 /**
- * "Keep ours / theirs" on one conflict block: `resolve_chunk { path, side, chunk }` rewrites only that block (`chunk` counts the
- * `<<<<<<<` blocks of the file from 0). The file stays in conflict while other blocks remain; once the last one is resolved it is
- * staged and its conflict diff, which has no object any more, gives way to the graph. The caller reloads the diff.
+ * "Keep ours / theirs" on one conflict block: `resolve_chunk { path, side, chunk }` rewrites only that block (`chunk`
+ * counts the `<<<<<<<` blocks of the file from 0). The file stays in conflict while other blocks remain; once the last
+ * one is resolved it is staged and its conflict diff, which has no object any more, gives way to the graph. The caller
+ * reloads the diff.
  */
-export async function resolveConflictChunk(path: string, side: ConflictSide, chunk: number, owner: Session = activeSession.current): Promise<boolean> {
+export async function resolveConflictChunk(
+  path: string,
+  side: ConflictSide,
+  chunk: number,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { runWrite, session, status, ui, wt } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;
@@ -140,7 +161,8 @@ export async function resolveConflictChunk(path: string, side: ConflictSide, chu
       },
       { command: 'resolve_chunk', onError: (e) => refreshOnNotFound(e, owner) },
     );
-    if (res.ok && !res.value.files.some((f) => f.path === path && f.conflict) && isOpenDiff(path, 'conflict', owner)) ui.closeCenter();
+    const settled = res.ok && !res.value.files.some((f) => f.path === path && f.conflict);
+    if (settled && isOpenDiff(path, 'conflict', owner)) ui.closeCenter();
     return res.ok;
   } finally {
     done();
@@ -158,13 +180,22 @@ export interface DiscardScope {
   truncated?: boolean;
 }
 
-export function discardMessage(scope: DiscardScope): string {
+function discardMessage(scope: DiscardScope): string {
   const base = scope.truncated ? t('wt.discard.message.truncated') : tp('wt.discard.message', scope.count);
   return scope.untracked ? `${base} ${t('wt.discard.untracked')}` : base;
 }
 
-/** Display: always preceded by `confirm-dialog[data-action=discard][data-danger=true]` . */
-export async function discard(scope: DiscardScope, owner: Session = activeSession.current): Promise<boolean> {
+/** A diff of the unstaged changes of a file this discard throws away has nothing left to show. */
+function discardedDiffOpen(scope: DiscardScope, owner: Session): boolean {
+  const { ui } = captureStores(owner);
+  if (ui.centerView.id !== 'diff') return false;
+  const p = ui.centerView.props as { path?: string; source?: DiffSource };
+  if (p.source?.kind !== 'unstaged') return false;
+  return scope.paths === 'all' || (p.path !== undefined && scope.paths.includes(p.path));
+}
+
+/** Display: always preceded by `confirm-dialog[data-action=discard][data-danger=true]`. */
+async function discard(scope: DiscardScope, owner: Session = activeSession.current): Promise<boolean> {
   const { ui } = captureStores(owner);
   if (scope.paths !== 'all' && scope.paths.length === 0) return false;
   const ok = await confirmAction({
@@ -177,12 +208,9 @@ export async function discard(scope: DiscardScope, owner: Session = activeSessio
   if (!ok) return false;
   const done = await indexWrite(t('wt.op.discard'), 'discard_paths', scope.paths, owner);
   // What was thrown away is kept: say so, and offer the list to bring it back.
-  if (done) announceDiscard(scope.truncated === true ? { kind: 'all' } : { kind: 'files', count: scope.count }, owner);
-  // The diff non staged of a cancelled file has become irrelevant.
-  if (done && ui.centerView.id === 'diff') {
-    const p = ui.centerView.props as { path?: string; source?: DiffSource };
-    if (p.source?.kind === 'unstaged' && (scope.paths === 'all' || (p.path !== undefined && scope.paths.includes(p.path)))) ui.closeCenter();
-  }
+  if (done) announceDiscard(scope.truncated ? { kind: 'all' } : { kind: 'files', count: scope.count }, owner);
+  // The unstaged diff of a discarded file has become irrelevant.
+  if (done && discardedDiffOpen(scope, owner)) ui.closeCenter();
   return done;
 }
 
@@ -195,15 +223,19 @@ export function discardAll(): Promise<boolean> {
     paths: 'all',
     count: files.length,
     untracked: files.some((f) => f.unstaged === 'untracked'),
-    truncated: snap?.truncated === true,
+    truncated: snap?.truncated ?? false,
   });
 }
 
 export function discardFiles(files: readonly FileStatus[]): Promise<boolean> {
-  return discard({ paths: files.map((f) => f.path), count: files.length, untracked: files.some((f) => f.unstaged === 'untracked') });
+  return discard({
+    paths: files.map((f) => f.path),
+    count: files.length,
+    untracked: files.some((f) => f.unstaged === 'untracked'),
+  });
 }
 
-export function sourceFor(side: ListSide): DiffSource {
+function sourceFor(side: ListSide): DiffSource {
   return side === 'conflict' ? { kind: 'conflict', view: 'markers' } : { kind: side };
 }
 
@@ -212,8 +244,15 @@ export function openFileDiff(file: FileStatus, side: ListSide): void {
   openDiff(file.path, sourceFor(side));
 }
 
-/** `open_external { kind: "file" }`: editor configured (`editor.command`) ; `NOT_FOUND { what: "editor" }` → toast with button Settings (sicle). */
-export async function openInEditor(path: string, line: number | null = null, owner: Session = activeSession.current): Promise<boolean> {
+/**
+ * `open_external { kind: "file" }`: editor configured (`editor.command`); `NOT_FOUND { what: "editor" }` → toast with
+ * button Settings.
+ */
+export async function openInEditor(
+  path: string,
+  line: number | null = null,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { reportError: handleError, session } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;

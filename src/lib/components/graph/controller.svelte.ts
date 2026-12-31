@@ -1,8 +1,9 @@
 import { captureStores } from '$lib/stores/context';
-/* eslint-disable svelte/prefer-svelte-reactivity -- Set / Map used inside the render loop: intentionally nonreactive (read each frame, never by a template). */
-// Graphics view controller: virtualized viewport, rendering loop (Canvas + pool DOM), pagination, oid scroll anchors,
-// search. Only one `requestAnimationFrame` per frame, no layout reading in the loop (size comes from the
-// ResizeObserver, `scrollTop` event `scroll`). Markup and events are in GraphView.svelte / interactions.ts.
+/* eslint-disable svelte/prefer-svelte-reactivity --
+   Set / Map used inside the render loop: intentionally non-reactive (read each frame, never by a template). */
+// Graph view controller: virtualized viewport, rendering loop (Canvas + DOM pool), pagination, oid scroll anchors,
+// search. Only one `requestAnimationFrame` per frame and no layout reading in the loop (the size comes from the
+// ResizeObserver, `scrollTop` from the `scroll` event). Markup and events are in GraphView.svelte / interactions.ts.
 import { commands } from '$lib/ipc/commands';
 import { isAppError } from '$lib/ipc/transport';
 import { beginActivity } from '$lib/activity';
@@ -16,8 +17,8 @@ import { captureAnchor, restoreAnchor, type Anchor } from './model/anchor';
 import { sameFilter } from './model/filter';
 import { formatGraphDate, avatarColor, initials } from './model/format';
 import {
-  MAX_LANE_COLS, PAGE_LIMIT, ROW_H, columnLayout, estimateRowCount, hiddenLanes, pageStep, poolSize, rowWindow, scrollMapping, scrollToVrow,
-  vrowAtY, type ColumnLayout, type RowWindow,
+  MAX_LANE_COLS, PAGE_LIMIT, ROW_H, columnLayout, estimateRowCount, hiddenLanes, pageStep, poolSize, rowWindow,
+  scrollMapping, scrollToVrow, vrowAtY, type ColumnLayout, type RowWindow,
 } from './model/geometry';
 import { layoutLabels, type LabelLayout } from './model/labels';
 import { PageLoader, TotalProbe } from './model/loader';
@@ -27,7 +28,7 @@ import type { RowInfo } from './model/selection';
 import { SearchEngine } from './model/search.svelte';
 import { draw, type DrawParams, type OtherWipDraw } from './render/renderer';
 import { FALLBACK_PALETTE, readPalette, type Palette } from './render/palette';
-import { RowPool, bindRow, clearRow, place, setSelected, type RowDesc } from './render/pool';
+import { RowPool, bindRow, clearRow, place, setSelected, type RowDesc, type Slot } from './render/pool';
 import { RefStack } from './render/ref-stack';
 
 export interface ControllerEls {
@@ -43,8 +44,14 @@ export interface ControllerEls {
 }
 
 const DRAW_SAMPLES = 600;
-/** Number of lines to draw before laying `gitmini:graph-first-paint` (04 / 02 B2: "First 60 lines"). */
+/** Number of rows to draw before setting `gitmini:graph-first-paint` (04 / 02 B2: "First 60 rows"). */
 const FIRST_PAINT_ROWS = 60;
+/** The relative dates ("3 hours ago") are rewritten every minute. */
+const CLOCK_TICK_MS = 60_000;
+/** How far below the first visible row to look for a commit to anchor the scroll position on. */
+const ANCHOR_SCAN_ROWS = 200;
+/** Row `startRow` that is far beyond any log: the backend answers with the total once the index is complete. */
+const BEYOND_THE_END_ROW = 1_000_000_000;
 
 let active: GraphController | null = null;
 /** Mounted view controller (test deck, external actions). */
@@ -53,6 +60,69 @@ export function activeGraph(): GraphController | null {
 }
 function setActive(c: GraphController | null): void {
   active = c;
+}
+
+/** Device pixel ratio of the window (1 where there is none). */
+function currentDpr(): number {
+  return typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+}
+
+/** The 2D context of the canvas; `null` where it cannot draw (jsdom does not implement the Canvas). */
+function canvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  // jsdom logs "Not implemented" on `getContext`: nothing is drawn there.
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return null;
+  try {
+    return canvas.getContext('2d');
+  } catch {
+    return null;
+  }
+}
+
+/** The parameters of `draw` before the first frame fills them in. */
+function initialDrawParams(rows: PageView, selected: ReadonlySet<string>, palette: Palette): DrawParams {
+  return {
+    w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, others: [], graphX: 0, graphW: 0, maxLanes: 0,
+    rows, rowCount: 0, selected, stashSelected: null, wipSelected: false, hoverRow: null,
+    matchRows: null, matchUpTo: Infinity, filterActive: false,
+    headOid: null, wipLane: 0, wipColor: 0, headRow: -3, palette,
+  };
+}
+
+/** A row with nothing in it: the starting point of the WIP rows and of the skeleton of a row not loaded yet. */
+function blankRow(kind: RowDesc['kind'], index: number): RowDesc {
+  return {
+    kind, index, oid: '', stashIndex: null, summary: '', author: '', avatar: 0, initials: '', date: '', sha: '',
+    color: 0, labels: null, wip: null, dim: false, label: '', shallow: false, lane: 0,
+  };
+}
+
+function sameColumns(a: ColumnLayout, b: ColumnLayout): boolean {
+  return a.refs === b.refs && a.graph === b.graph && a.author === b.author && a.date === b.date && a.sha === b.sha;
+}
+
+function sameOtherWip(a: OtherWip, b: OtherWip): boolean {
+  return a.path === b.path && a.name === b.name && a.headOid === b.headOid && a.unstaged === b.unstaged
+    && a.staged === b.staged && a.conflicts === b.conflicts && a.files === b.files;
+}
+
+/** Sets an attribute only when its value changes (no needless DOM write in the frame). */
+function setAttrIfChanged(el: Element, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
+/** A `log_page` request: what the loader asks for, or a jump to a commit by `aroundOid`. */
+type PageRequest = LoadRequest | { kind: 'around'; oid: string };
+
+/** The identifying arguments of the `log_page` call a request stands for. */
+function pageArgs(repoId: number, req: PageRequest) {
+  switch (req.kind) {
+    case 'around':
+      return { repoId, cursor: null, aroundOid: req.oid };
+    case 'startRow':
+      return { repoId, cursor: null, startRow: req.startRow, limit: req.limit };
+    case 'cursor':
+      return { repoId, cursor: req.cursor };
+  }
 }
 
 export class GraphController {
@@ -104,7 +174,7 @@ export class GraphController {
   #stashSel: string | null = null;
   #wipSel = false;
   #matchRows: Set<number> | null = null;
-  /** Past this row a truncated list of results says nothing (more may exist beyond its last): `Infinity` when it is complete. */
+  /** Past this row a truncated list of results says nothing (more may exist beyond it): `Infinity` when complete. */
   #matchUpTo = Infinity;
   /** The filter the pages in the store were asked with (a different one in the store means asking again). */
   #askedFilter: LogFilter | null = null;
@@ -139,7 +209,7 @@ export class GraphController {
   #clock: ReturnType<typeof setInterval> | null = null;
   #lastEnsureKey = '';
   #activeId = '';
-  /** Requests `log_page` issued by the graph, by origin (test deck: "only the necessary pages are requested", GRAPH-04). */
+  /** `log_page` requests issued by the graph, by origin (test deck: "only the necessary pages", GRAPH-04). */
   readonly #requests = { cursor: 0, startRow: 0, around: 0, refresh: 0, probe: 0 };
 
   // Keyboard cursor and selection anchor.
@@ -152,26 +222,32 @@ export class GraphController {
   #params: DrawParams;
 
   constructor() {
-    this.#params = {
-      w: 0, h: 0, dpr: 1, vTop: 0, first: 0, last: 0, wip: false, others: [], graphX: 0, graphW: 0, maxLanes: 0,
-      rows: this.#view, rowCount: 0, selected: this.#sel, stashSelected: null, wipSelected: false, hoverRow: null, matchRows: null, matchUpTo: Infinity, filterActive: false,
-      headOid: null, wipLane: 0, wipColor: 0, headRow: -3, palette: this.#palette,
-    };
-    this.search = new SearchEngine({
+    this.#params = initialDrawParams(this.#view, this.#sel, this.#palette);
+    this.search = this.#createSearch();
+    this.#loader = this.#createLoader();
+    this.#probe = this.#createProbe();
+    this.#refreshing = createCoalescer(() => this.#doRefresh());
+  }
+
+  #createSearch(): SearchEngine {
+    return new SearchEngine({
       search: (query, limit) => {
         const repoId = this.#scope.session.repoId;
-        if (repoId === null) return Promise.reject(new Error("No repository open"));
+        if (repoId === null) return Promise.reject(new Error('No repository open'));
         return commands.logSearch({ repoId, query, limit });
       },
       go: (m) => void this.goToMatch(m),
       currentOid: () => this.#scope.graph.singleCommitOid,
       onError: (e) => this.#scope.reportError(e, { command: 'log_search' }),
     });
-    this.#loader = new PageLoader({
+  }
+
+  #createLoader(): PageLoader {
+    return new PageLoader({
       fetch: (req) => this.#fetchPage(req),
       getPages: () => this.#scope.graph.pages,
       getTotal: () => this.#scope.graph.total,
-      getView: () => (this.#mounted && this.#h > 0 ? { firstRow: Math.max(0, this.#win.first - this.#off), lastRow: this.#win.last - this.#off, center: this.#centerRow() } : null),
+      getView: () => this.#loaderView(),
       apply: (page, center) => this.#scope.graph.addPage(page, center),
       noteMeta: (page) => this.#scope.graph.noteMeta(page),
       onStale: () => void this.refresh(),
@@ -183,74 +259,93 @@ export class GraphController {
       },
       isStaleCursor: (e) => isAppError(e) && e.code === 'STALE' && e.details?.what === 'cursor',
     });
-    this.#probe = new TotalProbe(
-      async () => {
-        const repoId = this.#scope.session.repoId;
-        if (repoId === null || !this.#mounted) return;
-        const gen = this.#gen;
-        try {
-          this.#requests.probe++;
-          const page = await commands.logPage({ repoId, cursor: null, startRow: 0, limit: 1 });
-          if (!this.#scope.session.isCurrent(gen)) return;
-          if (page.epoch > this.#scope.graph.epoch) void this.refresh();
-          else this.#scope.graph.noteMeta(page);
-        } catch (e) {
-          // Never swallowed: routed by handleError. A failed probe stops (one toast per turn would be harassment);
-          // the next rereading (new epoch) the restart, and `End` gets `total` by `resolveTotal`.
-          this.#probeFailed = true;
-          this.#scope.reportError(e, { command: 'log_page' });
-        }
-      },
-      () => !this.#mounted || this.#scope.graph.total !== null || this.#probeFailed,
-    );
-    this.#refreshing = createCoalescer(() => this.#doRefresh());
   }
 
-  // ── Cycle de vie
+  /** The window the loader must guarantee, as real rows (`null` while the view is not mounted or not measured). */
+  #loaderView(): { firstRow: number; lastRow: number; center: number } | null {
+    if (!this.#mounted || this.#h <= 0) return null;
+    return {
+      firstRow: Math.max(0, this.#win.first - this.#off),
+      lastRow: this.#win.last - this.#off,
+      center: this.#centerRow(),
+    };
+  }
+
+  #createProbe(): TotalProbe {
+    return new TotalProbe(
+      () => this.#probeTotal(),
+      () => !this.#mounted || this.#scope.graph.total !== null || this.#probeFailed,
+    );
+  }
+
+  /** One probe of `total`: a page of a single row, whose metadata tells whether the index is complete. */
+  async #probeTotal(): Promise<void> {
+    const repoId = this.#scope.session.repoId;
+    if (repoId === null || !this.#mounted) return;
+    const gen = this.#gen;
+    try {
+      this.#requests.probe++;
+      const page = await commands.logPage({ repoId, cursor: null, startRow: 0, limit: 1 });
+      if (!this.#scope.session.isCurrent(gen)) return;
+      if (page.epoch > this.#scope.graph.epoch) void this.refresh();
+      else this.#scope.graph.noteMeta(page);
+    } catch (e) {
+      // The error is reported through handleError, so it is not swallowed. A failed probe stops (one toast per turn
+      // would be harassment); the next reread (new epoch) restarts it, and `End` gets `total` by `resolveTotal`.
+      this.#probeFailed = true;
+      this.#scope.reportError(e, { command: 'log_page' });
+    }
+  }
+
+  // ── Lifecycle
 
   mount(els: ControllerEls): void {
     this.#els = els;
     this.#mounted = true;
-    this.#gen = this.#scope.session.gen;
-    this.#scrollTop = this.#scope.graph.scrollTop;
-    // The saved offset already includes WIP. Establish its baseline before status effects
-    // run, so returning to a tab does not compensate by another row on every mount.
-    this.#wip = this.#scope.status.files.length > 0;
-    this.#others = otherWips(this.#scope.refs);
-    this.#othersDirty = true;
-    this.#off = this.#others.length + (this.#wip ? 1 : 0);
-    this.search.query = this.#scope.graph.searchQuery;
-    if (this.#scope.graph.searchOpen && this.search.query) this.search.restart();
-    this.#askedFilter = this.#scope.graph.filter;
+    this.#restoreFromStores();
     setActive(this);
-    try {
-      // jsdom does not implement the Canvas (`getContext` journal "Not implemented") : we do not draw there.
-      this.#ctx = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent) ? null : els.canvas.getContext('2d');
-    } catch {
-      this.#ctx = null;
-    }
+    this.#ctx = canvasContext(els.canvas);
     this.#pool = new RowPool(els.rows);
     this.refStack = els.stack ? new RefStack(els.stack) : null;
     this.#palette = readPalette();
     this.#dim = app.get('graph.dimUnreachable');
-    this.#headTarget = this.#scope.repo.head?.oid ?? null;
-    this.#dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    if (typeof ResizeObserver !== 'undefined') {
-      this.#ro = new ResizeObserver((entries) => {
-        const r = entries[entries.length - 1]?.contentRect;
-        if (r) this.resize(r.width, r.height);
-      });
-      this.#ro.observe(els.viewport);
-    }
+    const { repo } = this.#scope;
+    this.#headTarget = repo.head?.oid ?? null;
+    this.#dpr = currentDpr();
+    this.#observeResize(els.viewport);
     this.#scope.graph.registerRefresher(() => this.refresh());
     this.#scope.graph.registerRevealer((oid) => this.reveal(oid));
     this.#startProbe();
-    // The relative dates ("3 hours ago") are rewritten every minute.
     this.#clock = setInterval(() => {
       this.#now = Date.now();
       this.touch();
-    }, 60_000);
+    }, CLOCK_TICK_MS);
     this.invalidate();
+  }
+
+  /** Picks up what the stores already know when the view mounts: saved scroll, WIP rows, search, filter. */
+  #restoreFromStores(): void {
+    const scope = this.#scope;
+    this.#gen = scope.session.gen;
+    this.#scrollTop = scope.graph.scrollTop;
+    // The saved offset already includes WIP. Establish its baseline before status effects
+    // run, so returning to a tab does not compensate by another row on every mount.
+    this.#wip = scope.status.files.length > 0;
+    this.#others = otherWips(scope.refs);
+    this.#othersDirty = true;
+    this.#off = this.#others.length + (this.#wip ? 1 : 0);
+    this.search.query = scope.graph.searchQuery;
+    if (scope.graph.searchOpen && this.search.query) this.search.restart();
+    this.#askedFilter = scope.graph.filter;
+  }
+
+  #observeResize(viewport: HTMLElement): void {
+    if (typeof ResizeObserver === 'undefined') return;
+    this.#ro = new ResizeObserver((entries) => {
+      const r = entries[entries.length - 1]?.contentRect;
+      if (r) this.resize(r.width, r.height);
+    });
+    this.#ro.observe(viewport);
   }
 
   unmount(): void {
@@ -273,13 +368,13 @@ export class GraphController {
   }
 
   // - - - Inputs (viewport events, reactive effects)
-  /** Viewport size (px CSS). Redessine immediately: the resized canvas would otherwise be empty until the next frame. */
+  /** Viewport size (CSS px). Redraws immediately: the resized canvas would otherwise be empty until the next frame. */
   resize(w: number, h: number): void {
     const els = this.#els;
     if (!els || (w === this.#w && h === this.#h)) return;
     this.#w = w;
     this.#h = h;
-    this.#dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    this.#dpr = currentDpr();
     els.canvas.width = Math.max(1, Math.round(w * this.#dpr));
     els.canvas.height = Math.max(1, Math.round(h * this.#dpr));
     els.canvas.style.width = `${w}px`;
@@ -288,9 +383,9 @@ export class GraphController {
     this.#pool?.grow(poolSize(h));
     this.#applyColumns();
     this.#rev++;
-    // Immediate drawing (other than resized canvas remains empty a frame) without touch at container height: change
-    // celle-ci makes the scroll bar appear / disappear, so vary the width observed, in the same pass of
-    // ResizeObserver ("loop completed with undelivered notifications"). The height is updated to the next frame.
+    // Immediate drawing (the resized canvas would stay empty for a frame) without touching the container height:
+    // that would make the scroll bar appear / disappear and so change the observed width in the same ResizeObserver
+    // pass ("loop completed with undelivered notifications"). The height is updated on the next frame.
     this.#drawNow(false);
     this.invalidate();
   }
@@ -304,12 +399,13 @@ export class GraphController {
     this.invalidate();
   }
 
-  /** A displayed data has changed (pages, status, refs, setting, selection...): next frame. */
+  /** Displayed data has changed (pages, status, refs, setting, selection...): redraw on the next frame. */
   invalidate(): void {
-    if (!this.#raf && this.#mounted && typeof requestAnimationFrame !== 'undefined') this.#raf = requestAnimationFrame(() => this.#frame());
+    if (this.#raf || !this.#mounted || typeof requestAnimationFrame === 'undefined') return;
+    this.#raf = requestAnimationFrame(() => this.#frame());
   }
 
-  /** The lines DOM and Canvas are rewritten (page received, labels, WIP, HEAD...). */
+  /** The DOM rows and the Canvas are rewritten (page received, labels, WIP, HEAD...). */
   touch(): void {
     this.#rev++;
     this.invalidate();
@@ -348,22 +444,25 @@ export class GraphController {
   }
 
   onRefs(): void {
+    const { refs } = this.#scope;
     const m = new Map<string, string>();
-    for (const b of this.#scope.refs.snapshot?.local ?? []) if (b.upstream) m.set(b.name, b.upstream.ref);
+    for (const b of refs.snapshot?.local ?? []) if (b.upstream) m.set(b.name, b.upstream.ref);
     this.#upstreams = m;
     this.touch();
   }
 
-  /** Deposition and HEAD: surface root (shallow), Oid of HEAD (sampling, WIP node, accent ring). */
+  /** Repository and HEAD: shallow root, oid of HEAD (sampling, WIP node, accent ring). */
   onRepo(): void {
-    this.#shallow = this.#scope.repo.info?.isShallow ?? false;
-    this.#headTarget = this.#scope.repo.head?.oid ?? null;
+    const { repo } = this.#scope;
+    this.#shallow = repo.info?.isShallow ?? false;
+    this.#headTarget = repo.head?.oid ?? null;
     this.touch();
   }
 
-  /** `this.#scope.status.snapshot`: presence and counters of line WIP; scrolling is compensated for not shifting lines. */
+  /** The status snapshot: presence and counters of the WIP row; scrolling is compensated so rows do not shift. */
   onStatus(): void {
-    const files = this.#scope.status.snapshot?.files ?? [];
+    const { status, graph } = this.#scope;
+    const files = status.snapshot?.files ?? [];
     const wip = files.length > 0;
     let unstaged = 0;
     let staged = 0;
@@ -376,15 +475,16 @@ export class GraphController {
     this.#wipCounts = { unstaged, staged, conflicts };
     if (wip !== this.#wip) {
       this.#wip = wip;
-      if (!wip && this.#scope.graph.selection.kind === 'wip') this.#scope.graph.clearSelection();
+      if (!wip && graph.selection.kind === 'wip') graph.clearSelection();
       this.#applyOff();
     }
     this.touch();
   }
 
   /**
-   * The filter in the store changed: the pages loaded so far were asked without it, so they are asked again (around the
-   * first visible row; the old ones stay on screen until the new ones are there). Nothing is hidden: rows that do not match are dimmed.
+   * The filter in the store changed: the pages loaded so far were asked without it, so they are asked again (around
+   * the first visible row; the old ones stay on screen until the new ones are there). Nothing is hidden: rows that
+   * do not match are dimmed.
    */
   onFilter(): void {
     const f = this.#scope.graph.filter;
@@ -399,13 +499,9 @@ export class GraphController {
     return f ? { filter: f } : {};
   }
 
-  /** The other worktrees' WIP lines changed (list, counters, a tab's status): lines appear or go above the commits. */
+  /** The other worktrees' WIP rows changed (list, counters, a tab's status): rows appear or go above the commits. */
   setOthers(next: readonly OtherWip[]): void {
-    const same = next.length === this.#others.length && next.every((o, i) => {
-      const was = this.#others[i]!;
-      return o.path === was.path && o.name === was.name && o.headOid === was.headOid && o.unstaged === was.unstaged
-        && o.staged === was.staged && o.conflicts === was.conflicts && o.files === was.files;
-    });
+    const same = next.length === this.#others.length && next.every((o, i) => sameOtherWip(o, this.#others[i]!));
     if (same) return;
     this.#others = next;
     this.#othersDirty = true;
@@ -434,9 +530,9 @@ export class GraphController {
   }
 
   /**
-   * Search results → what is in full and what fades. While there are results, every row the search did not find fades like a
-   * row the filter does not match (canvas lanes and the row's text); the results keep their look, and the selected one is the
-   * current result. The lines are rewritten (`touch`): their `data-filtered` follows.
+   * Search results → what is in full and what fades. While there are results, every row the search did not find
+   * fades like a row the filter does not match (canvas lanes and the row's text); the results keep their look, and
+   * the selected one is the current result. The rows are rewritten (`touch`): their `data-filtered` follows.
    */
   onMatches(): void {
     const m = this.search.matches;
@@ -446,9 +542,9 @@ export class GraphController {
   }
 
   /**
-   * A loaded row the search left out. Fading rule, for the text (`data-filtered`) and the lanes alike: a row is in full only
-   * if it passes the filter (when one is in force) AND, while a search has results, is one of them. A truncated list of
-   * results fades nothing past its last result.
+   * A loaded row the search left out. Fading rule, for the text (`data-filtered`) and the lanes alike: a row is in
+   * full only if it passes the filter (when one is in force) AND, while a search has results, is one of them. A
+   * truncated list of results fades nothing past its last result.
    */
   #searchFaded(row: number): boolean {
     return this.#matchRows !== null && row <= this.#matchUpTo && !this.#matchRows.has(row);
@@ -487,10 +583,16 @@ export class GraphController {
   /** List of the labels of a line that do not fit (see render/ref-stack.ts). */
   refStack: RefStack | null = null;
 
-  /** Labels of the commit at content index `index`, and the colour of its lane, for the list over the line. */
+  /** Labels of the commit at content index `index`, and the colour of its lane, for the list over the row. */
   labelsFor(index: number): { layout: LabelLayout; color: number } | null {
     const r = this.#view.row(index);
-    return r && r.refs.length ? { layout: layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null), color: r.color & 7 } : null;
+    const layout = r ? this.#layoutOf(r) : null;
+    return r && layout ? { layout, color: r.color & 7 } : null;
+  }
+
+  /** The labels of a row laid out for display (`null` when it has none). */
+  #layoutOf(r: GraphRow): LabelLayout | null {
+    return r.refs.length ? layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null) : null;
   }
 
   get els(): ControllerEls | null {
@@ -541,7 +643,7 @@ export class GraphController {
     return this.#wip && index === -1 ? { own: true } : null;
   }
 
-  /** Line at the actual row `index` (−1 = WIP; below it, the other worktrees' WIP lines), or `null` if it does not exist / is not loaded. */
+  /** Row at the real index `index` (−1 = WIP; above it, the other worktrees' WIP rows), or `null` if absent. */
   rowInfo(index: number): RowInfo | null {
     if (index < 0) {
       const w = this.#wipAt(index);
@@ -565,10 +667,11 @@ export class GraphController {
   /** Visible real rangs (without rendering margin): `first` can be −1 (line WIP). */
   visibleRange(): { first: number; last: number } {
     const w = this.#win;
-    return { first: w.firstVisible - this.#off, last: Math.min(w.lastVisible, this.#rowCount + this.#off - 1) - this.#off };
+    const lastVisible = Math.min(w.lastVisible, this.#rowCount + this.#off - 1);
+    return { first: w.firstVisible - this.#off, last: lastVisible - this.#off };
   }
 
-  /** Real Rang under the `y` command (px from the top of the viewport) — pure collision test, without page layout reading. */
+  /** Real row under the ordinate `y` (px from the top of the viewport): a pure hit test, no layout reading. */
   rowAtY(y: number): number {
     return vrowAtY(y, this.#vTop) - this.#off;
   }
@@ -611,7 +714,7 @@ export class GraphController {
   scrollToRow(row: number, align: 'nearest' | 'center'): void {
     this.#applySizer();
     const vrows = this.#rowCount + this.#off;
-    const target = scrollToVrow(row + this.#off, this.#vTop, this.#h, vrows, align);
+    const target = scrollToVrow(row + this.#off, { vTop: this.#vTop, viewH: this.#h, vrowCount: vrows }, align);
     if (target !== this.#vTop) this.#setScrollTop(target / this.#scale);
   }
 
@@ -626,41 +729,27 @@ export class GraphController {
   /** Makes the `row` row visible: load its page by `startRow` if it is not, then scroll. */
   async jumpToRow(row: number, align: 'nearest' | 'center' = 'center'): Promise<boolean> {
     if (row >= 0 && !findPage(this.#scope.graph.pages, row)) {
-      const ok = await this.#loadAt({ kind: 'startRow', startRow: Math.floor(row / PAGE_LIMIT) * PAGE_LIMIT, limit: PAGE_LIMIT }, row);
+      const startRow = Math.floor(row / PAGE_LIMIT) * PAGE_LIMIT;
+      const ok = await this.#loadAt({ kind: 'startRow', startRow, limit: PAGE_LIMIT }, row);
       if (!ok) return false;
     }
     this.scrollToRow(row, align);
     return true;
   }
 
-  /** Load a page on request (saut) and publish it; `center`: rank to keep in memory during eviction. */
-  async #loadAt(req: LoadRequest | { kind: 'around'; oid: string }, center: number): Promise<boolean> {
+  /** Loads a page on request (jump) and publishes it; `center`: row to keep in memory during eviction. */
+  async #loadAt(req: PageRequest, center: number): Promise<boolean> {
     const repoId = this.#scope.session.repoId;
     if (repoId === null) return false;
     const gen = this.#scope.session.gen;
     this.pagesLoading = true;
     const end = beginActivity('graph:jump');
-    this.#requests[req.kind === 'around' ? 'around' : req.kind === 'startRow' ? 'startRow' : 'cursor']++;
+    this.#requests[req.kind]++;
     try {
-      const args =
-        req.kind === 'around'
-          ? { repoId, cursor: null, aroundOid: req.oid }
-          : req.kind === 'startRow'
-            ? { repoId, cursor: null, startRow: req.startRow, limit: req.limit }
-            : { repoId, cursor: req.cursor };
-      const page = await commands.logPage({ ...args, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
+      const args = { ...pageArgs(repoId, req), maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() };
+      const page = await commands.logPage(args);
       if (!this.#scope.session.isCurrent(gen) || !this.#mounted) return false;
-      if (page.rows.length === 0) {
-        this.#scope.graph.noteMeta(page);
-        return false;
-      }
-      const c = req.kind === 'around' ? page.start + Math.max(0, page.rows.findIndex((r) => r.oid === req.oid)) : center;
-      const res = this.#scope.graph.addPage(page, c);
-      if (res === 'newer') {
-        await this.refresh();
-        return false;
-      }
-      return res !== 'stale';
+      return await this.#publishJumped(page, req, center);
     } catch (e) {
       if (isAppError(e) && e.code === 'STALE') {
         await this.refresh();
@@ -675,7 +764,24 @@ export class GraphController {
     }
   }
 
-  /** Selects `oid` and makes it visible, uploading its page (`aroundOid`) if necessary. Sidebar: Simple click on a branch. */
+  /** Publishes the page a jump asked for; `false` when it brought nothing usable (empty, stale, a newer epoch). */
+  async #publishJumped(page: LogPage, req: PageRequest, center: number): Promise<boolean> {
+    const graph = this.#scope.graph;
+    if (page.rows.length === 0) {
+      graph.noteMeta(page);
+      return false;
+    }
+    let at = center;
+    if (req.kind === 'around') at = page.start + Math.max(0, page.rows.findIndex((r) => r.oid === req.oid));
+    const res = graph.addPage(page, at);
+    if (res === 'newer') {
+      await this.refresh();
+      return false;
+    }
+    return res !== 'stale';
+  }
+
+  /** Selects `oid` and makes it visible, loading its page (`aroundOid`) if needed. Sidebar: click on a branch. */
   async reveal(oid: string): Promise<void> {
     this.#scope.graph.selectCommit(oid);
     let row = this.#pv().rowOf(oid);
@@ -696,7 +802,7 @@ export class GraphController {
     }
   }
 
-  /** Makes a commit visible (page loaded by `aroundOid` if needed, centered scroll) without changes the selection. */
+  /** Makes a commit visible (page loaded by `aroundOid` if needed, centered scroll) without changing the selection. */
   async scrollToOid(oid: string): Promise<void> {
     let row = this.#pv().rowOf(oid);
     if (row < 0) {
@@ -715,7 +821,7 @@ export class GraphController {
     await this.jumpToRow(m.row, 'center');
   }
 
-  /** `End` when `total` is still unknown: a very large `startRow` awaits the end of the index and brings back the total. */
+  /** `End` while `total` is unknown: a very large `startRow` waits for the end of the index and returns the total. */
   async resolveTotal(): Promise<number | null> {
     if (this.#scope.graph.total !== null) return this.#scope.graph.total;
     const repoId = this.#scope.session.repoId;
@@ -723,7 +829,7 @@ export class GraphController {
     this.pagesLoading = true;
     this.#requests.probe++;
     try {
-      const page = await commands.logPage({ repoId, cursor: null, startRow: 1_000_000_000, limit: 1 });
+      const page = await commands.logPage({ repoId, cursor: null, startRow: BEYOND_THE_END_ROW, limit: 1 });
       this.#scope.graph.noteMeta(page);
     } catch (e) {
       this.#scope.reportError(e, { command: 'log_page' });
@@ -738,8 +844,12 @@ export class GraphController {
     this.#probe.start();
   }
 
-  // "Refreshment by oid (new epoch) "
-  /** `repo:changed { refs | head | stash }`: Rereads the visible page (`aroundOid` = first visible line), the old one remains displayed. */
+  // ── Refresh by oid (new epoch)
+
+  /**
+   * `repo:changed { refs | head | stash }`: rereads the visible page (`aroundOid` = first visible row); the old one
+   * stays displayed.
+   */
   refresh(): Promise<void> {
     return this.#refreshing.trigger();
   }
@@ -747,7 +857,7 @@ export class GraphController {
   #captureAnchor(): Anchor {
     const pv = this.#pv();
     return captureAnchor(this.#vTop, this.#off, (row) => {
-      for (let r = row; r < row + 200; r++) {
+      for (let r = row; r < row + ANCHOR_SCAN_ROWS; r++) {
         const x = pv.row(r);
         if (!x) return null;
         if (x.kind === 'commit') return { oid: x.oid, row: r };
@@ -760,58 +870,68 @@ export class GraphController {
     const repoId = this.#scope.session.repoId;
     if (repoId === null || !this.#mounted) return;
     const gen = this.#scope.session.gen;
-    let anchor = this.#captureAnchor();
-    let page: LogPage;
+    const wanted = this.#captureAnchor();
     this.#requests.refresh++;
+    let fetched: { page: LogPage; anchor: Anchor };
     try {
-      try {
-        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...(anchor.oid && !anchor.top ? { aroundOid: anchor.oid } : {}), ...this.#filterArg() });
-      } catch (e) {
-        if (!(isAppError(e) && e.code === 'NOT_FOUND' && anchor.oid)) throw e;
-        // The commit can no longer be reached: first page, empty selection (04 "In error cases").
-        this.#scope.graph.clearSelection();
-        anchor = { oid: null, offset: 0, top: true };
-        page = await commands.logPage({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
-      }
+      fetched = await this.#fetchRefreshPage(repoId, wanted);
     } catch (e) {
-      // A failed rereading keeps the old page displayed; the error is reported (NOT_FOUND workdir → dedicated screen, without toast).
+      // A failed reread keeps the old page displayed; the error is reported (NOT_FOUND workdir → dedicated screen,
+      // without a toast).
       this.#scope.reportError(e, { command: 'log_page' });
       return;
     }
     if (!this.#scope.session.isCurrent(gen) || !this.#mounted) return;
-    this.#scope.graph.setPages([page]); // replaces at once: the old page has remained displayed so far (no empty flash)
+    const { page, anchor } = fetched;
+    this.#scope.graph.setPages([page]); // replaces at once: the old page stayed displayed so far (no empty flash)
     this.#loader.reset();
     this.#rev++;
     const v = restoreAnchor(anchor, this.#off, (oid) => this.#pv().rowOf(oid));
     this.#applySizer();
-    if (v !== null) this.#setScrollTop(v / this.#scale);
-    else this.#setScrollTop(0);
-    // The keyboard cursor and anchor return their rank by oid.
-    const s = this.#scope.graph.selection;
-    if (s.kind === 'commits') {
-      const a = this.#pv().rowOf(s.anchor);
-      this.anchorRow = a >= 0 ? a : null;
-      const last = this.#pv().rowOf(s.oids[s.oids.length - 1]!);
-      this.cursorRow = last >= 0 ? last : null;
-      for (const oid of s.oids) {
-        const r = this.#pv().rowOf(oid);
-        if (r >= 0) this.#scope.graph.noteRow(oid, r);
-      }
-    }
+    this.#setScrollTop(v === null ? 0 : v / this.#scale);
+    this.#restoreCursorRows();
     if (this.#scope.graph.total === null) this.#startProbe();
     if (this.#scope.graph.searchOpen && this.search.query.trim() !== '') this.search.restart();
     this.invalidate();
   }
 
-  // ── Chargement
+  /** The page to show after a refresh, around the anchor commit; an unreachable commit falls back on the top. */
+  async #fetchRefreshPage(repoId: number, anchor: Anchor): Promise<{ page: LogPage; anchor: Anchor }> {
+    const base = () => ({ repoId, cursor: null, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
+    try {
+      const around = anchor.oid && !anchor.top ? { aroundOid: anchor.oid } : {};
+      return { page: await commands.logPage({ ...base(), ...around }), anchor };
+    } catch (e) {
+      if (!(isAppError(e) && e.code === 'NOT_FOUND' && anchor.oid)) throw e;
+      // The commit can no longer be reached: first page, empty selection (04 "In error cases").
+      this.#scope.graph.clearSelection();
+      return { page: await commands.logPage(base()), anchor: { oid: null, offset: 0, top: true } };
+    }
+  }
+
+  /** After a reload the keyboard cursor and the range anchor get their row back by oid. */
+  #restoreCursorRows(): void {
+    const graph = this.#scope.graph;
+    const s = graph.selection;
+    if (s.kind !== 'commits') return;
+    const pv = this.#pv();
+    const anchor = pv.rowOf(s.anchor);
+    this.anchorRow = anchor >= 0 ? anchor : null;
+    const last = pv.rowOf(s.oids[s.oids.length - 1]!);
+    this.cursorRow = last >= 0 ? last : null;
+    for (const oid of s.oids) {
+      const r = pv.rowOf(oid);
+      if (r >= 0) graph.noteRow(oid, r);
+    }
+  }
+
+  // ── Loading
 
   async #fetchPage(req: LoadRequest): Promise<LogPage> {
     const repoId = this.#scope.session.repoId;
-    if (repoId === null) throw new Error("No repository open");
-    this.#requests[req.kind === 'cursor' ? 'cursor' : 'startRow']++;
-    return req.kind === 'cursor'
-      ? commands.logPage({ repoId, cursor: req.cursor, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() })
-      : commands.logPage({ repoId, cursor: null, startRow: req.startRow, limit: req.limit, maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
+    if (repoId === null) throw new Error('No repository open');
+    this.#requests[req.kind]++;
+    return commands.logPage({ ...pageArgs(repoId, req), maxVisibleLane: MAX_LANE_COLS, ...this.#filterArg() });
   }
 
   #centerRow(): number {
@@ -839,11 +959,11 @@ export class GraphController {
   #applyColumns(): void {
     const els = this.#els;
     if (!els) return;
-    const cols = columnLayout(this.#w, this.#scope.graph.maxLanes);
+    const maxLanes = this.#scope.graph.maxLanes;
+    const cols = columnLayout(this.#w, maxLanes);
     this.#params.graphX = cols.graphX;
     this.#params.graphW = cols.graph;
-    const prev = this.columns;
-    if (prev.refs !== cols.refs || prev.graph !== cols.graph || prev.author !== cols.author || prev.date !== cols.date || prev.sha !== cols.sha) {
+    if (!sameColumns(this.columns, cols)) {
       this.columns = cols;
       const st = els.root.style;
       st.setProperty('--c-refs', `${cols.refs}px`);
@@ -851,12 +971,12 @@ export class GraphController {
       st.setProperty('--c-author', `${cols.author}px`);
       st.setProperty('--c-date', `${cols.date}px`);
       st.setProperty('--c-sha', `${cols.sha}px`);
-      // Masked column (near zone): its cell remains in the grid (width 0, no margin) so as not to shift the following.
+      // Masked column (narrow area): its cell stays in the grid (width 0, no margin) so as not to shift the following.
       els.root.toggleAttribute('data-no-author', cols.author === 0);
       els.root.toggleAttribute('data-no-date', cols.date === 0);
       els.root.toggleAttribute('data-no-sha', cols.sha === 0);
     }
-    const hidden = hiddenLanes(this.#scope.graph.maxLanes);
+    const hidden = hiddenLanes(maxLanes);
     if (hidden !== this.hiddenLaneCount) this.hiddenLaneCount = hidden;
   }
 
@@ -869,57 +989,87 @@ export class GraphController {
   }
 
   #describe(real: number): RowDesc | null {
-    if (real < 0) {
-      const w = this.#wipAt(real);
-      if (!w) return null;
-      if (!w.own) {
-        const o = w.other;
-        const title = t('graph.worktreeWip.title', { name: o.name });
-        return {
-          kind: 'worktree-wip', index: real, oid: '', stashIndex: null, summary: title, author: '', avatar: 0, initials: '', date: '', sha: '',
-          color: 0, labels: null, wip: { unstaged: o.unstaged, staged: o.staged, conflicts: o.conflicts }, dim: false,
-          label: tp('graph.worktreeWip.label', o.files, { name: o.name }), shallow: false, lane: 0, worktree: o.path,
-        };
-      }
-      return {
-        kind: 'wip', index: -1, oid: '', stashIndex: null, summary: t('graph.wip.title'), author: '', avatar: 0, initials: '', date: '', sha: '',
-        color: 0, labels: null, wip: this.#wipCounts, dim: false, label: t('graph.wip.title'), shallow: false, lane: 0,
-      };
-    }
+    if (real < 0) return this.#describeWip(real);
     const r = this.#view.row(real);
-    if (!r) {
-      return { kind: 'skeleton', index: real, oid: '', stashIndex: null, summary: '', author: '', avatar: 0, initials: '', date: '', sha: '', color: 0, labels: null, wip: null, dim: false, label: '', shallow: false, lane: 0 };
+    return r ? this.#describeCommit(real, r) : blankRow('skeleton', real);
+  }
+
+  /** The WIP rows above the commits: this worktree's (−1) or another worktree's. */
+  #describeWip(real: number): RowDesc | null {
+    const w = this.#wipAt(real);
+    if (!w) return null;
+    if (w.own) {
+      const title = t('graph.wip.title');
+      return { ...blankRow('wip', -1), summary: title, wip: this.#wipCounts, label: title };
     }
-    const author = this.#view.authorName(real);
-    const email = this.#view.authorEmail(real);
+    const o = w.other;
+    return {
+      ...blankRow('worktree-wip', real),
+      summary: t('graph.worktreeWip.title', { name: o.name }),
+      wip: { unstaged: o.unstaged, staged: o.staged, conflicts: o.conflicts },
+      label: tp('graph.worktreeWip.label', o.files, { name: o.name }),
+      worktree: o.path,
+    };
+  }
+
+  #describeCommit(real: number, r: GraphRow): RowDesc {
+    const view = this.#view;
+    const author = view.authorName(real);
+    const email = view.authorEmail(real);
     const stash = r.kind === 'stash';
     const summary = stash ? `stash@{${r.stashIndex ?? 0}}: ${r.summary}` : r.summary;
+    const sha = r.oid.slice(0, 7);
     return {
       kind: stash ? 'stash' : 'commit', index: real, oid: r.oid, stashIndex: r.stashIndex, summary, author,
-      avatar: avatarColor(email || author), initials: initials(author), date: formatGraphDate(r.time, this.#now), sha: r.oid.slice(0, 7),
-      color: r.color, labels: r.refs.length ? layoutLabels(r.refs, (n) => this.#upstreams.get(n) ?? null) : null, wip: null,
-      dim: this.#dim && !this.#reach.isReachable(r), filtered: this.#view.isUnmatched(real) || this.#searchFaded(real), label: `${summary} — ${author} — ${r.oid.slice(0, 7)}`,
+      avatar: avatarColor(email || author), initials: initials(author), date: formatGraphDate(r.time, this.#now), sha,
+      color: r.color, labels: this.#layoutOf(r), wip: null,
+      dim: this.#dim && !this.#reach.isReachable(r),
+      filtered: view.isUnmatched(real) || this.#searchFaded(real),
+      label: `${summary} — ${author} — ${sha}`,
       shallow: this.#shallow && r.parents.length === 0 && !stash, lane: r.lane,
     };
   }
 
+  /**
+   * One frame: syncs the data, positions the window, rewrites the DOM rows that entered it, draws the canvas, and
+   * asks for the pages that are missing. Only cached values are read (no layout read).
+   */
   #frame = (writeSizer = true): void => {
     this.#raf = 0;
     const els = this.#els;
     const pool = this.#pool;
     if (!els || !pool || this.#h <= 0 || pool.size === 0) return;
     const t0 = performance.now();
-
-    // Window moved to a different density screen: the resolution of the canvas follows (read `devicePixelRatio`, no layout).
-    const ratio = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    if (ratio !== this.#dpr) {
-      this.#dpr = ratio;
-      els.canvas.width = Math.max(1, Math.round(this.#w * ratio));
-      els.canvas.height = Math.max(1, Math.round(this.#h * ratio));
-    }
-
-    // Data: new page list → view, HEAD, HEAD line of the WIP node, reachability.
+    this.#syncDensity(els);
     const pages = this.#scope.graph.pages;
+    this.#syncData(pages);
+    this.#syncLayout();
+    this.#applySizer(writeSizer);
+    if (writeSizer && this.#restoreScroll) {
+      els.viewport.scrollTop = this.#scrollTop;
+      this.#restoreScroll = false;
+    }
+    const vrows = this.#rowCount + this.#off;
+    const win = this.#locateWindow(pool.size, vrows);
+    this.#writePool(els, pool, win, vrows);
+    this.#syncActiveDescendant(els, pool);
+    const drawn = this.#paintCanvas(win);
+    this.#dt[this.#dtCount++ % DRAW_SAMPLES] = performance.now() - t0;
+    this.#markWindow(els, win, vrows, drawn);
+    this.#requestMissing(win, pages);
+  };
+
+  /** Window moved to a screen of another density: the canvas resolution follows (reads `devicePixelRatio` only). */
+  #syncDensity(els: ControllerEls): void {
+    const ratio = currentDpr();
+    if (ratio === this.#dpr) return;
+    this.#dpr = ratio;
+    els.canvas.width = Math.max(1, Math.round(this.#w * ratio));
+    els.canvas.height = Math.max(1, Math.round(this.#h * ratio));
+  }
+
+  /** Data: new page list or HEAD → view, HEAD row, reachability; then where the other worktrees' WIP rows hang. */
+  #syncData(pages: readonly LogPage[]): void {
     const head = this.#headTarget;
     if (pages !== this.#framePages || head !== this.#headOid) {
       this.#pv();
@@ -927,7 +1077,7 @@ export class GraphController {
       this.#headOid = head;
       this.#now = Date.now();
       this.#reach.feed(pages, head, this.#scope.graph.epoch);
-      // -3: no HEAD (repository empty: the WIP node is not connected to anything); -2: HEAD outside loaded pages.
+      // -3: no HEAD (empty repository: the WIP node is not connected to anything); -2: HEAD outside the loaded pages.
       const hr = head ? this.#view.rowOf(head) : -3;
       const hrow = hr >= 0 ? this.#view.row(hr) : null;
       this.#headRow = head && hr < 0 ? -2 : hr;
@@ -940,29 +1090,32 @@ export class GraphController {
       this.#othersDirty = false;
       this.#syncOtherDraw();
     }
-    // Width of the Graph column: follows `maxLanes` (which grows with the index, including by a simple probe of `total`).
-    if (this.#scope.graph.maxLanes !== this.#lastLanes) {
-      this.#lastLanes = this.#scope.graph.maxLanes;
+  }
+
+  /** Width of the graph column follows `maxLanes` (which grows with the index, even through a probe of `total`). */
+  #syncLayout(): void {
+    const graph = this.#scope.graph;
+    if (graph.maxLanes !== this.#lastLanes) {
+      this.#lastLanes = graph.maxLanes;
       this.#applyColumns();
     }
-    const empty = pages.length > 0 && this.#scope.graph.total === 0;
+    const empty = graph.pages.length > 0 && graph.total === 0;
     if (empty !== this.empty) this.empty = empty;
-    const off = this.#off;
-    this.#applySizer(writeSizer);
-    if (writeSizer && this.#restoreScroll) {
-      els.viewport.scrollTop = this.#scrollTop;
-      this.#restoreScroll = false;
-    }
-    const vrows = this.#rowCount + off;
+  }
+
+  /** Computes the virtual scroll position and the window of rows to render, and records both. */
+  #locateWindow(poolSize: number, vrows: number): RowWindow {
     const maxTop = Math.max(0, vrows * ROW_H - this.#h);
     const dpr = this.#dpr;
     const vTop = Math.min(maxTop, Math.round(this.#scrollTop * this.#scale * dpr) / dpr);
     this.#vTop = vTop;
-    const win = rowWindow(vTop, this.#h, pool.size, vrows);
-    this.#win = win;
+    this.#win = rowWindow(vTop, this.#h, poolSize, vrows);
+    return this.#win;
+  }
 
-    // Pool DOM: a line `r` occupies the `r mod taille` location; only the lines entered in the window are rewritten.
-    const tr = `translateY(${-vTop}px)`;
+  /** DOM pool: row `r` occupies slot `r mod size`; only the rows that entered the window are rewritten. */
+  #writePool(els: ControllerEls, pool: RowPool, win: RowWindow, vrows: number): void {
+    const tr = `translateY(${-this.#vTop}px)`;
     if (tr !== this.#rowsTransform) {
       this.#rowsTransform = tr;
       els.rows.style.transform = tr;
@@ -970,84 +1123,100 @@ export class GraphController {
     const rev = this.#rev;
     for (let v = win.first; v <= win.last; v++) {
       const slot = pool.slotFor(v);
-      const real = v - off;
-      const valid = v < vrows;
-      if (slot.vrow !== v || slot.rev !== rev) {
-        if (slot.vrow !== v) place(slot, v);
-        slot.rev = rev;
-        const d = valid ? this.#describe(real) : null;
-        if (d) bindRow(slot, d);
-        else clearRow(slot);
-        setSelected(slot, false);
-      }
-      if (valid) {
-        const k = slot.kind;
-        const sel = k === 'wip' ? this.#wipSel : k === 'stash' ? slot.oid === this.#stashSel : k === 'commit' ? this.#sel.has(slot.oid) : false;
-        if (sel !== slot.selected) setSelected(slot, sel);
-      }
+      if (slot.vrow !== v || slot.rev !== rev) this.#rewriteSlot(slot, v, vrows);
+      if (v >= vrows) continue;
+      const sel = this.#slotSelected(slot);
+      if (sel !== slot.selected) setSelected(slot, sel);
     }
+  }
 
-    // Accessibility: the focus remains on the viewport, the keyboard cursor line is announced by aria-activedescendant.
+  /** Rewrites the slot of virtual row `v` (cleared past the last row). */
+  #rewriteSlot(slot: Slot, v: number, vrows: number): void {
+    if (slot.vrow !== v) place(slot, v);
+    slot.rev = this.#rev;
+    const d = v < vrows ? this.#describe(v - this.#off) : null;
+    if (d) bindRow(slot, d);
+    else clearRow(slot);
+    setSelected(slot, false);
+  }
+
+  #slotSelected(slot: Slot): boolean {
+    switch (slot.kind) {
+      case 'wip':
+        return this.#wipSel;
+      case 'stash':
+        return slot.oid === this.#stashSel;
+      case 'commit':
+        return this.#sel.has(slot.oid);
+      default:
+        return false;
+    }
+  }
+
+  /** Accessibility: focus stays on the viewport, the keyboard cursor row is announced by aria-activedescendant. */
+  #syncActiveDescendant(els: ControllerEls, pool: RowPool): void {
     let active = '';
     if (this.cursorRow !== null) {
-      const slot = pool.slotFor(this.cursorRow + off);
-      if (slot.vrow === this.cursorRow + off && slot.kind !== '') active = slot.el.id;
+      const vrow = this.cursorRow + this.#off;
+      const slot = pool.slotFor(vrow);
+      if (slot.vrow === vrow && slot.kind !== '') active = slot.el.id;
     }
-    if (active !== this.#activeId) {
-      this.#activeId = active;
-      if (active) els.viewport.setAttribute('aria-activedescendant', active);
-      else els.viewport.removeAttribute('aria-activedescendant');
-    }
+    if (active === this.#activeId) return;
+    this.#activeId = active;
+    if (active) els.viewport.setAttribute('aria-activedescendant', active);
+    else els.viewport.removeAttribute('aria-activedescendant');
+  }
 
-    // Canvas.
+  /** Canvas: fills the shared parameters and draws; returns the number of rows with data in the visible area. */
+  #paintCanvas(win: RowWindow): number {
     const ctx = this.#ctx;
-    let drawn = 0;
-    if (ctx && typeof Path2D !== 'undefined') {
-      const p = this.#params;
-      p.w = this.#w;
-      p.h = this.#h;
-      p.dpr = dpr;
-      p.vTop = vTop;
-      p.first = win.first;
-      p.last = win.last;
-      p.wip = this.#wip;
-      p.others = this.#otherDraw;
-      p.maxLanes = this.#scope.graph.maxLanes;
-      p.rows = this.#view;
-      p.rowCount = this.#rowCount;
-      p.selected = this.#sel;
-      p.stashSelected = this.#stashSel;
-      p.wipSelected = this.#wipSel;
-      p.hoverRow = this.#hover;
-      p.matchRows = this.#matchRows;
-      p.matchUpTo = this.#matchUpTo;
-      p.filterActive = this.#scope.graph.filter !== null;
-      p.headOid = head;
-      p.wipLane = this.#headLane;
-      p.wipColor = this.#headColor;
-      p.headRow = this.#headRow;
-      p.palette = this.#palette;
-      drawn = draw(ctx, p, () => new Path2D()).rows;
-    }
-    this.#dt[this.#dtCount++ % DRAW_SAMPLES] = performance.now() - t0;
+    if (!ctx || typeof Path2D === 'undefined') return 0;
+    const p = this.#params;
+    p.w = this.#w;
+    p.h = this.#h;
+    p.dpr = this.#dpr;
+    p.vTop = this.#vTop;
+    p.first = win.first;
+    p.last = win.last;
+    p.wip = this.#wip;
+    p.others = this.#otherDraw;
+    p.maxLanes = this.#scope.graph.maxLanes;
+    p.rows = this.#view;
+    p.rowCount = this.#rowCount;
+    p.selected = this.#sel;
+    p.stashSelected = this.#stashSel;
+    p.wipSelected = this.#wipSel;
+    p.hoverRow = this.#hover;
+    p.matchRows = this.#matchRows;
+    p.matchUpTo = this.#matchUpTo;
+    p.filterActive = this.#scope.graph.filter !== null;
+    p.headOid = this.#headOid;
+    p.wipLane = this.#headLane;
+    p.wipColor = this.#headColor;
+    p.headRow = this.#headRow;
+    p.palette = this.#palette;
+    return draw(ctx, p, () => new Path2D()).rows;
+  }
 
-    // Window rendered (tests) and first display mark (B2).
-    const rs = String(win.first - off);
-    const re = String(Math.min(win.last, vrows - 1) - off);
-    if (els.canvas.getAttribute('data-row-start') !== rs) els.canvas.setAttribute('data-row-start', rs);
-    if (els.canvas.getAttribute('data-row-end') !== re) els.canvas.setAttribute('data-row-end', re);
-    // B2: "First 60 drawn lines" — or all visible lines when the viewport shows less (or the log is shorter).
-    if (!this.#firstPaint && drawn >= Math.min(FIRST_PAINT_ROWS, Math.ceil(this.#h / ROW_H), Math.max(1, this.#rowCount + off))) {
+  /** Rendered window (tests) and first display mark (B2). */
+  #markWindow(els: ControllerEls, win: RowWindow, vrows: number, drawn: number): void {
+    const off = this.#off;
+    setAttrIfChanged(els.canvas, 'data-row-start', String(win.first - off));
+    setAttrIfChanged(els.canvas, 'data-row-end', String(Math.min(win.last, vrows - 1) - off));
+    // B2: "First 60 rows drawn", or every visible row when the viewport shows fewer (or the log is shorter).
+    const firstPaintRows = Math.min(FIRST_PAINT_ROWS, Math.ceil(this.#h / ROW_H), Math.max(1, this.#rowCount + off));
+    if (!this.#firstPaint && drawn >= firstPaintRows) {
       this.#firstPaint = true;
       perfMark('gitmini:graph-first-paint');
     }
+  }
 
-    // Loading: visible and then preloaded (only one flight request, replanned at each turn).
+  /** Loading: the visible pages, then the preloaded ones (a single request in flight, replanned at each turn). */
+  #requestMissing(win: RowWindow, pages: readonly LogPage[]): void {
     const key = `${win.first}:${win.last}:${pages.length}:${this.#scope.graph.total}`;
-    if (key !== this.#lastEnsureKey) {
-      this.#lastEnsureKey = key;
-      this.#updateMissing();
-      this.#loader.ensure();
-    }
-  };
+    if (key === this.#lastEnsureKey) return;
+    this.#lastEnsureKey = key;
+    this.#updateMissing();
+    this.#loader.ensure();
+  }
 }

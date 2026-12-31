@@ -38,7 +38,7 @@ export interface ActionDef {
   id: string;
   /** English wording (palette, menus, infobulles). */
   label: string | ((ctx: ActionContext) => string);
-  /** False = the action is not listed in the palette (remains usable by menus and toolbar). Default: true. */
+  /** When false, the action is not listed in the palette (it stays usable by menus and the toolbar). Default: true. */
   palette?: boolean;
   /** Disabled if false (default: enabled). The disabled commands are not listed in the palette. */
   enabled?: (ctx: ActionContext) => boolean;

@@ -11,13 +11,18 @@ export function splitPath(path: string): { dir: string; name: string } {
   return slash < 0 ? { dir: '', name: path } : { dir: path.slice(0, slash), name: path.slice(slash + 1) };
 }
 
+const BYTES_PER_KIB = 1024;
+
 /** "512 B", "1.2 KiB": the size of the saved content. */
 export function formatSize(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : formatBytes(bytes);
+  return bytes < BYTES_PER_KIB ? `${bytes} B` : formatBytes(bytes);
 }
 
 /** The line under the file name: `Discarded · executable · 1.2 KiB · 2 minutes ago`. */
-export function entryMeta(entry: Pick<DiscardedFile, 'source' | 'kind' | 'size' | 'time'>, now: number = Date.now()): string {
+export function entryMeta(
+  entry: Pick<DiscardedFile, 'source' | 'kind' | 'size' | 'time'>,
+  now: number = Date.now(),
+): string {
   const parts = [t(`trash.source.${entry.source}`)];
   if (entry.kind !== 'file') parts.push(t(`trash.kind.${entry.kind}`));
   parts.push(formatSize(entry.size), formatRelative(entry.time, now));

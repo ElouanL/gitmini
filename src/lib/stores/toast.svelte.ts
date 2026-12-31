@@ -34,7 +34,7 @@ export interface ToastItem {
   count: number;
 }
 
-export const MAX_VISIBLE_TOASTS = 5;
+const MAX_VISIBLE_TOASTS = 5;
 const MAX_QUEUED_TOASTS = 20;
 
 const DEFAULT_TIMEOUT: Record<ToastKind, number | null> = { info: 4000, success: 4000, error: null, undo: 10_000 };

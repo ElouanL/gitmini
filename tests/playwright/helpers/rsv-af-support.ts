@@ -11,7 +11,7 @@ import { expect, gitDir, tid, writeSettings, type App, type Repo } from '../supp
 //
 
 /** Every line of the harness logs of this test (the bridge log of each run of the bridge). */
-export function logLines(repo: Repo): string[] {
+function logLines(repo: Repo): string[] {
   const dir = repo.session.logsDir;
   if (!existsSync(dir)) return [];
   return readdirSync(dir).flatMap((name) => readFileSync(join(dir, name), 'utf8').split('\n'));

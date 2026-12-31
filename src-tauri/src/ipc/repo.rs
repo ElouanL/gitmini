@@ -1,6 +1,9 @@
 //! repository : `repo_open`, `repo_close`, `repo_recent_list`, `repo_icon`, `repo_clone`, `repo_init`.
 //! Open repositoriess are followed in `OpenRepos` to be released when the window closes, and the title
-//! native of the window (`<repository> — gitmini`) is placed here, Rust side: the front does not have permission `core:window`.
+//! native of the window (`<repository> — gitmini`) is placed here, Rust side: the front does not have permission
+//! `core:window`.
+use std::path::Path;
+
 use gitmini_core::AppError;
 use gitmini_core::read::status::RepoArgs;
 use gitmini_core::repo::{RepoActivateArgs, RepoCloseArgs, RepoOpenArgs};
@@ -108,16 +111,30 @@ pub async fn repo_activate<R: Runtime>(
     .await?;
     let name = id
         .map(|id| {
-            state.repo_unchecked(id).map(|handle| {
-                handle
-                    .workdir
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            state
+                .repo_unchecked(id)
+                .map(|handle| folder_name(&handle.workdir))
         })
         .transpose()?;
     set_window_title(&window, name.as_deref());
     Ok(())
+}
+
+/// Name shown in the window title: the last component of the working directory, empty for a path without one
+/// (a filesystem root).
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_name_is_the_last_component() {
+        assert_eq!(folder_name(Path::new("/work/gitmini")), "gitmini");
+        assert_eq!(folder_name(Path::new("/work/gitmini/")), "gitmini");
+        assert_eq!(folder_name(Path::new("/")), "");
+    }
 }

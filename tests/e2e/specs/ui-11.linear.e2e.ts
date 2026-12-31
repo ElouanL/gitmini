@@ -60,7 +60,9 @@ describe('UI-11 — Project tabs', () => {
     await appReady();
     expect(await allByTid('repo-tab')).toHaveLength(2);
     expect(await (await waitForTestId('repo-tab', { attrs: { path: other } })).getAttribute('aria-selected')).toBe('true');
-    await click('repo-tab-close-btn', { repoId: await (await waitForTestId('repo-tab', { attrs: { path: other } })).getAttribute('data-repo-id') as string });
+    const otherTab = await waitForTestId('repo-tab', { attrs: { path: other } });
+    await otherTab.moveTo(); // the close button is part of the tab: it shows on hover or focus
+    await click('repo-tab-close-btn', { repoId: await otherTab.getAttribute('data-repo-id') as string });
     await idle();
     expect(await allByTid('repo-tab')).toHaveLength(1);
     expect(await (await waitForTestId('repo-tab', { attrs: { path: first } })).getAttribute('aria-selected')).toBe('true');

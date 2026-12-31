@@ -384,9 +384,9 @@ export type LogPage = {
 	 */
 	missing: string[],
 	/**
-	 *  Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of the
-	 *  rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the page.
-	 *  `null` (or absent) when no filter was asked for, which is the usual page.
+	 *  Only when the request carried a filter (`LogPageArgs.filter`): the ranks (in the whole graph, like `start`) of
+	 *  the rows of this page that satisfy it. Every other row of the page is not matched; nothing is removed from the
+	 *  page. `null` (or absent) when no filter was asked for, which is the usual page.
 	 */
 	matched?: number[] | null,
 };
@@ -448,14 +448,14 @@ export type OpKind = "rebase" | "merge" | "cherry-pick" | "revert" | "am";
 
 export type OpPhase = "running" | "conflict" | "stopped";
 
-/**  Charge utile de `op:progress`. */
+/**  Payload of `op:progress`. */
 export type OpProgress = {
 	opId: string,
 	label: string,
 	percent: number | null,
 };
 
-/**  Charge utile de `op:state`. */
+/**  Payload of `op:state`. */
 export type OpStateEvent = {
 	repoId: number,
 	state: RepoOpState | null,
@@ -518,7 +518,7 @@ export type RemoteInfo = {
 	gitlabSlug?: string | null,
 };
 
-/**  Charge utile de `repo:changed`. */
+/**  Payload of `repo:changed`. */
 export type RepoChanged = {
 	repoId: number,
 	kinds: ChangeKindEv[],
@@ -594,7 +594,10 @@ export type StatusSnapshot = {
 	upstream: string | null,
 	ahead: number | null,
 	behind: number | null,
-	/**  Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and then every 5 seconds. */
+	/**
+	 *  Degraded watcher mode of the worktree (limit inotify): the front rereads the status to the focus and
+	 *  then every 5 seconds.
+	 */
 	watcherDegraded: boolean,
 };
 

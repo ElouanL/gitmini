@@ -5,8 +5,8 @@ import { Buffer } from 'node:buffer';
 import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const TOKEN_RE = /gh[opsu]_[A-Za-z0-9]+/g;
-export const MASK = '***';
+const TOKEN_RE = /gh[opsu]_[A-Za-z0-9]+/g;
+const MASK = '***';
 
 /** Replaces all token with `gho_***` (prefix for diagnosis is kept). */
 export function scrub(text: string): string {

@@ -12,8 +12,13 @@ export interface DropMenuState {
 class DndStore {
   menu = $state.raw<DropMenuState | null>(null);
 
-  open(src: DragRef, dst: DragRef, x: number, y: number, head: { branch: string | null; detached: boolean }): void {
-    this.menu = { x, y, src, dst, options: dropOptions(src, dst, head) };
+  open(
+    src: DragRef,
+    dst: DragRef,
+    at: { x: number; y: number },
+    head: { branch: string | null; detached: boolean },
+  ): void {
+    this.menu = { x: at.x, y: at.y, src, dst, options: dropOptions(src, dst, head) };
   }
 
   close(): void {

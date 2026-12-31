@@ -3,8 +3,9 @@ import { captureStores } from '$lib/stores/context';
 // stash scripts (08): save, apply, pop, drop, branch. Always via `runWrite` (one writing at a time, errors routed by
 // `handleError`), never optimistic: you apply the list returned by the command, then `repo:changed` refreshes the rest.
 //
-// An application conflict is not an error (08 §Apply / Pop): `Ok { conflicts }`, the stash is contained, neither `CONFLICT` nor
-// `op:state`. The IU then selects the line WIP (the files are in `wt-conflict-list`) and a toast of information announces it.
+// An application conflict is not an error (08 §Apply / Pop): `Ok { conflicts }`, the stash is contained, neither
+// `CONFLICT` nor `op:state`. The IU then selects the line WIP (the files are in `wt-conflict-list`) and a toast of
+// information announces it.
 import { t } from '$i18n/index';
 import { shortOid } from '$lib/format';
 import { commands } from '$lib/ipc/commands';
@@ -23,7 +24,11 @@ export interface SaveOptions {
 }
 
 /** `stash_save`. `onError`: Error supported by caller (dialogue). Returns `null` if command failed. */
-export async function saveStash(opts: SaveOptions, onError?: (e: AppError) => boolean | void, owner: Session = activeSession.current): Promise<{ created: StashEntry | null } | null> {
+export async function saveStash(
+  opts: SaveOptions,
+  onError?: (e: AppError) => boolean | void,
+  owner: Session = activeSession.current,
+): Promise<{ created: StashEntry | null } | null> {
   const { refs, runWrite, session } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return null;
@@ -67,10 +72,15 @@ function refreshOnGone(error: AppError, owner: Session = activeSession.current):
 }
 
 /**
- * `stash_apply` / `stash_pop`. `restoreIndex` = `--index`. `INDEX_CONFLICT` does not open toast or dialogue: the retail panel
- * `stash-retry-without-index-btn` display (relaunch with `restoreIndex: false`).
+ * `stash_apply` / `stash_pop`. `restoreIndex` = `--index`. `INDEX_CONFLICT` does not open toast or dialogue: the
+ * retail panel `stash-retry-without-index-btn` display (relaunch with `restoreIndex: false`).
  */
-export async function applyStash(kind: StashApplyKind, stash: StashEntry, restoreIndex: boolean, owner: Session = activeSession.current): Promise<boolean> {
+export async function applyStash(
+  kind: StashApplyKind,
+  stash: StashEntry,
+  restoreIndex: boolean,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { graph, refs, runWrite, session } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;
@@ -126,15 +136,22 @@ export async function dropStash(stash: StashEntry, owner: Session = activeSessio
   }
   refs.applyStashes(res.value.list);
   leaveStash(stash.oid, owner);
-  await offerUndo(
-    t('stash.toast.dropped', { ref: stashRef(stash.index), summary: stashSummary(stash.message), sha: shortOid(stash.oid) }),
-    'stash-drop', owner
-  );
+  const dropped = {
+    ref: stashRef(stash.index),
+    summary: stashSummary(stash.message),
+    sha: shortOid(stash.oid),
+  };
+  await offerUndo(t('stash.toast.dropped', dropped), 'stash-drop', owner);
   return true;
 }
 
 /** `stash_branch`: Creates the branch, the checkout, applies the stash (`--index`) and deletes it if successful. */
-export async function branchFromStash(stash: StashEntry, name: string, onError?: (e: AppError) => boolean | void, owner: Session = activeSession.current): Promise<boolean> {
+export async function branchFromStash(
+  stash: StashEntry,
+  name: string,
+  onError?: (e: AppError) => boolean | void,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { refs, runWrite, session } = captureStores(owner);
   const repoId = session.repoId;
   if (repoId === null) return false;

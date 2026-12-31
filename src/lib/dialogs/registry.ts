@@ -1,8 +1,7 @@
 import { activeSession, type Session } from '../stores/session.svelte';
-import { repo } from '../stores/repo.svelte';
-// Registre de dialogues : un domaine enregistre un composant (ou un chargeur paresseux, voir lazy.svelte.ts) sous un identifiant
-// (`branch-create-dialog`...), any code opens it by `openDialog(id, props)` and gets a promise of the result.
-// Hosted by `DialogHost` (components/dialogs-base). Specialized dialogues are provided by their domains.
+// Dialog registry: a domain registers a component (or a lazy loader, see lazy.svelte.ts) under an identifier
+// (`branch-create-dialog`...), any code opens it with `openDialog(id, props)` and gets a promise of the result.
+// Hosted by `DialogHost` (components/dialogs-base). Specialized dialogs are provided by their domains.
 import type { Component } from 'svelte';
 import { beginActivity } from '../activity';
 import { t } from '../../i18n/index';
@@ -40,8 +39,32 @@ export function hasDialog(id: string): boolean {
   return registry.has(id);
 }
 
-export function listDialogs(): string[] {
-  return [...registry.keys()];
+let activateTab: (owner: Session) => boolean = () => false;
+
+/**
+ * The workspace store (`repo.svelte.ts`, which imports this module) tells the registry how to bring a tab forward, so
+ * that this module need not import the store back.
+ */
+export function setTabActivator(activate: (owner: Session) => boolean): void {
+  activateTab = activate;
+}
+
+/**
+ * A dialog opened for a tab in the background: a toast offers to bring that tab forward, and `show` runs then.
+ * `cancelled` runs if the tab closes first.
+ */
+function offerBackgroundTab(owner: Session, show: () => void, cancelled: () => void): void {
+  owner.attention = true;
+  const cancel = () => { toast.dismiss(notification); cancelled(); };
+  const notification = toast.info(t('tabs.attention'), { title: owner.info?.name, timeoutMs: null,
+    actions: [{ testid: 'toast-view-repo-btn', label: t('tabs.view'), run: () => {
+      if (!activateTab(owner)) return;
+      owner.cancellations.delete(cancel);
+      toast.dismiss(notification);
+      show();
+    } }],
+  });
+  owner.cancellations.add(cancel);
 }
 
 /** Download the chunk from a dialog in advance (over the button, time dead). No effect if already loaded. */
@@ -54,7 +77,9 @@ export function preloadDialog(id: string): Promise<void> {
  * (Escape, Cancel). An unregistered ID, or a chunk that does not load, displays an error toast and resolves to
  * `undefined`. An already loaded dialog opens synchronously.
  */
-export function openDialog<R = unknown>(id: string, props: Record<string, unknown> = {}, owner: Session = activeSession.current): Promise<R | undefined> {
+export function openDialog<R = unknown>(
+  id: string, props: Record<string, unknown> = {}, owner: Session = activeSession.current,
+): Promise<R | undefined> {
   if (owner.closed) return Promise.resolve(undefined);
   const gen = owner.gen;
   const entry = registry.get(id);
@@ -68,17 +93,7 @@ export function openDialog<R = unknown>(id: string, props: Record<string, unknow
       if (!owner.isCurrent(gen)) { resolve(undefined); return; }
       const show = () => dialogStack.push({ id, component, props, resolve: resolve as (r: unknown) => void });
       if (owner.repoId !== null && owner !== activeSession.current) {
-        owner.attention = true;
-        const cancel = () => { toast.dismiss(notification); resolve(undefined); };
-        const notification = toast.info(t('tabs.attention'), { title: owner.info?.name, timeoutMs: null,
-          actions: [{ testid: 'toast-view-repo-btn', label: t('tabs.view'), run: () => {
-            if (!repo.activate(owner)) return;
-            owner.cancellations.delete(cancel);
-            toast.dismiss(notification);
-            show();
-          } }],
-        });
-        owner.cancellations.add(cancel);
+        offerBackgroundTab(owner, show, () => resolve(undefined));
       } else show();
     };
     if (entry.component) {
@@ -94,6 +109,10 @@ export function openDialog<R = unknown>(id: string, props: Record<string, unknow
           toast.error(t('dialog.loadFailed', { id }));
           resolve(undefined);
         }
+      })
+      .catch((e) => {
+        console.error(`[gitmini] dialog « ${id} » failed to open`, e);
+        resolve(undefined);
       })
       .finally(end);
   });

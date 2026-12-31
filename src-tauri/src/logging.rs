@@ -3,15 +3,15 @@
 //!   (the IPC log and the `git` process log are read by the scenarios, ) ;
 //! - `GITMINI_TRACE=chrome`: Chrome Trace spans in `$TMPDIR/gitmini-trace-<pid>.json`;
 //! - filter that hides any GitHub (`gh[opsu]_[A-Za-z0-9]+`) token in logs and `crash.log`;
-//! - panic hook that writes the message and backtrace in `crash.log` before the abort.
+//! - panic hook that writes the message and backtrace in `crash.log` before the abort (an error that stops the
+//!   start-up is written there too, by `report_fatal`).
 use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use regex::Regex;
 use tracing_subscriber::filter::{EnvFilter, Targets};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -25,14 +25,50 @@ static CHROME_GUARD: Mutex<Option<tracing_chrome::FlushGuard>> = Mutex::new(None
 
 const REDACTED: &str = "[REDACTED]";
 
-fn token_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"gh[opsu]_[A-Za-z0-9]+").expect("regex de jeton valide"))
+/// The guard is only ever stored or taken: a panic while it is held cannot leave it half-edited, and `flush` must
+/// still run on the way out, so a poisoned lock is taken back.
+fn chrome_guard() -> MutexGuard<'static, Option<tracing_chrome::FlushGuard>> {
+    CHROME_GUARD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Mask all tokens GitHub (`gho_…`, `ghp_…`, `ghs_…`, `ghu_…`).
+/// Mask all tokens GitHub (`gho_…`, `ghp_…`, `ghs_…`, `ghu_…`): `gh[opsu]_` and at least one ASCII alphanumeric.
 pub fn redact(text: &str) -> Cow<'_, str> {
-    token_regex().replace_all(text, REDACTED)
+    let bytes = text.as_bytes();
+    let mut masked: Option<String> = None;
+    // Start of what has not been copied into `masked` yet.
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(len) = token_len(&bytes[i..]) else {
+            i += 1;
+            continue;
+        };
+        // A token is ASCII only: `i` and `i + len` are always character boundaries of `text`.
+        let out = masked.get_or_insert_with(|| String::with_capacity(text.len()));
+        out.push_str(&text[copied..i]);
+        out.push_str(REDACTED);
+        i += len;
+        copied = i;
+    }
+    match masked {
+        None => Cow::Borrowed(text),
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            Cow::Owned(out)
+        }
+    }
+}
+
+/// Length of the token that starts at the beginning of `s`, if there is one.
+fn token_len(s: &[u8]) -> Option<usize> {
+    let [b'g', b'h', b'o' | b'p' | b's' | b'u', b'_', body @ ..] = s else {
+        return None;
+    };
+    let alphanumerics = body
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    (alphanumerics > 0).then_some(4 + alphanumerics)
 }
 
 /// Writer who hides tokens from each writing. `tracing_subscriber::fmt` writes a formatted event
@@ -104,7 +140,7 @@ pub fn init(log_dir: &Path, e2e: bool) {
             .file(path)
             .include_args(true)
             .build();
-        *CHROME_GUARD.lock().unwrap() = Some(guard);
+        *chrome_guard() = Some(guard);
         // Gitmini spans, regardless of RUST_LOG.
         layer.with_filter(
             Targets::new()
@@ -134,9 +170,7 @@ pub fn init(log_dir: &Path, e2e: bool) {
 
 /// Empty Chrome trace (out of application).
 pub fn flush() {
-    if let Some(guard) = CHROME_GUARD.lock().ok().and_then(|mut g| g.take()) {
-        drop(guard);
-    }
+    drop(chrome_guard().take());
 }
 
 /// Panic Hook: message and backtrace in `crash.log` (app log folder, or temporary folder as
@@ -154,6 +188,18 @@ pub fn install_panic_hook() {
         let _ = write_crash_log(&redact(&report));
         default(info);
     }));
+}
+
+/// Records an error that prevented the app from starting, where a panic would have: `crash.log` and stderr.
+pub fn report_fatal(error: &dyn std::fmt::Display) {
+    let report = fatal_report(error, SystemTime::now());
+    let _ = write_crash_log(&report);
+    let _ = io::stderr().write_all(report.as_bytes());
+}
+
+fn fatal_report(error: &dyn std::fmt::Display, at: SystemTime) -> String {
+    let report = format!("[{}] cannot start gitmini: {error}\n", utc_timestamp(at));
+    redact(&report).into_owned()
 }
 
 fn crash_log_path() -> PathBuf {
@@ -229,6 +275,23 @@ mod tests {
         let line = b"password=gho_secret123\n";
         assert_eq!(w.write(line).unwrap(), line.len());
         assert_eq!(String::from_utf8(out).unwrap(), "password=[REDACTED]\n");
+    }
+
+    #[test]
+    fn redacts_tokens_between_other_text_and_multibyte_characters() {
+        assert_eq!(redact("é ghp_abc é"), "é [REDACTED] é");
+        assert_eq!(redact("ghgho_a_b"), "gh[REDACTED]_b");
+        assert_eq!(redact("ghp_ and gho_"), "ghp_ and gho_");
+        assert_eq!(redact("ghp_ghp_x"), "[REDACTED]_x");
+    }
+
+    #[test]
+    fn fatal_report_is_timestamped_and_masked() {
+        let report = fatal_report(&"token gho_secret rejected", UNIX_EPOCH);
+        assert_eq!(
+            report,
+            "[1970-01-01T00:00:00Z] cannot start gitmini: token [REDACTED] rejected\n"
+        );
     }
 
     #[test]

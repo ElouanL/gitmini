@@ -1,4 +1,4 @@
-// Restoring discarded files, and the toast that tells a discard where its content went. Writes go through `runWrite`;
+// Restoring discarded files, and the toast that tells a discard where its content went. Writes go through `runWrite`,
 // the answer's `StatusSnapshot` is applied, then `repo:changed` refreshes the rest.
 import { t } from '$i18n/index';
 import { trackActivity } from '$lib/activity';
@@ -10,11 +10,18 @@ import { toast } from '$lib/stores/toast.svelte';
 import { TRASH_DRAWER } from './ids';
 import { announcementText, restoreMessage, splitPath, type DiscardAnnouncement } from './trash-logic';
 
+const RECOVER_TOAST_MS = 8000;
+
 /**
- * Restores entries of `discard_list` by id. `true` once written back. A content that Git cleaned up, an entry that is no
- * longer listed or a path that is in the way is explained by a toast, and `onStale` lets the caller reload its list.
+ * Restores entries of `discard_list` by id. `true` once written back. A content that Git cleaned up, an entry that is
+ * no longer listed or a path that is in the way is explained by a toast, and `onStale` lets the caller reload its list.
  */
-export function restoreDiscarded(ids: string[], paths: string[], onStale: () => void, owner: Session = activeSession.current): Promise<boolean> {
+export function restoreDiscarded(
+  ids: string[],
+  paths: string[],
+  onStale: () => void,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { runWrite, session, status } = captureStores(owner);
   return trackActivity('trash-restore', (async () => {
     const repoId = session.repoId;
@@ -55,7 +62,9 @@ function explain(e: AppError, paths: string[], onStale: () => void): boolean {
 export function announceDiscard(what: DiscardAnnouncement, owner: Session = activeSession.current): void {
   const { ui } = captureStores(owner);
   toast.info(announcementText(what), {
-    timeoutMs: 8000,
-    actions: [{ testid: 'toast-recover-btn', label: t('trash.toast.recover'), run: () => ui.openDrawer(TRASH_DRAWER) }],
+    timeoutMs: RECOVER_TOAST_MS,
+    actions: [
+      { testid: 'toast-recover-btn', label: t('trash.toast.recover'), run: () => ui.openDrawer(TRASH_DRAWER) },
+    ],
   });
 }

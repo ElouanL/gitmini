@@ -70,7 +70,7 @@ export async function expectShown(app: App, expected: Shown, what: string): Prom
 }
 
 /** The changed pieces marked inside the lines, in order: `[kind of the line, marked text]`. */
-export function markedPieces(app: App): Promise<[string, string][]> {
+function markedPieces(app: App): Promise<[string, string][]> {
   return app.byTid('diff-intraline').evaluateAll((pieces) =>
     pieces.map((e): [string, string] => [e.closest('[data-testid="diff-line"]')?.getAttribute('data-kind') ?? '', e.textContent ?? '']),
   );

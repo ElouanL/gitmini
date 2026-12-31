@@ -1,4 +1,5 @@
-// List of repositories GitHub (10 §GitHub: API): local filter and paginated loading. Pure logic, tested (github-repos.test.ts).
+// List of repositories GitHub (10 §GitHub: API): local filter and paginated loading. Pure logic, tested
+// (github-repos.test.ts).
 import type { GithubRepo } from '$lib/ipc/types';
 
 export const REPOS_PER_PAGE = 100;

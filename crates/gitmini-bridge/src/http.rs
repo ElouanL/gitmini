@@ -96,7 +96,14 @@ async fn invoke(
         }
         Err(err) => {
             let status = status_for(&err);
-            tracing::info!(%command, ms, code = err.code_str(), status = status.as_u16(), error = %redact(&err.message), "invoke in error");
+            tracing::info!(
+                %command,
+                ms,
+                code = err.code_str(),
+                status = status.as_u16(),
+                error = %redact(&err.message),
+                "invoke in error"
+            );
             (status, Json(err)).into_response()
         }
     }
@@ -187,11 +194,9 @@ async fn static_files(State(st): State<Arc<BridgeState>>, req: Request) -> Respo
     if resp.status() == StatusCode::NOT_FOUND && !has_extension {
         let index = dir.join("index.html");
         if index.is_file() {
-            let fallback = Request::builder()
-                .method(method)
-                .uri("/")
-                .body(Body::empty())
-                .expect("request for withdrawal");
+            // `Request::new` already targets `/` (the default URI): only the method of the original request is kept.
+            let mut fallback = Request::new(Body::empty());
+            *fallback.method_mut() = method;
             let Ok(r) = ServeFile::new(index).oneshot(fallback).await;
             resp = r.into_response();
         }

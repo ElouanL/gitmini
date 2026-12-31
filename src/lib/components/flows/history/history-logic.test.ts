@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FileChange, FileLogEntry, FileStatus } from '$lib/ipc/types';
-import { appendEntries, countText, entryDiffSource, entryLine, entryParent, entryStat, historyPathOf, nameNote, stepSelection } from './history-logic';
+import { appendEntries, countText, entryParent, entryStat, historyPathOf, nameNote } from './history-logic';
 
 const status = (over: Partial<FileStatus> = {}): FileStatus => ({
   path: 'src/a.ts', oldPath: null, staged: null, unstaged: 'modified', conflict: null, oldMode: null, newMode: null, submodule: null, nonUtf8: null, ...over,
@@ -37,13 +37,11 @@ describe('historyPathOf', () => {
   });
 });
 
-describe('diff source of an entry', () => {
+describe('parent of an entry', () => {
   it('the first parent (and a root commit) is the default, a later parent is named', () => {
     expect(entryParent({ parent: null })).toBeNull();
     expect(entryParent({ parent: 1 })).toBeNull();
     expect(entryParent({ parent: 2 })).toBe(2);
-    expect(entryDiffSource(entry('c', { parent: 2 }))).toEqual({ kind: 'commit', oid: 'c', parent: 2 });
-    expect(entryDiffSource(entry('c'))).toEqual({ kind: 'commit', oid: 'c', parent: null });
   });
 });
 
@@ -63,30 +61,7 @@ describe('paging', () => {
   });
 });
 
-describe('stepSelection', () => {
-  const list = [entry('a'), entry('b'), entry('c')];
-  it('moves by `delta` and stops at both ends', () => {
-    expect(stepSelection(list, 'a', 1)).toBe('b');
-    expect(stepSelection(list, 'b', 1)).toBe('c');
-    expect(stepSelection(list, 'c', 1)).toBe('c');
-    expect(stepSelection(list, 'b', -1)).toBe('a');
-    expect(stepSelection(list, 'a', -1)).toBe('a');
-    expect(stepSelection(list, 'a', 10)).toBe('c');
-  });
-  it('starts from an end when nothing known is selected', () => {
-    expect(stepSelection(list, null, 1)).toBe('a');
-    expect(stepSelection(list, 'zzz', 1)).toBe('a');
-    expect(stepSelection(list, null, -1)).toBe('c');
-    expect(stepSelection([], 'a', 1)).toBeNull();
-  });
-});
-
 describe('reading an entry', () => {
-  it('the line under a commit: short sha, author, age', () => {
-    const now = (1_700_000_000 + 3 * 86_400) * 1000;
-    expect(entryLine(entry('0123456789abcdef'), now)).toBe('0123456 · Alice Martin · 3 days ago');
-  });
-
   it('notes the name of the file when it is not the current one', () => {
     expect(nameNote(entry('a'), 'src/a.ts')).toBeNull();
     expect(nameNote(entry('a', { file: change({ path: 'src/a.ts', oldPath: 'src/b.ts', change: 'renamed' }) }), 'src/a.ts')).toBe('from src/b.ts');

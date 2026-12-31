@@ -109,6 +109,17 @@ pub struct Edge {
 }
 
 impl Edge {
+    /// A half-low segment from column `from` to column `to`.
+    fn low(from: usize, to: usize, color: u8, dashed: bool) -> Self {
+        Self {
+            from: from as u16,
+            to: to as u16,
+            color,
+            bottom: true,
+            dashed,
+        }
+    }
+
     pub fn flags(&self) -> u32 {
         (if self.bottom { FLAG_BOTTOM } else { 0 }) | (if self.dashed { FLAG_DASHED } else { 0 })
     }
@@ -153,6 +164,222 @@ impl RowLayout {
     }
 }
 
+/// What `advance` settles about the row it places, shared by its steps.
+struct Placement {
+    key: Key,
+    lane: usize,
+    color: u8,
+    /// Columns there were before the row: a column pushed for a new tip is not an incoming one.
+    entry_len: usize,
+    was_pending: bool,
+    dashed: bool,
+}
+
+/// Where the segments of a row go: nowhere when only the lane and the color are wanted (index construction).
+struct Sink<'a>(Option<&'a mut Vec<Edge>>);
+
+impl Sink<'_> {
+    fn push(&mut self, edge: Edge) {
+        if let Some(out) = self.0.as_deref_mut() {
+            out.push(edge);
+        }
+    }
+
+    fn out(&mut self) -> Option<&mut Vec<Edge>> {
+        self.0.as_deref_mut()
+    }
+}
+
+/// A short list of columns: the first eight inline, the rest on the heap (only an octopus merge gets there).
+struct Allocated {
+    inline: [usize; 8],
+    len: usize,
+    extra: Vec<usize>,
+}
+
+impl Allocated {
+    fn new() -> Self {
+        Self {
+            inline: [usize::MAX; 8],
+            len: 0,
+            extra: Vec::new(),
+        }
+    }
+
+    fn note(&mut self, column: usize) {
+        if self.len < self.inline.len() {
+            self.inline[self.len] = column;
+            self.len += 1;
+        } else {
+            self.extra.push(column);
+        }
+    }
+
+    fn contains(&self, column: usize) -> bool {
+        self.inline[..self.len].contains(&column) || self.extra.contains(&column)
+    }
+}
+
+/// The columns a row has been connected to by its parents.
+struct Linked {
+    /// Columns reached by a low segment from the node.
+    bottom_to: Vec<usize>,
+    /// Columns given to parents that no column awaited: not drawn again as crossing lanes.
+    allocated: Allocated,
+}
+
+impl LaneState {
+    /// Step 1, the column of the commit: the leftmost column that awaits it, if not the first free column (new tip).
+    /// Also tells whether a column awaited it.
+    fn place(&mut self, key: Key) -> (usize, bool) {
+        if let Some(i) = self.lanes.iter().position(|&k| k == key) {
+            return (i, true);
+        }
+        let i = self.first_free();
+        let c = self.alloc_color();
+        self.colors[i] = c;
+        self.dashed[i] = false;
+        (i, false)
+    }
+
+    /// Step 2, incoming edges (half high). Column 0 "on hold" has no line above it yet.
+    fn push_incoming(&self, row: &Placement, out: &mut Vec<Edge>) {
+        for i in 0..row.entry_len {
+            if self.lanes[i] == NONE || (row.was_pending && i == 0) {
+                continue;
+            }
+            let target = if self.lanes[i] == row.key {
+                row.lane
+            } else {
+                i
+            };
+            out.push(Edge {
+                from: i as u16,
+                to: target as u16,
+                color: self.colors[i],
+                bottom: false,
+                dashed: self.dashed[i],
+            });
+        }
+    }
+
+    /// The other columns that were waiting for this commit are released (one key is in practice only one column).
+    fn release_duplicates(&mut self, row: &Placement) {
+        for i in row.lane + 1..row.entry_len {
+            if self.lanes[i] == row.key {
+                self.lanes[i] = NONE;
+            }
+        }
+    }
+
+    /// The column is free and drawn plain again.
+    fn release(&mut self, column: usize) {
+        self.lanes[column] = NONE;
+        self.dashed[column] = false;
+    }
+
+    /// Step 3, the parents (half low).
+    fn link_parents(&mut self, row: &Placement, parents: &[Key], sink: &mut Sink<'_>) -> Linked {
+        let mut linked = Linked {
+            bottom_to: Vec::new(),
+            allocated: Allocated::new(),
+        };
+        let Some((&first, others)) = parents.split_first() else {
+            self.release(row.lane);
+            return linked;
+        };
+        let column = self.link_first_parent(row, first, sink);
+        linked.bottom_to.push(column);
+        for &p in others {
+            self.link_other_parent(row, p, &mut linked, sink);
+        }
+        linked
+    }
+
+    /// The first parent, and the column its segment reaches.
+    fn link_first_parent(&mut self, row: &Placement, p0: Key, sink: &mut Sink<'_>) -> usize {
+        let lane = row.lane;
+        match self.lanes.iter().position(|&k| k == p0) {
+            // already expected in a column to the left: the node lane flows there (priority left)
+            Some(j) if j < lane => {
+                self.release(lane);
+                sink.push(Edge::low(lane, j, self.colors[j], row.dashed));
+                if row.was_pending && j == 0 {
+                    self.head_pending = false;
+                }
+                j
+            }
+            // already expected in a column to the right: the node keeps it and the other lane flows into it
+            Some(j) if j > lane => {
+                self.lanes[lane] = p0;
+                self.dashed[lane] = row.dashed;
+                sink.push(Edge::low(lane, lane, row.color, row.dashed));
+                sink.push(Edge::low(j, lane, self.colors[j], self.dashed[j]));
+                self.release(j);
+                lane
+            }
+            _ => {
+                self.lanes[lane] = p0;
+                self.dashed[lane] = row.dashed;
+                sink.push(Edge::low(lane, lane, row.color, row.dashed));
+                lane
+            }
+        }
+    }
+
+    /// A parent after the first: connected to the column that already awaits it, else to a new column right of the
+    /// node.
+    fn link_other_parent(
+        &mut self,
+        row: &Placement,
+        p: Key,
+        linked: &mut Linked,
+        sink: &mut Sink<'_>,
+    ) {
+        if let Some(j) = self.lanes.iter().position(|&k| k == p) {
+            if !linked.bottom_to.contains(&j) {
+                sink.push(Edge::low(row.lane, j, self.colors[j], row.dashed));
+                linked.bottom_to.push(j);
+                if row.was_pending && j == 0 {
+                    self.head_pending = false;
+                }
+            }
+            return;
+        }
+        let j = self.first_free_right_of(row.lane);
+        self.lanes[j] = p;
+        let c = self.alloc_color();
+        self.colors[j] = c;
+        self.dashed[j] = row.dashed;
+        linked.allocated.note(j);
+        sink.push(Edge::low(row.lane, j, c, row.dashed));
+        linked.bottom_to.push(j);
+    }
+
+    /// Step 4, the lanes that cross the row (half low): active and drawn before the row, with no node or merge here.
+    fn push_crossing(&self, row: &Placement, allocated: &Allocated, out: &mut Vec<Edge>) {
+        for i in 0..row.entry_len {
+            let skipped = i == row.lane
+                || (row.was_pending && i == 0)
+                || self.lanes[i] == NONE
+                || self.lanes[i] == row.key
+                || allocated.contains(i);
+            if !skipped {
+                out.push(Edge::low(i, i, self.colors[i], self.dashed[i]));
+            }
+        }
+    }
+
+    /// Step 5, compaction: only the free columns are removed, from the end.
+    fn compact(&mut self) {
+        while self.lanes.last() == Some(&NONE) {
+            self.lanes.pop();
+            self.colors.pop();
+            self.dashed.pop();
+        }
+    }
+}
+
 /// Place a commit and move the state of a line forward.
 ///
 /// `parents`: parents' keys in git order (1st parent first). `dashed`: the links to parents are in
@@ -163,202 +390,39 @@ pub fn advance(
     key: Key,
     parents: &[Key],
     dashed: bool,
-    mut edges: Option<&mut Vec<Edge>>,
+    edges: Option<&mut Vec<Edge>>,
 ) -> Placed {
     let entry_len = state.lanes.len();
     let was_pending = state.head_pending;
-
-    // 1. column of the commit: the leftmost column that awaits it, if not the first free column (new tip).
-    let first_match = state.lanes.iter().position(|&k| k == key);
-    let lane = match first_match {
-        Some(i) => i,
-        None => {
-            let i = state.first_free();
-            let c = state.alloc_color();
-            state.colors[i] = c;
-            state.dashed[i] = false;
-            i
-        }
+    let (lane, awaited) = state.place(key);
+    let row = Placement {
+        key,
+        lane,
+        color: state.colors[lane],
+        entry_len,
+        was_pending,
+        dashed,
     };
-    let color = state.colors[lane];
-    let is_match = |state: &LaneState, i: usize| i < entry_len && state.lanes[i] == key;
-
-    // 2. Incoming edges (half high). Column 0 "On Hold" has no above line yet.
-    if let Some(out) = edges.as_mut() {
-        for i in 0..entry_len {
-            if state.lanes[i] == NONE || (was_pending && i == 0) {
-                continue;
-            }
-            let target = if is_match(state, i) { lane } else { i };
-            out.push(Edge {
-                from: i as u16,
-                to: target as u16,
-                color: state.colors[i],
-                bottom: false,
-                dashed: state.dashed[i],
-            });
-        }
+    let mut sink = Sink(edges);
+    if let Some(out) = sink.out() {
+        state.push_incoming(&row, out);
     }
-    // the other columns that were waiting for this commit are released (one key is in practice only one column)
-    if first_match.is_some() {
-        for i in lane + 1..entry_len {
-            if state.lanes[i] == key {
-                state.lanes[i] = NONE;
-            }
-        }
+    if awaited {
+        state.release_duplicates(&row);
     }
-
-    // 3. Parents (half low)
-    let mut allocated: [usize; 8] = [usize::MAX; 8];
-    let mut n_allocated = 0usize;
-    let mut allocated_extra: Vec<usize> = Vec::new();
-    let mut note_allocated = |i: usize| {
-        if n_allocated < allocated.len() {
-            allocated[n_allocated] = i;
-            n_allocated += 1;
-        } else {
-            allocated_extra.push(i);
-        }
-    };
-    let mut bottom_to: Vec<usize> = Vec::new(); // columns already connected by a low edge from the node
-    if parents.is_empty() {
-        state.lanes[lane] = NONE;
-        state.dashed[lane] = false;
-    } else {
-        let p0 = parents[0];
-        match state.lanes.iter().position(|&k| k == p0) {
-            // already expected in a column to the left: the node lane flows there (priority left)
-            Some(j) if j < lane => {
-                state.lanes[lane] = NONE;
-                state.dashed[lane] = false;
-                if let Some(out) = edges.as_mut() {
-                    out.push(Edge {
-                        from: lane as u16,
-                        to: j as u16,
-                        color: state.colors[j],
-                        bottom: true,
-                        dashed,
-                    });
-                }
-                bottom_to.push(j);
-                if was_pending && j == 0 {
-                    state.head_pending = false;
-                }
-            }
-            // already expected in one column to the right: the knot keeps her and the other lane flows into it
-            Some(j) if j > lane => {
-                state.lanes[lane] = p0;
-                state.dashed[lane] = dashed;
-                if let Some(out) = edges.as_mut() {
-                    out.push(Edge {
-                        from: lane as u16,
-                        to: lane as u16,
-                        color,
-                        bottom: true,
-                        dashed,
-                    });
-                    out.push(Edge {
-                        from: j as u16,
-                        to: lane as u16,
-                        color: state.colors[j],
-                        bottom: true,
-                        dashed: state.dashed[j],
-                    });
-                }
-                state.lanes[j] = NONE;
-                state.dashed[j] = false;
-                bottom_to.push(lane);
-            }
-            _ => {
-                state.lanes[lane] = p0;
-                state.dashed[lane] = dashed;
-                if let Some(out) = edges.as_mut() {
-                    out.push(Edge {
-                        from: lane as u16,
-                        to: lane as u16,
-                        color,
-                        bottom: true,
-                        dashed,
-                    });
-                }
-                bottom_to.push(lane);
-            }
-        }
-        for &p in &parents[1..] {
-            if let Some(j) = state.lanes.iter().position(|&k| k == p) {
-                if !bottom_to.contains(&j) {
-                    if let Some(out) = edges.as_mut() {
-                        out.push(Edge {
-                            from: lane as u16,
-                            to: j as u16,
-                            color: state.colors[j],
-                            bottom: true,
-                            dashed,
-                        });
-                    }
-                    bottom_to.push(j);
-                    if was_pending && j == 0 {
-                        state.head_pending = false;
-                    }
-                }
-            } else {
-                let j = state.first_free_right_of(lane);
-                state.lanes[j] = p;
-                let c = state.alloc_color();
-                state.colors[j] = c;
-                state.dashed[j] = dashed;
-                note_allocated(j);
-                if let Some(out) = edges.as_mut() {
-                    out.push(Edge {
-                        from: lane as u16,
-                        to: j as u16,
-                        color: c,
-                        bottom: true,
-                        dashed,
-                    });
-                }
-                bottom_to.push(j);
-            }
-        }
-    }
+    let linked = state.link_parents(&row, parents, &mut sink);
     // commit HEAD appeared in column 0: the reservation is consumed
     if was_pending && lane == 0 {
         state.head_pending = false;
     }
-
-    // 4. lans that cross (half bass): active and drawn before the line, no node or fusion here
-    if let Some(out) = edges.as_mut() {
-        for i in 0..entry_len {
-            if i == lane
-                || (was_pending && i == 0)
-                || state.lanes[i] == NONE
-                || state.lanes[i] == key
-            {
-                continue;
-            }
-            if allocated[..n_allocated].contains(&i) || allocated_extra.contains(&i) {
-                continue;
-            }
-            out.push(Edge {
-                from: i as u16,
-                to: i as u16,
-                color: state.colors[i],
-                bottom: true,
-                dashed: state.dashed[i],
-            });
-        }
+    if let Some(out) = sink.out() {
+        state.push_crossing(&row, &linked.allocated, out);
     }
-
-    // 5. compaction: only the free columns are removed from the end
     let width = state.lanes.len().max(lane + 1);
-    while state.lanes.last() == Some(&NONE) {
-        state.lanes.pop();
-        state.colors.pop();
-        state.dashed.pop();
-    }
+    state.compact();
     Placed {
         lane: lane as u16,
-        color,
+        color: row.color,
         width: width.min(u16::MAX as usize) as u16,
     }
 }

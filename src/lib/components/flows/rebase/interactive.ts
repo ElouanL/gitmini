@@ -15,7 +15,10 @@ export function openInteractiveRebase(upstream: string | null, owner: Session = 
  * Parent 1 of a commit (`null` for a root commit): "Interactive Rebase from here" takes `upstream` = this parent.
  * Read in lines loaded with the graph, if not by `commit_details`. `undefined` if playback fails (already reported).
  */
-export async function parentOfCommit(oid: string, owner: Session = activeSession.current): Promise<string | null | undefined> {
+export async function parentOfCommit(
+  oid: string,
+  owner: Session = activeSession.current,
+): Promise<string | null | undefined> {
   const { reportError, repo } = captureStores(owner);
   const row = findLoadedRow(oid, owner);
   if (row) return row.parents[0] ?? null;

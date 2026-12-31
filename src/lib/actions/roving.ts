@@ -1,9 +1,27 @@
+/** Items a PageUp / PageDown key press moves over. */
+const PAGE_STEP = 10;
+
+/** Index to focus after `key` from item `i` of a list ending at `last`; -1 when the key does not move the focus. */
+function nextIndex(key: string, i: number, last: number): number {
+  switch (key) {
+    case 'ArrowDown': return Math.min(last, i + 1);
+    case 'ArrowUp': return Math.max(0, i - 1);
+    case 'Home': return 0;
+    case 'End': return last;
+    case 'PageDown': return Math.min(last, i + PAGE_STEP);
+    case 'PageUp': return Math.max(0, i - PAGE_STEP);
+    default: return -1;
+  }
+}
+
 // Action Svelte "Roving tabindex": only one item in the list is in the tab order; ↑/▼, Start, End move the focus.
 //   <div use:roving={'[data-roving]'}> … <button data-roving>…</button> … </div>
-// The container also manages `Mod+1/2/3` via `data-zone` (see focus.ts: the element bearing `tabindex=0` receives the zone focus).
+// The container also manages `Mod+1/2/3` via `data-zone` (see focus.ts: the element bearing `tabindex=0` receives the
+// zone focus).
 export function roving(node: HTMLElement, selector: string) {
   let sel = selector;
-  const items = (): HTMLElement[] => [...node.querySelectorAll<HTMLElement>(sel)].filter((el) => !el.hasAttribute('disabled') && !el.hidden);
+  const items = (): HTMLElement[] =>
+    [...node.querySelectorAll<HTMLElement>(sel)].filter((el) => !el.hasAttribute('disabled') && !el.hidden);
 
   const sync = (active?: HTMLElement | null): void => {
     const list = [...node.querySelectorAll<HTMLElement>(sel)];
@@ -22,13 +40,7 @@ export function roving(node: HTMLElement, selector: string) {
     if (list.length === 0) return;
     const i = list.indexOf((e.target as HTMLElement).closest<HTMLElement>(sel) as HTMLElement);
     if (i < 0) return;
-    let next = -1;
-    if (e.key === 'ArrowDown') next = Math.min(list.length - 1, i + 1);
-    else if (e.key === 'ArrowUp') next = Math.max(0, i - 1);
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = list.length - 1;
-    else if (e.key === 'PageDown') next = Math.min(list.length - 1, i + 10);
-    else if (e.key === 'PageUp') next = Math.max(0, i - 10);
+    const next = nextIndex(e.key, i, list.length - 1);
     if (next < 0) return;
     e.preventDefault();
     list[next]!.focus();

@@ -12,6 +12,13 @@ export interface MergeInfo {
   parents: string[];
 }
 
+/** One commit of a selection, as read from the graph or from `commit_details`. */
+export interface SelectionEntry {
+  oid: string;
+  summary: string | null;
+  parents: string[];
+}
+
 /** Result of the analysis of a selection: the merge commits and the number of single commits. */
 export interface SelectionAnalysis {
   merges: MergeInfo[];
@@ -37,7 +44,7 @@ export function mainlineChoices(merges: readonly Pick<MergeInfo, 'parents'>[], s
 }
 
 /** Separates a selection of single commits (≥ 2 parents) and commits, based on the number of parents of each oid. */
-export function analyzeParents(entries: readonly { oid: string; summary: string | null; parents: string[] }[]): SelectionAnalysis {
+export function analyzeParents(entries: readonly SelectionEntry[]): SelectionAnalysis {
   const merges: MergeInfo[] = [];
   let simple = 0;
   for (const e of entries) {

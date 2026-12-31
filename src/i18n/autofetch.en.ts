@@ -6,7 +6,9 @@ export default {
   'settings.fetchAuto.5': 'Every 5 minutes',
   'settings.fetchAuto.15': 'Every 15 minutes',
   'settings.fetchAuto.30': 'Every 30 minutes',
-  'settings.fetchAuto.hint': 'Fetches all remotes of the open repository while the gitmini window is visible, then offers to pull. It never asks for a password: a failure is shown once, with a button to fetch by hand.',
+  'settings.fetchAuto.hint':
+    'Fetches all remotes of the open repository while the gitmini window is visible, then offers ' +
+    'to pull. It never asks for a password: a failure is shown once, with a button to fetch by hand.',
 
   'autoFetch.toast.title': 'New commits on {ref}',
   'autoFetch.toast.titleRepo': '{repo}: new commits on {ref}',

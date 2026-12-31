@@ -43,21 +43,40 @@ function between(order: readonly number[], a: number, b: number): Set<number> {
   return new Set(order.filter((i) => i >= from && i <= to));
 }
 
-/** Mouse: a click on `line` of `hunk`. Context lines and the "no newline" marker are not selectable (selection unchanged). */
-export function pickLine(sel: LineSelection | null, hunks: readonly Hunk[], hunk: number, line: number, mods: PickMods = {}): LineSelection | null {
+/** A line of the diff: its hunk, and its index in that hunk's `lines`. */
+export interface LinePos {
+  hunk: number;
+  line: number;
+}
+
+/** The selection extended from its anchor to `line` (added to the selection with `add`, else replacing it). */
+function rangeTo(here: LineSelection, hunk: Hunk | undefined, line: number, add?: boolean): LineSelection {
+  const range = between(changeIndexes(hunk), here.anchor, line);
+  const lines = add ? new Set([...here.lines, ...range]) : range;
+  return { hunk: here.hunk, lines, anchor: here.anchor, focus: line };
+}
+
+/** The selection with `line` added or removed; `null` when nothing is left. */
+function toggled(here: LineSelection, line: number): LineSelection | null {
+  const lines = new Set(here.lines);
+  if (lines.has(line)) lines.delete(line);
+  else lines.add(line);
+  return lines.size === 0 ? null : { hunk: here.hunk, lines, anchor: line, focus: line };
+}
+
+/** Mouse: a click on `at`. Context lines and the "no newline" marker are not selectable (selection unchanged). */
+export function pickLine(
+  sel: LineSelection | null,
+  hunks: readonly Hunk[],
+  at: LinePos,
+  mods: PickMods = {},
+): LineSelection | null {
+  const { hunk, line } = at;
   const target = hunks[hunk]?.lines[line];
   if (!target || !isChange(target.kind)) return sel;
   const here = sel !== null && sel.hunk === hunk ? sel : null;
-  if (mods.shift && here) {
-    const range = between(changeIndexes(hunks[hunk]), here.anchor, line);
-    return { hunk, lines: mods.toggle ? new Set([...here.lines, ...range]) : range, anchor: here.anchor, focus: line };
-  }
-  if (mods.toggle && here) {
-    const lines = new Set(here.lines);
-    if (lines.has(line)) lines.delete(line);
-    else lines.add(line);
-    return lines.size === 0 ? null : { hunk, lines, anchor: line, focus: line };
-  }
+  if (mods.shift && here) return rangeTo(here, hunks[hunk], line, mods.toggle);
+  if (mods.toggle && here) return toggled(here, line);
   return single(hunk, line);
 }
 
@@ -65,7 +84,12 @@ export function pickLine(sel: LineSelection | null, hunks: readonly Hunk[], hunk
  * Keyboard: Shift+ArrowDown / Shift+ArrowUp. Without a selection it starts on the first (down) or last (up) change of
  * `hunk`; otherwise the moving end steps to the next change of the same hunk and the range follows from the anchor.
  */
-export function extendSelection(sel: LineSelection | null, hunks: readonly Hunk[], hunk: number, delta: 1 | -1): LineSelection | null {
+export function extendSelection(
+  sel: LineSelection | null,
+  hunks: readonly Hunk[],
+  hunk: number,
+  delta: 1 | -1,
+): LineSelection | null {
   const at = sel?.hunk ?? hunk;
   const order = changeIndexes(hunks[at]);
   if (order.length === 0) return sel;

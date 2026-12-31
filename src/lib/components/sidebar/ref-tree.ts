@@ -50,52 +50,73 @@ export interface LeafRow<T> {
 export type RefRow<T> = FolderRow | LeafRow<T>;
 
 /**
- * Copy of `items` sorted by name (case-insensitive `localeCompare`). Used for branches only: tags and stashes keep their
- * backend order. The current branch is not moved: it stays at its alphabetical place and is only highlighted.
+ * Copy of `items` sorted by name (case-insensitive `localeCompare`). Used for branches only: tags and stashes keep
+ * their backend order. The current branch is not moved: it stays at its alphabetical place and is only highlighted.
  */
 export function sortByName<T>(items: readonly T[], nameOf: (item: T) => string): T[] {
   return [...items].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' }));
 }
 
+/** The `/`-separated segments of a name that has prefix folders; `null` for a flat or invalid name (empty segment). */
+function prefixSegments(name: string): string[] | null {
+  const parts = name.split('/');
+  return parts.length < 2 || parts.includes('') ? null : parts;
+}
+
+/** The folder at `path` among `siblings`, created (and appended to them) the first time it is met. */
+function folderAt<T>(
+  folders: Map<string, FolderNode<T>>,
+  siblings: RefNode<T>[],
+  path: string,
+  name: string,
+): FolderNode<T> {
+  let folder = folders.get(path);
+  if (!folder) {
+    folder = { kind: 'folder', path, name, children: [], count: 0, flagged: false };
+    folders.set(path, folder);
+    siblings.push(folder);
+  }
+  return folder;
+}
+
 /**
- * Groups names by their `/`-separated prefixes. The order of `items` is kept (`groupByPrefix` does not sort; branches are
- * sorted beforehand with `sortByName`, tags keep the backend order): a folder sits where its first member sits and gathers all its members. A prefix with a single member is
- * still a folder, so a list does not reshuffle when a second branch appears. A name with an empty segment
- * (`a//b`, `/a`, `a/`) is not a valid ref name and stays a plain leaf.
+ * Groups names by their `/`-separated prefixes. The order of `items` is kept (`groupByPrefix` does not sort; branches
+ * are sorted beforehand with `sortByName`, tags keep the backend order): a folder sits where its first member sits and
+ * gathers all its members. A prefix with a single member is still a folder, so a list does not reshuffle when a second
+ * branch appears. A name with an empty segment (`a//b`, `/a`, `a/`) is not a valid ref name and stays a plain leaf.
  */
-export function groupByPrefix<T>(items: readonly T[], nameOf: (item: T) => string, flag?: (item: T) => boolean): RefNode<T>[] {
+export function groupByPrefix<T>(
+  items: readonly T[],
+  nameOf: (item: T) => string,
+  flag?: (item: T) => boolean,
+): RefNode<T>[] {
   const root: RefNode<T>[] = [];
   const folders = new Map<string, FolderNode<T>>();
   for (const item of items) {
     const full = nameOf(item);
-    const parts = full.split('/');
-    const flat = parts.length < 2 || parts.includes('');
+    const parts = prefixSegments(full);
     const flagged = flag?.(item) ?? false;
     let siblings = root;
-    if (!flat) {
-      let path = '';
-      for (const part of parts.slice(0, -1)) {
-        path = path === '' ? part : `${path}/${part}`;
-        let folder = folders.get(path);
-        if (!folder) {
-          folder = { kind: 'folder', path, name: part, children: [], count: 0, flagged: false };
-          folders.set(path, folder);
-          siblings.push(folder);
-        }
-        folder.count += 1;
-        if (flagged) folder.flagged = true;
-        siblings = folder.children;
-      }
+    let path = '';
+    for (const part of parts?.slice(0, -1) ?? []) {
+      path = path === '' ? part : `${path}/${part}`;
+      const folder = folderAt(folders, siblings, path, part);
+      folder.count += 1;
+      if (flagged) folder.flagged = true;
+      siblings = folder.children;
     }
-    siblings.push({ kind: 'leaf', path: full, name: flat ? full : (parts[parts.length - 1] as string), item });
+    siblings.push({ kind: 'leaf', path: full, name: parts ? (parts[parts.length - 1] as string) : full, item });
   }
   return root;
 }
 
-/** Prefix folders above a name, outermost first (`feature/ui/x` gives `feature`, `feature/ui`); none for a flat or invalid name. */
+/**
+ * Prefix folders above a name, outermost first (`feature/ui/x` gives `feature`, `feature/ui`); none for a flat or
+ * invalid name.
+ */
 export function folderPaths(name: string): string[] {
-  const parts = name.split('/');
-  if (parts.length < 2 || parts.includes('')) return [];
+  const parts = prefixSegments(name);
+  if (!parts) return [];
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
 }
 
@@ -106,21 +127,32 @@ export const sectionKey = (section: string): string => `s:${section}`;
 export const folderKey = (scope: string, path: string): string => `f:${scope}:${path}`;
 
 /** Depth-first flattening of the tree into display rows; the children of a closed folder are skipped. */
-export function flattenTree<T>(nodes: readonly RefNode<T>[], isOpen: (folderPath: string) => boolean, depth = 0, out: RefRow<T>[] = []): RefRow<T>[] {
+export function flattenTree<T>(
+  nodes: readonly RefNode<T>[],
+  isOpen: (folderPath: string) => boolean,
+  depth = 0,
+  out: RefRow<T>[] = [],
+): RefRow<T>[] {
   for (const node of nodes) {
     if (node.kind === 'leaf') {
       out.push({ kind: 'leaf', key: `l:${node.path}`, label: node.name, depth, item: node.item });
       continue;
     }
     const open = isOpen(node.path);
-    out.push({ kind: 'folder', key: `d:${node.path}`, path: node.path, name: node.name, depth, count: node.count, flagged: node.flagged, open });
+    const { path, name, count, flagged } = node;
+    out.push({ kind: 'folder', key: `d:${path}`, path, name, depth, count, flagged, open });
     if (open) flattenTree(node.children, isOpen, depth + 1, out);
   }
   return out;
 }
 
 /** Rows to display for a list: grouping by prefix, then flattening according to the open state of each folder. */
-export function buildRows<T>(items: readonly T[], nameOf: (item: T) => string, isOpen: (folderPath: string) => boolean, flag?: (item: T) => boolean): RefRow<T>[] {
+export function buildRows<T>(
+  items: readonly T[],
+  nameOf: (item: T) => string,
+  isOpen: (folderPath: string) => boolean,
+  flag?: (item: T) => boolean,
+): RefRow<T>[] {
   return flattenTree(groupByPrefix(items, nameOf, flag), isOpen);
 }
 
@@ -132,9 +164,9 @@ export interface TreePosition {
 }
 
 /**
- * ARIA position of every row of a flattened tree (see `flattenTree`). `base` is the level of the top rows: 1, or 2 when the
- * list hangs under a parent item (the branches of a remote). The children of a closed folder are not in `rows` and do not
- * need a position; the rows that are there are all the siblings of their parent.
+ * ARIA position of every row of a flattened tree (see `flattenTree`). `base` is the level of the top rows: 1, or 2 when
+ * the list hangs under a parent item (the branches of a remote). The children of a closed folder are not in `rows` and
+ * do not need a position; the rows that are there are all the siblings of their parent.
  */
 export function treePositions(rows: readonly { depth: number }[], base = 1): TreePosition[] {
   const groups: TreePosition[][] = [];
@@ -170,6 +202,10 @@ export function matchesTerms(text: string, terms: readonly string[]): boolean {
 }
 
 /** Keeps the items that match, in their original order. Returns `items` itself when there is nothing to filter. */
-export function filterItems<T>(items: readonly T[], terms: readonly string[], textOf: (item: T) => string): readonly T[] {
+export function filterItems<T>(
+  items: readonly T[],
+  terms: readonly string[],
+  textOf: (item: T) => string,
+): readonly T[] {
   return terms.length === 0 ? items : items.filter((item) => matchesTerms(textOf(item), terms));
 }

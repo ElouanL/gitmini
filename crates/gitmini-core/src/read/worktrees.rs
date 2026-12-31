@@ -235,7 +235,8 @@ pub fn worktrees_blocking(h: &RepoHandle) -> AppResult<Vec<WorktreeInfo>> {
     let _span = tracing::info_span!("worktree_list").entered();
     let repo = h.thread_repo();
     let here = canon(&h.git_dir);
-    // When this is the main worktree its own folder is the answer, whatever the layout (no `.git` name, no `core.worktree`).
+    // When this is the main worktree its own folder is the answer, whatever the layout (no `.git` name, no
+    // `core.worktree`).
     let main = main_workdir(&h.common_dir, &repo)
         .or_else(|| (here == canon(&h.common_dir)).then(|| h.workdir.clone()));
     let raws = enumerate(&h.common_dir, main);

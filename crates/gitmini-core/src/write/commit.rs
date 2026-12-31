@@ -63,7 +63,8 @@ async fn commit_locked(
     repo: &Arc<RepoHandle>,
     args: CommitCreateArgs,
 ) -> AppResult<CommitCreateResult> {
-    // During a state-of-the-art operation: `BUSY { reason: "op-in-progress" }` (the end of a merge is `merge_continue`).
+    // During a state-of-the-art operation: `BUSY { reason: "op-in-progress" }` (the end of a merge is
+    // `merge_continue`).
     repo.require_no_op()?;
     let summary = args.summary.trim();
     if summary.is_empty() {
@@ -116,9 +117,9 @@ async fn commit_locked(
     })
 }
 
-/// `git commit --cleanup=whitespace -F - [--amend]`, message on stdin (lines `#` are never removed). Used by `commit_create` and by
-/// `merge_continue` (with `MERGE_HEAD` present). A hook that refuses gives `GIT_FAILED` with its stderr; a
-/// Stderr's failure is empty ("nothing to commit") returns stdout instead.
+/// `git commit --cleanup=whitespace -F - [--amend]`, message on stdin (lines `#` are never removed). Used by
+/// `commit_create` and by `merge_continue` (with `MERGE_HEAD` present). A hook that refuses gives `GIT_FAILED` with
+/// its stderr; a failure whose stderr is empty ("nothing to commit") returns stdout instead.
 pub(crate) async fn commit_with_message(
     repo: &Arc<RepoHandle>,
     message: &str,

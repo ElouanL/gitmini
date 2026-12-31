@@ -1,6 +1,6 @@
-// The two files the `conflict` scenario leaves in conflict (`src/parser.ts` changed on both sides, `src/lexer.ts` deleted by us),
-// with enough text for the conflict diff of the viewer: the worktree file as git leaves it (markers included) and each side's
-// version compared with it, as `diff_file` answers for `{ kind: 'conflict', view }`.
+// The two files the `conflict` scenario leaves in conflict (`src/parser.ts` changed on both sides, `src/lexer.ts`
+// deleted by us), with enough text for the conflict diff of the viewer: the worktree file as git leaves it (markers
+// included) and each side's version compared with it, as `diff_file` answers for `{ kind: 'conflict', view }`.
 import type { ConflictSide } from '../ipc/commands';
 import type { ConflictView, FileDiff } from '../ipc/types';
 import { fileDiffOf } from './diff-sim';
@@ -13,6 +13,12 @@ interface ConflictFile {
   /** What the worktree holds. */
   work: string;
 }
+
+// The marker lines of a conflicted file, built from their pieces so that this source never holds a line that
+// `git diff --check` or an editor reads as an unresolved merge of its own.
+const OURS_LINE = `${'<'.repeat(7)} HEAD`;
+const SEPARATOR_LINE = '='.repeat(7);
+const THEIRS_LINE = `${'>'.repeat(7)} 0000000 (Fix parser)`;
 
 const LEXER = `export interface Token {
   kind: 'word' | 'number' | 'punct';
@@ -47,19 +53,19 @@ export const MAX_DEPTH = 64;
     work: `import { lex } from './lexer';
 
 export function parse(input: string): Node[] {
-<<<<<<< HEAD
+${OURS_LINE}
   const tokens = lex(input, { strict: true });
-=======
+${SEPARATOR_LINE}
   const tokens = lex(input, { recover: true });
->>>>>>> 0000000 (Fix parser)
+${THEIRS_LINE}
   return tokens.map(toNode);
 }
 
-<<<<<<< HEAD
+${OURS_LINE}
 export const MAX_DEPTH = 32;
-=======
+${SEPARATOR_LINE}
 export const MAX_DEPTH = 64;
->>>>>>> 0000000 (Fix parser)
+${THEIRS_LINE}
 `,
   },
   // Deleted by us: git leaves their version in the worktree, with no markers.
@@ -68,9 +74,19 @@ export const MAX_DEPTH = 64;
 
 const lines = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, '').split('\n'));
 
+const OPENING_MARKER = /^<{7}(?: |$)/;
+const SEPARATOR_MARKER = /^={7}$/;
+const CLOSING_MARKER = /^>{7}(?: |$)/;
+
+/** Where line `l` leaves the reader, inside a block: past the marker that ends `part`, or still in `part`. */
+function partAfter(part: 'ours' | 'theirs', l: string): 'ours' | 'theirs' | 'out' {
+  if (part === 'ours') return SEPARATOR_MARKER.test(l) ? 'theirs' : 'ours';
+  return CLOSING_MARKER.test(l) ? 'out' : 'theirs';
+}
+
 /**
- * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other blocks keep theirs.
- * `null` when there is no such block.
+ * `work` with conflict block `chunk` (from 0, in file order) replaced by `side`'s lines, markers dropped; the other
+ * blocks keep theirs. `null` when there is no such block.
  */
 function replaceChunk(work: string[], side: ConflictSide, chunk: number): string[] | null {
   let seen = -1;
@@ -78,11 +94,14 @@ function replaceChunk(work: string[], side: ConflictSide, chunk: number): string
   const out: string[] = [];
   for (const l of work) {
     if (part === 'out') {
-      if (/^<{7}(?: |$)/.test(l) && ++seen === chunk) part = 'ours';
+      if (OPENING_MARKER.test(l) && ++seen === chunk) part = 'ours';
       else out.push(l);
-    } else if (part === 'ours' && /^={7}$/.test(l)) part = 'theirs';
-    else if (part === 'theirs' && /^>{7}(?: |$)/.test(l)) part = 'out';
-    else if (part === side) out.push(l);
+      continue;
+    }
+    const next = partAfter(part, l);
+    // A marker line moves the reader on and is dropped; any other line of the chosen side is kept.
+    if (next === part && part === side) out.push(l);
+    part = next;
   }
   return seen >= chunk ? out : null;
 }
@@ -106,7 +125,7 @@ export function createConflictSim() {
       const next = w && replaceChunk(w, side, chunk);
       if (!next) return null;
       work.set(path, next);
-      return next.filter((l) => /^<{7}(?: |$)/.test(l)).length;
+      return next.filter((l) => OPENING_MARKER.test(l)).length;
     },
   };
 }

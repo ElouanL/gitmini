@@ -1,4 +1,5 @@
-// Strings of the "tags" flow: create (lightweight or annotated), delete (undoable), push, and delete on a remote (not undoable).
+// Strings of the "tags" flow: create (lightweight or annotated), delete (undoable), push, and delete on a remote (not
+// undoable).
 export default {
   'tags.action.create': 'New tag...',
   'tags.action.push': 'Push tag',
@@ -26,7 +27,8 @@ export default {
   'tags.create.target.head': 'HEAD ({name})',
   'tags.create.target.detached': 'Detached HEAD @ {sha}',
   'tags.create.message': 'Message (optional)',
-  'tags.create.messageHint': 'With a message the tag is annotated: it records who made it, when, and why. Without one it is a plain pointer.',
+  'tags.create.messageHint':
+    'With a message the tag is annotated: it records who made it, when, and why. Without one it is a plain pointer.',
   'tags.create.submit': 'Create',
   'tags.create.cancel': 'Cancel',
   'tags.create.done': 'Tag "{name}" created on {sha}.',
@@ -40,11 +42,15 @@ export default {
   'tags.push.submit': 'Push',
   'tags.push.cancel': 'Cancel',
   'tags.push.done': 'Tag "{name}" pushed to {remote}.',
-  'tags.push.exists': '{remote} already has a different tag named "{name}". Choose another name, or delete that tag on the remote (tag menu, "Delete on {remote}...") and push again.',
+  'tags.push.exists':
+    '{remote} already has a different tag named "{name}". Choose another name, or ' +
+    'delete that tag on the remote (tag menu, "Delete on {remote}...") and push again.',
 
   'tags.remoteDelete.title': 'Delete tag "{name}" on a remote',
   'tags.remoteDelete.message': 'Delete the tag "{name}" from {remote}? Your local tag is kept.',
-  'tags.remoteDelete.warning': 'This cannot be undone from Gitmini. Anyone who has not fetched the tag yet will no longer get it, and to put it back on {remote} you will have to push it again.',
+  'tags.remoteDelete.warning':
+    'This cannot be undone from Gitmini. Anyone who has not fetched the tag yet will ' +
+    'no longer get it, and to put it back on {remote} you will have to push it again.',
   'tags.remoteDelete.remote': 'Remote',
   'tags.remoteDelete.submit': 'Delete on {remote}',
   'tags.remoteDelete.cancel': 'Cancel',

@@ -89,7 +89,10 @@ export function deleteBranch(name: string, force = false, owner: Session = activ
 }
 
 // "Autostash (checkout, creation with checkout) "
-/** Rereads the list of stashes (updates the store `refs`); returns its length, `null` if the playback fails (already reported). */
+/**
+ * Rereads the list of stashes (updates the store `refs`); returns its length, `null` if the playback fails (already
+ * reported).
+ */
 export async function reloadStashCount(owner: Session = activeSession.current): Promise<number | null> {
   const { reportError, refs, repo } = captureStores(owner);
   const repoId = repo.id;
@@ -105,19 +108,23 @@ export async function reloadStashCount(owner: Session = activeSession.current): 
 }
 
 /**
- * After an autostash operation: `true` if the stashes list has grown (the stash created by autostash has not been depiled:
- * pop not requested, or reapply in conflict).
+ * After an autostash operation: `true` if the stashes list has grown (the stash created by autostash has not been
+ * depiled: pop not requested, or reapply in conflict).
  */
-export async function stashesGrew(stashesBefore: number, owner: Session = activeSession.current): Promise<boolean> {
+async function stashesGrew(stashesBefore: number, owner: Session = activeSession.current): Promise<boolean> {
 
   const after = await reloadStashCount(owner);
   return after !== null && after > stashesBefore;
 }
 
 /** After a checkout with autostash: warns if the stash has been stored. */
-async function noteAutoStash(stashesBefore: number, reapply: boolean, owner: Session = activeSession.current): Promise<void> {
-
-  if (await stashesGrew(stashesBefore, owner)) toast.info(t(reapply ? 'branches.checkoutDirty.conflict' : 'branches.checkoutDirty.kept'));
+async function noteAutoStash(
+  stashesBefore: number,
+  reapply: boolean,
+  owner: Session = activeSession.current,
+): Promise<void> {
+  if (!(await stashesGrew(stashesBefore, owner))) return;
+  toast.info(t(reapply ? 'branches.checkoutDirty.conflict' : 'branches.checkoutDirty.kept'));
 }
 
 /** A `DIRTY_WORKTREE` despite autostash must not reopen the dialog: simple toast error. */
@@ -128,18 +135,22 @@ function noDirtyLoop(e: AppError): boolean {
 }
 
 /** "Stash and switch" (`checkout-dirty-dialog`) for a checkout. */
-export function checkoutWithAutoStash(target: CheckoutTarget, reapply: boolean, owner: Session = activeSession.current): Promise<boolean> {
+export function checkoutWithAutoStash(
+  target: CheckoutTarget,
+  reapply: boolean,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { refs, repo, runWrite } = captureStores(owner);
   return trackActivity('checkout-autostash', (async () => {
     const repoId = repo.id;
     if (repoId === null) return false;
     const autoStash: AutoStash = { reapply };
     const before = refs.stashes.length;
-    const res = await runWrite(t('branches.op.checkout'), () => commands.branchCheckout({ repoId, target, autoStash }), {
-      command: 'branch_checkout',
-      data: { target },
-      onError: noDirtyLoop,
-    });
+    const res = await runWrite(
+      t('branches.op.checkout'),
+      () => commands.branchCheckout({ repoId, target, autoStash }),
+      { command: 'branch_checkout', data: { target }, onError: noDirtyLoop },
+    );
     if (!res.ok) return false;
     refs.apply(res.value);
     await noteAutoStash(before, reapply, owner);
@@ -153,7 +164,11 @@ export interface CreateArgs {
 }
 
 /** Stash and switch for `branch_create { checkout: true }`. */
-export function createWithAutoStash(args: CreateArgs, reapply: boolean, owner: Session = activeSession.current): Promise<boolean> {
+export function createWithAutoStash(
+  args: CreateArgs,
+  reapply: boolean,
+  owner: Session = activeSession.current,
+): Promise<boolean> {
   const { refs, repo, runWrite } = captureStores(owner);
   return trackActivity('branch-create-autostash', (async () => {
     const repoId = repo.id;
@@ -161,7 +176,14 @@ export function createWithAutoStash(args: CreateArgs, reapply: boolean, owner: S
     const before = refs.stashes.length;
     const res = await runWrite(
       t('branches.op.create'),
-      () => commands.branchCreate({ repoId, name: args.name, startPoint: args.startPoint, checkout: true, autoStash: { reapply } }),
+      () =>
+        commands.branchCreate({
+          repoId,
+          name: args.name,
+          startPoint: args.startPoint,
+          checkout: true,
+          autoStash: { reapply },
+        }),
       { command: 'branch_create', data: { create: args }, onError: noDirtyLoop },
     );
     if (!res.ok) return false;

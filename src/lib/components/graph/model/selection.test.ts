@@ -11,39 +11,39 @@ const commits = (oids: string[], anchor = oids[0]!): Selection => ({ kind: 'comm
 
 describe('clic', () => {
   it("simple click: unique selection by oid", () => {
-    expect(pick(none, rows[3]!, { mod: false, shift: false }, null, getRow)).toEqual({ selection: commits(['o3']), anchorRow: 3, cursorRow: 3 });
+    expect(pick(none, rows[3]!, { mod: false, shift: false }, { anchorRow: null, getRow })).toEqual({ selection: commits(['o3']), anchorRow: 3, cursorRow: 3 });
   });
   it("click on WIP / stash: dedicated selection (sign wt-panel / stash-detail-panel)", () => {
-    expect(pick(commits(['o1']), rows[-1]!, { mod: false, shift: false }, 1, getRow).selection).toEqual({ kind: 'wip' });
-    expect(pick(commits(['o1']), rows[5]!, { mod: false, shift: false }, 1, getRow).selection).toEqual({ kind: 'stash', oid: 'o5', index: 0 });
+    expect(pick(commits(['o1']), rows[-1]!, { mod: false, shift: false }, { anchorRow: 1, getRow }).selection).toEqual({ kind: 'wip' });
+    expect(pick(commits(['o1']), rows[5]!, { mod: false, shift: false }, { anchorRow: 1, getRow }).selection).toEqual({ kind: 'stash', oid: 'o5', index: 0 });
   });
   it("Mod+click adds and then removes; anchor becomes the last line added", () => {
-    const a = pick(commits(['o1']), rows[3]!, { mod: true, shift: false }, 1, getRow);
+    const a = pick(commits(['o1']), rows[3]!, { mod: true, shift: false }, { anchorRow: 1, getRow });
     expect(a.selection).toEqual(commits(['o1', 'o3'], 'o3'));
     expect(a.anchorRow).toBe(3);
-    const b = pick(a.selection, rows[1]!, { mod: true, shift: false }, a.anchorRow, getRow);
+    const b = pick(a.selection, rows[1]!, { mod: true, shift: false }, { anchorRow: a.anchorRow, getRow });
     expect(b.selection).toEqual(commits(['o3'], 'o3'));
-    const empty = pick(b.selection, rows[3]!, { mod: true, shift: false }, 3, getRow);
+    const empty = pick(b.selection, rows[3]!, { mod: true, shift: false }, { anchorRow: 3, getRow });
     expect(empty.selection).toEqual({ kind: 'none' });
   });
   it("Mod+click from a selection WIP / stash: the commit alone", () => {
-    expect(pick({ kind: 'wip' }, rows[2]!, { mod: true, shift: false }, -1, getRow).selection).toEqual(commits(['o2']));
+    expect(pick({ kind: 'wip' }, rows[2]!, { mod: true, shift: false }, { anchorRow: -1, getRow }).selection).toEqual(commits(['o2']));
   });
   it("Mod+click on WIP or stash does not add them to a multiple selection", () => {
-    expect(pick(commits(['o1', 'o2']), rows[5]!, { mod: true, shift: false }, 1, getRow).selection.kind).toBe('stash');
+    expect(pick(commits(['o1', 'o2']), rows[5]!, { mod: true, shift: false }, { anchorRow: 1, getRow }).selection.kind).toBe('stash');
   });
   it("Shift+click: beach from anchor, without stash or WIP", () => {
-    const r = pick(commits(['o3']), rows[7]!, { mod: false, shift: true }, 3, getRow);
+    const r = pick(commits(['o3']), rows[7]!, { mod: false, shift: true }, { anchorRow: 3, getRow });
     expect(r.selection).toEqual(commits(['o3', 'o4', 'o6', 'o7'], 'o3'));
     expect(r.anchorRow).toBe(3);
     expect(r.cursorRow).toBe(7);
   });
   it("Shift+click up: the order starts from anchor", () => {
-    const r = pick(commits(['o4']), rows[1]!, { mod: false, shift: true }, 4, getRow);
+    const r = pick(commits(['o4']), rows[1]!, { mod: false, shift: true }, { anchorRow: 4, getRow });
     expect(r.selection).toEqual(commits(['o4', 'o3', 'o2', 'o1'], 'o4'));
   });
   it("Shift+click whose anchor is no longer loaded: falls back on a simple click", () => {
-    const r = pick(commits(['gone']), rows[2]!, { mod: false, shift: true }, 50, getRow);
+    const r = pick(commits(['gone']), rows[2]!, { mod: false, shift: true }, { anchorRow: 50, getRow });
     expect(r.selection).toEqual(commits(['o2']));
   });
   it("commitsBetween ignores unloaded lines", () => {
@@ -72,10 +72,10 @@ describe('clavier', () => {
     expect(navTarget('End', 5, { ...o, rowCount: 0 })).toBe(-1);
   });
   it("Shift+▼ extends the beach from anchor; towards a stash: simple selection", () => {
-    const start = pick(none, rows[3]!, { mod: false, shift: false }, null, getRow);
-    const ext = navigate(start.selection, rows[4]!, true, start.anchorRow, getRow);
+    const start = pick(none, rows[3]!, { mod: false, shift: false }, { anchorRow: null, getRow });
+    const ext = navigate(start.selection, rows[4]!, true, { anchorRow: start.anchorRow, getRow });
     expect(ext.selection).toEqual(commits(['o3', 'o4'], 'o3'));
-    const toStash = navigate(ext.selection, rows[5]!, true, ext.anchorRow, getRow);
+    const toStash = navigate(ext.selection, rows[5]!, true, { anchorRow: ext.anchorRow, getRow });
     expect(toStash.selection.kind).toBe('stash');
   });
 });

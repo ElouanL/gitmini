@@ -30,7 +30,7 @@ function chunk(type, data) {
 }
 
 /** PNG RGBA 8 bits, couleur unie. */
-export function solidPng(size, [r, g, b, a]) {
+function solidPng(size, [r, g, b, a]) {
   const row = Buffer.alloc(1 + size * 4);
   for (let x = 0; x < size; x++) row.set([r, g, b, a], 1 + x * 4);
   const raw = Buffer.concat(Array.from({ length: size }, () => row));
@@ -42,7 +42,7 @@ export function solidPng(size, [r, g, b, a]) {
 }
 
 /** ICO with a PNG image (size ≤ 256). */
-export function pngIco(png, size) {
+function pngIco(png, size) {
   const head = Buffer.alloc(6 + 16);
   head.writeUInt16LE(0, 0); // reserved
   head.writeUInt16LE(1, 2); // type: icon

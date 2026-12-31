@@ -1,6 +1,6 @@
-// Domain "cherry-pick / revert" (09): `mainline-dialog`, menu entries `cherry-pick` and `revert` (menu `commit`), actions
-// `pick.cherry-pick` / `pick.revert` (contract inter-agents: `multi-commit-panel` and shortcuts call them, without targets: they
-// then operate on the graph selection) and error messages specific to the stream.
+// Domain "cherry-pick / revert" (09): `mainline-dialog`, menu entries `cherry-pick` and `revert` (menu `commit`),
+// actions `pick.cherry-pick` / `pick.revert` (contract inter-agents: `multi-commit-panel` and shortcuts call them,
+// without targets: they then operate on the graph selection) and error messages specific to the stream.
 import { t, tp } from '$i18n/index';
 import { registerAction, type ActionContext } from '$lib/actions/registry';
 import { registerDialog } from '$lib/dialogs/registry';
@@ -24,7 +24,8 @@ function disabledReason(kind: PickKind) {
     const oids = targetOids(ctx);
     if (oids.length === 0) return t('pick.disabled.noSelection');
     // 09: "Masked if the selection contains HEAD" (cherry-pick of a commit already in HEAD).
-    if (kind === 'cherry-pick' && ctx.repo.head?.oid && oids.includes(ctx.repo.head.oid)) return t('pick.disabled.head');
+    const headOid = ctx.repo.head?.oid;
+    if (kind === 'cherry-pick' && headOid && oids.includes(headOid)) return t('pick.disabled.head');
     return null;
   };
 }

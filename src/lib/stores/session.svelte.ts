@@ -1,4 +1,5 @@
-/* eslint-disable svelte/prefer-svelte-reactivity -- Lifetime registries are not rendered; only the active session and its stores are reactive. */
+/* eslint-disable svelte/prefer-svelte-reactivity --
+   Lifetime registries are not rendered; only the active session and its stores are reactive. */
 // Every open tab owns a session. Its lifetime changes only when the repository closes,
 // so background requests remain valid when another tab becomes active.
 import type { RepoInfo } from '../ipc/types';
@@ -41,7 +42,9 @@ class ActiveSession { current = $state.raw(new Session()); }
 export const activeSession = new ActiveSession();
 
 /** Compatibility facade for synchronous UI code. Async work captures the owning instance. */
-export function scopedStore<T extends object>(key: string, create: (owner: Session) => T): { current: T; for: (owner: Session) => T } {
+export function scopedStore<T extends object>(
+  key: string, create: (owner: Session) => T,
+): { current: T; for: (owner: Session) => T } {
   const get = (owner: Session): T => {
     let store = owner.stores.get(key) as T | undefined;
     if (!store) {
@@ -72,9 +75,3 @@ export const session: Session = new Proxy({} as Session, {
   },
   set(_target, property, value) { return Reflect.set(activeSession.current, property, value); },
 });
-
-export function requireRepoId(): number {
-  const id = session.repoId;
-  if (id === null) throw new Error("No repository open");
-  return id;
-}

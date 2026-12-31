@@ -9,7 +9,7 @@ export interface LoaderDeps {
   fetch(req: LoadRequest): Promise<LogPage>;
   getPages(): readonly LogPage[];
   getTotal(): number | null;
-  /** Window to be guaranteed (real rows, including margin) and central row (eviction); `null`: nothing to load (view not mounted). */
+  /** Window to guarantee (real rows, margin included) and central row (eviction); `null`: nothing to load. */
   getView(): { firstRow: number; lastRow: number; center: number } | null;
   /** Publish a page; result of `graph.addPage`. */
   apply(page: LogPage, centerRow: number): AddPageResult;
@@ -49,7 +49,7 @@ export class PageLoader {
     this.#exhaustedAt = null;
   }
 
-  /** Loads what is missing around the visible window; without effect if a loop is already running (it replans at each turn). */
+  /** Loads what is missing around the visible window; if a loop is already running it only replans at its next turn. */
   ensure(): void {
     if (this.#running) {
       this.#rerun = true;
@@ -63,37 +63,9 @@ export class PageLoader {
     const end = beginActivity('graph:pages');
     const seen = new Set<string>();
     try {
+      // Sequential by design: every round plans from the pages the previous round published.
       for (let step = 0; step < MAX_STEPS; step++) {
-        const d = this.#d;
-        if (!d.isCurrent()) return;
-        const view = d.getView();
-        if (!view) return;
-        const req = planLoad({ pages: d.getPages(), firstRow: view.firstRow, lastRow: view.lastRow, total: d.getTotal(), exhaustedAt: this.#exhaustedAt });
-        if (!req) return;
-        const k = key(req);
-        if (seen.has(k)) return; // the same page twice in a round: you stop (do not loop)
-        seen.add(k);
-        d.onLoading(true);
-        let page: LogPage;
-        try {
-          page = await d.fetch(req);
-        } catch (e) {
-          if (d.isStaleCursor(e)) d.onStale();
-          else d.onError(e);
-          return;
-        }
-        if (!d.isCurrent()) return;
-        if (page.rows.length === 0) {
-          // Beyond the end: the index is complete (the backend is waiting otherwise); the total is recorded and no more requests are made.
-          this.#exhaustedAt = Math.min(this.#exhaustedAt ?? Number.POSITIVE_INFINITY, req.kind === 'startRow' ? req.startRow : req.start);
-          d.noteMeta(page);
-          continue;
-        }
-        const res = d.apply(page, view.center);
-        if (res === 'newer') {
-          d.onStale();
-          return;
-        }
+        if (!(await this.#round(seen))) return;
       }
     } finally {
       this.#running = false;
@@ -105,11 +77,65 @@ export class PageLoader {
       }
     }
   }
+
+  /** One round "plan → ask → publish". `false` when the loop must stop (nothing to load, failure, outdated). */
+  async #round(seen: Set<string>): Promise<boolean> {
+    const d = this.#d;
+    if (!d.isCurrent()) return false;
+    const view = d.getView();
+    if (!view) return false;
+    const req = planLoad({
+      pages: d.getPages(),
+      firstRow: view.firstRow,
+      lastRow: view.lastRow,
+      total: d.getTotal(),
+      exhaustedAt: this.#exhaustedAt,
+    });
+    if (!req) return false;
+    const k = key(req);
+    if (seen.has(k)) return false; // the same page twice in a round: stop (do not loop)
+    seen.add(k);
+    d.onLoading(true);
+    const page = await this.#ask(req);
+    if (!page || !d.isCurrent()) return false;
+    if (page.rows.length === 0) {
+      this.#noteExhausted(req, page);
+      return true;
+    }
+    if (d.apply(page, view.center) === 'newer') {
+      d.onStale();
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * An empty page lies beyond the end: the index is complete (the backend waits otherwise). The total is recorded
+   * and no more requests are made past this row.
+   */
+  #noteExhausted(req: LoadRequest, page: LogPage): void {
+    const from = req.kind === 'startRow' ? req.startRow : req.start;
+    this.#exhaustedAt = Math.min(this.#exhaustedAt ?? Number.POSITIVE_INFINITY, from);
+    this.#d.noteMeta(page);
+  }
+
+  /** Fetches a page; `null` when it failed (an outdated cursor reloads silently, other errors are reported). */
+  async #ask(req: LoadRequest): Promise<LogPage | null> {
+    const d = this.#d;
+    try {
+      return await d.fetch(req);
+    } catch (e) {
+      if (d.isStaleCursor(e)) d.onStale();
+      else d.onError(e);
+      return null;
+    }
+  }
 }
 
 /**
- * `total` probe: As long as the index is not complete (`LogPage.total === null`), no event announces it.
- * line at increasing intervals (150 ms → 1 s) until it is obtained; `gitmini:graph-index-complete` is placed by the store.
+ * `total` probe: as long as the index is not complete (`LogPage.total === null`), no event announces it. The probe
+ * asks again at increasing intervals (150 ms → 1 s) until it is obtained; `gitmini:graph-index-complete` is set by
+ * the store.
  */
 export class TotalProbe {
   #timer: ReturnType<typeof setTimeout> | null = null;

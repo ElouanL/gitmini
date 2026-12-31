@@ -4,8 +4,9 @@ import type { ConflictSide } from '$lib/ipc/commands';
 import type { ConflictKind, ConflictView, FileDiff, RepoOpState } from '$lib/ipc/types';
 
 /**
- * Conflict tabs. `markers` (worktree contents, highlighted markers) is always there and by default; `ours` (Stage 2 → worktree)
- * and `theirs` (stage 3 → worktree) only appear if their side exists: a conflict `deleted-by-*` / `added-by-*` has only one side.
+ * Conflict tabs. `markers` (worktree contents, highlighted markers) is always there and by default; `ours` (Stage 2 →
+ * worktree) and `theirs` (stage 3 → worktree) only appear if their side exists: a conflict `deleted-by-*` /
+ * `added-by-*` has only one side.
  */
 export function conflictTabs(kind: ConflictKind | null | undefined): ConflictView[] {
   switch (kind) {
@@ -23,8 +24,10 @@ export function conflictTabs(kind: ConflictKind | null | undefined): ConflictVie
   }
 }
 
+type OpLike = { kind: RepoOpState['kind']; incoming?: string | null } | null;
+
 /** Worded on both sides: during a rebase bear = "base (onto)", their = "your commit"; otherwise HEAD and enter it. */
-export function conflictLabels(op: { kind: RepoOpState['kind']; incoming?: string | null } | null): { ours: string; theirs: string } {
+export function conflictLabels(op: OpLike): { ours: string; theirs: string } {
   switch (op?.kind) {
     case 'rebase':
       return { ours: 'ours.rebase', theirs: 'theirs.rebase' };
@@ -39,12 +42,11 @@ export function conflictLabels(op: { kind: RepoOpState['kind']; incoming?: strin
   }
 }
 
-type OpLike = { kind: RepoOpState['kind']; incoming?: string | null } | null;
-
 /** Name of one side of the conflict for the person: "HEAD", "Your commit", the incoming branch... */
 export function conflictSideLabel(side: ConflictSide, op: OpLike): string {
   const labels = conflictLabels(op);
-  return t(`diff.conflict.label.${side === 'ours' ? labels.ours : labels.theirs}`, { incoming: op?.incoming?.replace(/^refs\/heads\//, '') ?? '' });
+  const incoming = op?.incoming?.replace(/^refs\/heads\//, '') ?? '';
+  return t(`diff.conflict.label.${side === 'ours' ? labels.ours : labels.theirs}`, { incoming });
 }
 
 /** Sides "Take ours / Take theirs" is offered for. None for `both-deleted`: neither side has a version to take. */
@@ -74,8 +76,9 @@ export interface LineRef {
 }
 
 /**
- * One conflict block of the `markers` view, delimited by `<<<<<<<` … `=======` … `>>>>>>>` (with an optional `|||||||` base
- * section). `index` counts the complete blocks of the file from 0, in order: what `resolve_chunk { chunk }` refers to.
+ * One conflict block of the `markers` view, delimited by `<<<<<<<` … `=======` … `>>>>>>>` (with an optional
+ * `|||||||` base section). `index` counts the complete blocks of the file from 0, in order: what
+ * `resolve_chunk { chunk }` refers to.
  */
 export interface ConflictChunk {
   index: number;
@@ -89,36 +92,57 @@ export interface ConflictChunk {
 
 const MARKER_KIND = /^(?:(<{7})|(\|{7})|(={7})|(>{7}))(?: |$)/;
 
-/** Conflict blocks of `diff` (its lines read in order, across hunks); an unterminated block is not one. Same rules as the backend. */
+type ChunkPart = 'ours' | 'base' | 'theirs';
+
+/** Moves a block in progress on by one line (`m`: its marker match, if any): the section it is in, whether it ended. */
+function stepInChunk(
+  cur: ConflictChunk,
+  part: ChunkPart,
+  ref: LineRef,
+  m: RegExpExecArray | null,
+): { part: ChunkPart; done: boolean } {
+  if (m?.[2] && part === 'ours') {
+    cur.markers.push(ref);
+    return { part: 'base', done: false };
+  }
+  if (m?.[3] && part !== 'theirs') {
+    cur.markers.push(ref);
+    return { part: 'theirs', done: false };
+  }
+  if (m?.[4] && part === 'theirs') {
+    cur.markers.push(ref);
+    return { part, done: true };
+  }
+  if (part === 'ours') cur.ours.push(ref);
+  else if (part === 'theirs') cur.theirs.push(ref);
+  return { part, done: false };
+}
+
+/**
+ * Conflict blocks of `diff` (its lines read in order, across hunks); an unterminated block is not one. Same rules as
+ * the backend.
+ */
 export function conflictChunks(diff: Pick<FileDiff, 'hunks'> | null): ConflictChunk[] {
   const chunks: ConflictChunk[] = [];
   if (!diff) return chunks;
   let cur: ConflictChunk | null = null;
-  let part: 'ours' | 'base' | 'theirs' = 'ours';
+  let part: ChunkPart = 'ours';
   diff.hunks.forEach((h, hunkIndex) => {
     h.lines.forEach((l, lineIndex) => {
       if (l.kind === 'noeol') return;
       const ref = { hunkIndex, lineIndex };
       const m = MARKER_KIND.exec(l.text.replace(/\r$/, ''));
-      if (!cur) {
-        if (m?.[1]) {
-          cur = { index: chunks.length, start: ref, ours: [], theirs: [], markers: [ref] };
-          part = 'ours';
+      if (cur) {
+        const next = stepInChunk(cur, part, ref, m);
+        part = next.part;
+        if (next.done) {
+          chunks.push(cur);
+          cur = null;
         }
-        return;
+      } else if (m?.[1]) {
+        cur = { index: chunks.length, start: ref, ours: [], theirs: [], markers: [ref] };
+        part = 'ours';
       }
-      if (m?.[2] && part === 'ours') {
-        part = 'base';
-        cur.markers.push(ref);
-      } else if (m?.[3] && part !== 'theirs') {
-        part = 'theirs';
-        cur.markers.push(ref);
-      } else if (m?.[4] && part === 'theirs') {
-        cur.markers.push(ref);
-        chunks.push(cur);
-        cur = null;
-      } else if (part === 'ours') cur.ours.push(ref);
-      else if (part === 'theirs') cur.theirs.push(ref);
     });
   });
   return chunks;

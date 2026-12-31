@@ -26,14 +26,6 @@ export function trackActivity<T>(label: string, p: Promise<T>): Promise<T> {
   return p.finally(end);
 }
 
-export function isIdle(): boolean {
-  return count === 0;
-}
-
-export function activityCount(): number {
-  return count;
-}
-
 /** Resolves when nothing is left in flight or waiting (double control after a loop loop of events). */
 export async function whenIdle(): Promise<void> {
   for (;;) {

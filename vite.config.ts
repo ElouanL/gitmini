@@ -3,7 +3,8 @@ import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 const host = process.env.TAURI_DEV_HOST;
-// HTTP (axum crate) development bridge: the client speaks `POST /__gitmini/invoke/<cmd>` and `GET /__gitmini/events` (SSE).
+// HTTP (axum crate) development bridge: the client speaks `POST /__gitmini/invoke/<cmd>` and `GET /__gitmini/events`
+// (SSE).
 const bridge = process.env.GITMINI_BRIDGE_URL ?? 'http://127.0.0.1:1430';
 // Same value as the bridge's: it only accepts the origin of this server (1420) with this header, which the proxy
 // adds (and overwrites if a page sent it). Without it, the bridge answers 403 to the proxied requests.
@@ -25,7 +26,7 @@ export default defineConfig(({ mode }) => ({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
-    // GITMINI_NO_WATCH=1: no reloading with each file modification (stable screenshots).
+    // With `GITMINI_NO_WATCH=1` the dev server does not reload on file changes (stable screenshots).
     watch: process.env.GITMINI_NO_WATCH ? null : { ignored: ['**/crates/**', '**/target/**', '**/tests/**'] },
     proxy: {
       '/__gitmini': {

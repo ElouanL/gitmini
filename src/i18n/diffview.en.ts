@@ -13,5 +13,6 @@ export default {
   'diff.action.noDiff': 'No diff is open',
 
   'settings.diffContext': 'Diff context',
-  'settings.diffContext.hint': 'Unchanged lines shown above and below each change. Also adjustable from the header of a diff.',
+  'settings.diffContext.hint':
+    'Unchanged lines shown above and below each change. Also adjustable from the header of a diff.',
 };

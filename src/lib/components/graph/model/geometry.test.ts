@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_SCROLL_PX, OVERSCAN, ROW_H, columnLayout, estimateRowCount, graphWidth, hiddenLanes, laneX, pageStep, poolSize, rowWindow, scrollMapping,
-  scrollToVrow, vrowAtY, vrowTop,
+  scrollToVrow, vrowAtY,
 } from './geometry';
 
 describe('colonne Graphe', () => {
@@ -90,25 +90,24 @@ describe("scrolling", () => {
     expect(m.scale).toBeCloseTo((1_300_000 * ROW_H) / MAX_SCROLL_PX, 6);
     expect(m.height * m.scale).toBeCloseTo(1_300_000 * ROW_H, 0);
   });
-  it("orderly and line under a point (pure collision test)", () => {
-    expect(vrowTop(10, 280)).toBe(0);
+  it("the virtual line under a point (pure collision test)", () => {
     expect(vrowAtY(0, 280)).toBe(10);
     expect(vrowAtY(27, 280)).toBe(10);
     expect(vrowAtY(28, 280)).toBe(11);
   });
   it("scrollToVrow nearest: minimal scrolling", () => {
     // line already visible: nothing
-    expect(scrollToVrow(5, 0, 280, 100, 'nearest')).toBe(0);
+    expect(scrollToVrow(5, { vTop: 0, viewH: 280, vrowCount: 100 }, 'nearest')).toBe(0);
     // bottom: line up its bottom
-    expect(scrollToVrow(15, 0, 280, 100, 'nearest')).toBe(16 * ROW_H - 280);
+    expect(scrollToVrow(15, { vTop: 0, viewH: 280, vrowCount: 100 }, 'nearest')).toBe(16 * ROW_H - 280);
     // Top above: Aligns its top
-    expect(scrollToVrow(2, 28 * 10, 280, 100, 'nearest')).toBe(2 * ROW_H);
+    expect(scrollToVrow(2, { vTop: 28 * 10, viewH: 280, vrowCount: 100 }, 'nearest')).toBe(2 * ROW_H);
   });
   it("scrollToVrow center: center line, bounded to [0, max]", () => {
-    expect(scrollToVrow(50, 0, 280, 100, 'center')).toBe(50 * ROW_H - (280 - ROW_H) / 2);
-    expect(scrollToVrow(0, 28 * 40, 280, 100, 'center')).toBe(0);
-    expect(scrollToVrow(99, 0, 280, 100, 'center')).toBe(100 * ROW_H - 280);
-    expect(scrollToVrow(3, 0, 280, 100, 'center')).toBe(0); // already visible
+    expect(scrollToVrow(50, { vTop: 0, viewH: 280, vrowCount: 100 }, 'center')).toBe(50 * ROW_H - (280 - ROW_H) / 2);
+    expect(scrollToVrow(0, { vTop: 28 * 40, viewH: 280, vrowCount: 100 }, 'center')).toBe(0);
+    expect(scrollToVrow(99, { vTop: 0, viewH: 280, vrowCount: 100 }, 'center')).toBe(100 * ROW_H - 280);
+    expect(scrollToVrow(3, { vTop: 0, viewH: 280, vrowCount: 100 }, 'center')).toBe(0); // already visible
   });
   it("no PageUp / PageDown: one line less than a screen", () => {
     expect(pageStep(280)).toBe(9);
